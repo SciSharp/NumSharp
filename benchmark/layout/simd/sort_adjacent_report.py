@@ -5,21 +5,20 @@ from pathlib import Path
 from statistics import geometric_mean, median
 
 from sort_followup import identity, read_timings
-from sort_gap_report import SUITES, load, match, save, scores, summarize
+from sort_gap_report import SUITES, load, match, save, scores, summarize, prior_table
 from sort_short_report import check_matrix, write_ids
 from sort_six_report import HOSTS, NETS, repeat_ids, review_ids
 
 
-PRIOR = Path(__file__).resolve().parents[3] / "docs/plans/journey5-sort4"
 TARGETS = {166: 73, 91: 42}
 NEIGHBORS = 104
 
 
 def original_inputs():
-    with (PRIOR / "runs.csv").open() as f:
+    with prior_table("journey5-sort4/runs.csv") as f:
         doubles = {(r["host"], r["net"], 166): r for r in csv.DictReader(f)
                    if r["suite"] == "rows" and r["id"] == "166" and r["run"] == "seed73"}
-    with (PRIOR / "controls.csv").open() as f:
+    with prior_table("journey5-sort4/controls.csv") as f:
         integers = {(r["host"], r["net"], 91): r for r in csv.DictReader(f)
                     if r["suite"] == "rows" and r["id"] == "91"}
     if len(doubles) != 4 or len(integers) != 4:

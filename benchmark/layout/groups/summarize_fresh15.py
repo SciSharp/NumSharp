@@ -1,17 +1,16 @@
 """Check the post-partition screen and list its slow members and dtypes."""
 import csv
 import math
-from pathlib import Path
 
 from rank import group, mean
 from rank15 import HOSTS, LEVELS, summarize
+from survey_data import ROOT, open_table
 
-ROOT = Path(__file__).resolve().parents[3] / "docs/plans"
 NAME = "journey5-fresh15"
 
 
 def load(name):
-    with (ROOT / (name + ".csv")).open(newline="", encoding="utf8") as file:
+    with open_table(ROOT / (name + ".csv")) as file:
         return list(csv.DictReader(file))
 
 

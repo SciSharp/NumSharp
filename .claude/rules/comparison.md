@@ -117,7 +117,7 @@ comparison and normalizes Boolean bytes. A small integer reference can use exact
 when the maximum tolerance is below one. The retained conversion and composition paths in
 `WidenInline` and `GetClosePath` come from the paired size sweep. See `Logic/RealCloseViewTests.cs`,
 `Logic/CloseScanTests.cs`, `Logic/ComplexCloseTests.cs`, `Logic/ComplexCloseViewTests.cs`, the
-`logic` corpus and `docs/plans/default-engine-performance.md` for verification and measurements.
+`logic` corpus and [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md) for verification and measurements.
 
 ## The comparison ufuncs
 

@@ -267,7 +267,7 @@ excuse).
 
 The complex128 unary ufuncs in `Utilities/NDComplexMath.cs` (sqrt, log, log2, log10, log1p, exp, exp2, expm1, square,
 reciprocal, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, arctan, arcsinh, arccosh, arctanh, conjugate, negative,
-positive) are checked against NumPy 2.5.4 including NaN signs. The [gap replay](../../docs/plans/journey5-gap-closure/README.md)
+positive) are checked against NumPy 2.5.4 including NaN signs. The [gap replay](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-gap-closure/README.md)
 lists remaining numerical differences. win-amd64 NumPy runs MSVC UCRT's complex functions, whose
 "produce a NaN" slots emit the positive `NPY_NAN` (`0x7ff8…`), while .NET's `double.NaN` is `0xfff8…`. Per path:
 - a positive-NaN constant where NumPy canonicalises;
@@ -285,7 +285,7 @@ observable even at imaginary zero. For finite imaginary parts up to magnitude 35
 by the repeated-coordinate cache in `DenseUnaryLookup`. On Windows the cache uses the Kahan factors
 from `TanhFinite`. Keep `GlibcTan` separate so the Windows loop can inline. Keep the NaN signs, zero components and large
 imaginary fallback covered. The Linux reference bytes for the four portable oracle tiers come from
-`test/oracle/gen_ctan_linux.py`. See [Project D](../../docs/plans/journey5-project-d/README.md).
+`test/oracle/gen_ctan_linux.py`. See [Project D](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-d/README.md).
 
 ## complex128 products and quotients: never `Complex`'s `*` and `/`
 

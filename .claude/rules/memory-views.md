@@ -175,18 +175,18 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   compare-and-swap loop, floored at zero because a finalizer may belong to an older window.
   `BookForeign` / `ReturnForeign` use a separate growth window. All routes still balance the shared
   outstanding bytes and coarse GC pressure. A paced gen-0 collection does not guarantee that a
-  promoted wrapper has been reclaimed. See `PoolPacingTests` and `docs/plans/empty-allocation.md`.
+  promoted wrapper has been reclaimed. See `PoolPacingTests` and [empty-allocation.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/empty-allocation.md).
 
 - Zeroed requests can reuse exact-size buffers from 512 B through 1 MiB on Linux and from
   512 B up to the 128 KiB VirtualAlloc threshold (exclusive) on Windows.
   `ClearRecycled` skips writes only over complete blocks whose bytes were all checked for zero.
   It clears any other suffix in full. Never infer contents from a previous owner's flags or
   dtype. Misses and other sizes retain calloc, and guard pages bypass reuse. The handout
-  increments `ZeroedAllocs` once. See `docs/plans/float16-110.md`.
+  increments `ZeroedAllocs` once. See [float16-110.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/float16-110.md).
 
 - At 64 MiB and above, the typed scalar fill constructor uses zeroed storage only for an all-zero
   bit pattern after conversion. Signed zero and Decimal scale matter. `NUMSHARP_STREAMING_FILL_MB`
-  controls aligned AVX stores for scalar fills. Zero disables them. See `docs/plans/creation-fill.md`.
+  controls aligned AVX stores for scalar fills. Zero disables them. See [creation-fill.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/creation-fill.md).
 
 - All uninitialized `UnmanagedMemoryBlock<T>` requests from 64 MiB, including nonzero fills,
   can reuse one exact-size block across dtypes after the last owner releases it. The first return
@@ -194,13 +194,13 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   the lower of `NUMSHARP_FILL_CACHE_MB` (default and maximum 256 MiB) and 1/16 of the process
   memory budget. Zero disables retention. This slot is separate from the ordinary buckets.
   Use `NewArray(dtype, shape, false)` when the kernel overwrites the result. Never assume a
-  fresh allocation contains zeroes based on its size. See `docs/plans/journey5-float64-reuse.md`.
+  fresh allocation contains zeroes based on its size. See [journey5-float64-reuse.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-float64-reuse.md).
 
 - The same single slot serves square `tri` from 64 MiB and square float32 `eye` from 128 KiB to below
   64 MiB. `TakeMatrix` reports a known zeroed allocation on a miss. Treat every hit as dirty, even
   for a previous diagonal matrix. Free a declined return directly so it cannot accumulate in an ordinary
   bucket for each distinct side. View lifetime, pressure checks and the cap still apply.
-  See `docs/plans/square-matrices.md` and `SquareMatrixTests`.
+  See [square-matrices.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/square-matrices.md) and `SquareMatrixTests`.
 
 - Buffers of one page or more (`SizeBucketedBufferPool.AlignedMinBytes` = 4096) start on a 64-byte boundary
   (`BufferAlignment`), whether fresh, zeroed, reused from a bucket or outside the pooled window. The C allocator aligns to

@@ -1,5 +1,0 @@
-host,net,calls,before,after,gain,below_before,below_after,crossed_up,crossed_down
-windows,10,2297,6.74485,8.11899,1.20373,196,76,135,15
-windows,8,2297,6.2987,7.6469,1.21404,203,70,141,8
-worker1,10,2297,5.5811,6.47736,1.16059,163,20,150,7
-worker1,8,2297,5.17226,6.0313,1.16609,178,20,164,6

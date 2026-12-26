@@ -1,12 +1,10 @@
-# NumSharp 0.70.0
+It took a while but we are at 85% NumPy API coverage and 15,000 unit tests with 116k oracle byte-to-byte tests.
+This is a huge milestone for the .NET ecosystem as NumSharp matures.
+This release also delivers integration with NumPy's OpenBLAS backend (NumSharp.Interop.OpenBLAS) and full integration with Python (pythonnet) giving a new angle of use cases for NumSharp to a point NumSharp is an unmanaged memory and math interop with the python ecosystem fully with no need to copy memory. I believe in integration rather than competition thus the large scale of support from PyTorch to Pandas.
+OpenBLAS is a rapidly developed ecosystem and NumSharp will eventually replace with a simpler version but that requires porting of 100k-300k lines of code to achieve complete mathematical parity. OpenBLAS roughly powers 30% of NumPy's backend.
 
-It took a while but we are at 85% NumPy API coverage.
-This is a huge milestone for the .NET ecosystem as NumSharp grows to matureness.
-This branch also delivers integration with NumPy's OpenBLAS backend and full integration with Python giving a new angle of use cases for NumSharp to a point NumSharp is an unmanaged memory and math interop with the python ecosystem. I believe in integration rather than competition thus the large scale of support from PyTorch to Pillow.
-OpenBLAS is a rapidly developed ecosystem NumSharp will eventually replace with a simpler version but that requires porting of 100k-300k lines of code to achieve complete mathematical parity. OpenBLAS roughly powers 30% of NumPy's backend.
-
-### 🧭 Overview
-- NumPy 2.x API coverage **60.4% -> 87.1%** - **150 NumPy APIs newly available**, every figure from the [Supported Features Dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html).
+### 🧭 TL;DR
+- NumPy 2.x API coverage  - **150 NumPy APIs newly available** total of **87.1%**, visible at [Supported Features Dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html).
   - `np.*` - **+88 functions**
   - `np.fft.*` - **fully ported +18 functions**
   - `np.linalg.*` - **fully ported +31 functions**
@@ -14,16 +12,26 @@ OpenBLAS is a rapidly developed ecosystem NumSharp will eventually replace with 
   - `np.random.*` - **fully ported**: the modern `default_rng` / PCG64 `Generator`, byte-identical streams.
 - **~40 NumPy-parity fixes**, **25 measured speedups** and **10 breaking changes** - every line traced to one of 186 cited commits out of the branch's 540.
 - **3 new NuGet packages**, all published signed:
-  - **NumSharp.Interop.OpenBLAS** - the full BLAS/LAPACK `np.linalg` surface, byte-identical to NumPy 2.4.2 (bundles NumPy's own pinned OpenBLAS for 8 RIDs).
-  - **NumSharp.Interop.pythonnet** - zero-copy interop with numpy, PyTorch, pandas, Pillow and any PEP 3118 buffer exporter via Python.NET.
-  - **NumSharp.Build** - the `[NDScoped]` IL weaver for deterministic memory reclamation; its Roslyn leak/ownership analyzer ships inside NumSharp.
-- **3 living dashboards** on the docs site - Supported Features, Benchmarks (456 benchmarkable APIs) and Tests & Oracle (a 116K+ test-case NumPy 2.4.2 differential-fuzz corpus, bit-exact).
+  - **[NumSharp.Interop.OpenBLAS](https://www.nuget.org/packages/NumSharp.Interop.OpenBLAS/)** - the full BLAS/LAPACK `np.linalg` surface, byte-identical to NumPy 2.4.2 (bundles NumPy's own pinned OpenBLAS for 8 RIDs).
+  - **[NumSharp.Interop.pythonnet](https://www.nuget.org/packages/NumSharp.Interop.pythonnet/)** - zero-copy interop with numpy, PyTorch, pandas, Pillow and any PEP 3118 buffer exporter via Python.NET.
+  - **[NumSharp.Build](https://www.nuget.org/packages/NumSharp.Build/)** - the `[NDScoped]` IL weaver for deterministic memory reclamation; its Roslyn leak/ownership analyzer ships inside NumSharp.
+- **3 living dashboards** on the [docs site](https://scisharp.github.io/NumSharp/) - [Supported Features](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html), [Benchmarks](https://scisharp.github.io/NumSharp/docs/benchmarks-dashboard.html) (456 benchmarkable APIs) and [Tests & Oracle](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html) (a 116K+ test-case NumPy 2.4.2 differential-fuzz corpus, bit-exact).
 - **Deterministic memory reclamation** - NDArray is now IDisposable, `NDScope` and `[NDScoped]` for automated memory disposal and buffer caching reclamation.
 - `NDArray` object base size reduction `1088 B -> 192 B` (896 B smaller).
 - 116K Oracle unit tests and 14,000 unit tests + integration tests.
 - **Performance vs a warm NumPy** - NDIter **1.46x geomean**.
 
-## Detailed Breakdown
+### Install via NuGet
+
+  ```
+  dotnet add package NumSharp --version 0.70.0
+  dotnet add package NumSharp.Bitmap --version 0.70.0
+  dotnet add package NumSharp.Interop.pythonnet --version 0.70.0
+  dotnet add package NumSharp.Interop.OpenBLAS --version 0.70.0
+  dotnet add package NumSharp.Build --version 0.70.0
+  ```
+
+# Detailed Breakdown
 <details>
   <summary>Show All</summary>
 

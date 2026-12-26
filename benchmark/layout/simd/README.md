@@ -1,6 +1,8 @@
 # SIMD coverage audit
 
-This directory contains an offline probe for the default managed engine. The [audit report](../../../docs/plans/simd-coverage.md) gives the findings and exclusions for the recorded run. Keep the pinned NumPy version in sync with this branch. The December 2026 run used 2.5.4.
+This directory contains an offline probe for the default managed engine. The [audit report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/simd-coverage.md) gives the findings and exclusions for the recorded run. Keep the pinned NumPy version in sync with this branch. The December 2026 run used 2.5.4.
+
+The sorting reports read prior measurements from [the Journey 5 benchmark inputs](../groups/README.md#historical-inputs).
 
 ## Build
 
@@ -64,15 +66,15 @@ add 2D integer views with extra strides, padding, reversals, alignment and write
 changes, full-range values, ties and monotone inputs with or without a final reset.
 IDs 5,938–6,173 extend the stride-three checks to reversed views and all six input patterns.
 IDs 6,174–6,593 check uint32 and int8 argmin with early, late, absent and tied extrema
-and full-range random data. The [argmin follow-up](../../../docs/plans/flat-argmin-pair.md)
+and full-range random data. The [argmin follow-up](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/flat-argmin-pair.md)
 replays the original IDs 1717 and 4978 separately. For those two calls alone use an ID
 file containing `1717 4978` with `--ids`.
 IDs 6,594–7,223 exercise transposed int32 argmax, both stride signs, column padding,
 dispatch boundaries and tied or extreme values. Use `1232` for the original
 33 × 257 transpose and `1231` for the corresponding Fortran copy. See the
-[transposed argmax measurements](../../../docs/plans/flat-argmax-transpose.md).
-The default audit keeps its own IDs. See the [short-row and vector follow-up](../../../docs/plans/flat-arg-net8.md)
-and the [integer matrix measurements](../../../docs/plans/flat-arg-2d.md).
+[transposed argmax measurements](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/flat-argmax-transpose.md).
+The default audit keeps its own IDs. See the [short-row and vector follow-up](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/flat-arg-net8.md)
+and the [integer matrix measurements](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/flat-arg-2d.md).
 Use fresh directories and pass the same flag to the grader. Keep `--flat-arg` before the
 child options separator in `sweep.py`. To repeat the 2D timing set, create an ID list
 from the repository root and include `--ids "$d/integers.txt"` before the separator
@@ -104,11 +106,11 @@ the `no512` mode needs `DOTNET_EnableAVX512F=0` on .NET 8 as well as `DOTNET_Ena
 Confirm `avx512` and `bw` are both false. A 256-bit preferred width alone does not ensure this.
 Compare the raw result signatures and check for changes before summarizing gains. Retain
 only matched `measured` rows from both passes for NumPy comparisons. Keep the `char` and
-`decimal` proxies separate. See the [flat reduction report](../../../docs/plans/flat-arg-views.md).
+`decimal` proxies separate. See the [flat reduction report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/flat-arg-views.md).
 
 ## Project A
 
-The [Project A report](../../../docs/plans/journey5-project-a/README.md) covers clip, rint, negative and conjugate. Use separate frozen Release trees for the starting Core, the allocation-only Core and the final Core. Build the probe above once per framework. Make three copies of the probe directory for each framework, changing **only** `NumSharp.dll`. The sample uses `$d/base/8`, `$d/pool/8`, `$d/new/8` and their .NET 10 equivalents. Copy the instrumented build separately under `$d/audit8` and `$d/audit10`. Use NumPy 2.5.4. Pin both sides to the same two physical cores. Substitute the lab CPUs on Linux and omit `narrow` when the host already selects 128 bits.
+The [Project A report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-a/README.md) covers clip, rint, negative and conjugate. Use separate frozen Release trees for the starting Core, the allocation-only Core and the final Core. Build the probe above once per framework. Make three copies of the probe directory for each framework, changing **only** `NumSharp.dll`. The sample uses `$d/base/8`, `$d/pool/8`, `$d/new/8` and their .NET 10 equivalents. Copy the instrumented build separately under `$d/audit8` and `$d/audit10`. Use NumPy 2.5.4. Pin both sides to the same two physical cores. Substitute the lab CPUs on Linux and omit `narrow` when the host already selects 128 bits.
 
 From the repository root, set `$p` and `$d` as in the build section. Use a fresh directory per machine. Check values and metadata under guard pages before timing. The separate byte-order probe records the unsupported view and the decoded copy independently.
 
@@ -152,13 +154,13 @@ foreach ($v in 8,10) {
 }
 ```
 
-For the independent large-result measurements use the [large-results probe](../../../docs/plans/journey5-float64-reuse.md#correctness-and-reproduction) in a scratch directory. Set `DOTNET_TieredCompilation=0` and `DOTNET_ReadyToRun=0`. Run the twin first for `10000000:clip,rint,negative,conjugate,negative_out`, then both frameworks with 11 rounds and the baseline DLL first. Save the three CSVs as `c8-big-main-{np,8,10}.csv` in the host directory. Reverse the operation list and DLL order for the second run and use `c8-big-reverse-{np,8,10}.csv`. On Linux pin both programs with `taskset -c` and the same core pair as the matrix. Keep instrumented code and guard pages out of timings. To repeat both orders as in the report, use the prefix `repeat8-big-` for the second pair and pass `--confirm repeat8` to the summary command.
+For the independent large-result measurements use the [large-results probe](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-float64-reuse.md#correctness-and-reproduction) in a scratch directory. Set `DOTNET_TieredCompilation=0` and `DOTNET_ReadyToRun=0`. Run the twin first for `10000000:clip,rint,negative,conjugate,negative_out`, then both frameworks with 11 rounds and the baseline DLL first. Save the three CSVs as `c8-big-main-{np,8,10}.csv` in the host directory. Reverse the operation list and DLL order for the second run and use `c8-big-reverse-{np,8,10}.csv`. On Linux pin both programs with `taskset -c` and the same core pair as the matrix. Keep instrumented code and guard pages out of timings. To repeat both orders as in the report, use the prefix `repeat8-big-` for the second pair and pass `--confirm repeat8` to the summary command.
 
 Collect the two host directories as `$d/windows` and `$d/worker1`. Run `python -B "$p/summarize_project_a.py" $d "$d/report"`. It verifies the selected rerun IDs, output signatures, trace consistency and NumPy metadata before writing the tables. The oracle outcomes are recorded separately from MSTest TRX files.
 
 ## Project B value sorts
 
-Use the [Project B report](../../../docs/plans/journey5-project-b/README.md) for the tested commits and ratios. Build the same version of this probe against both frozen Core trees. Keep the Release probes in `$d/start/{8,10}` and `$d/v8/{8,10}`. Use the tracer above to create separate copies in `$d/tr-start/{8,10}` and `$d/tr-v8/{8,10}`. The two runtime directories hold the framework number alone. Run in a fresh results directory on each host. The commands below assume PowerShell and the branch's pinned Python environment.
+Use the [Project B report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-b/README.md) for the tested commits and ratios. Build the same version of this probe against both frozen Core trees. Keep the Release probes in `$d/start/{8,10}` and `$d/v8/{8,10}`. Use the tracer above to create separate copies in `$d/tr-start/{8,10}` and `$d/tr-v8/{8,10}`. The two runtime directories hold the framework number alone. Run in a fresh results directory on each host. The commands below assume PowerShell and the branch's pinned Python environment.
 
 ```powershell
 $p = "benchmark/layout/simd"
@@ -265,7 +267,7 @@ Use CPUs 4 and 7 on worker1. In `A`, first means baseline. In `B`, first means c
 
 ## Project C unary math
 
-The [results](../../../docs/plans/journey5-project-c/README.md) compare two frozen builds. Put the same Release probe and the appropriate Core DLL in `$d/start/{8,10}` and `$d/c6/{8,10}`. Make the two trace copies under `tr-start` and `tr-c6` as above. Use each machine's NumPy 2.5.4 interpreter, set `OPENBLAS_NUM_THREADS=1` and use a new output path. The PowerShell example uses Windows CPUs. The worker1 equivalents are 3 and 5 for timings, 1 and 9 for checks, 4 and 7 for controls. Omit `narrow` on worker1.
+The [results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-c/README.md) compare two frozen builds. Put the same Release probe and the appropriate Core DLL in `$d/start/{8,10}` and `$d/c6/{8,10}`. Make the two trace copies under `tr-start` and `tr-c6` as above. Use each machine's NumPy 2.5.4 interpreter, set `OPENBLAS_NUM_THREADS=1` and use a new output path. The PowerShell example uses Windows CPUs. The worker1 equivalents are 3 and 5 for timings, 1 and 9 for checks, 4 and 7 for controls. Omit `narrow` on worker1.
 
 ```powershell
 $p = 'benchmark/layout/simd'
@@ -354,7 +356,7 @@ After producing the combined report, use `python -B "$p/SortPair/recheck.py" $d 
 
 ## Project D tangent and inverse tangent
 
-[Project D](../../../docs/plans/journey5-project-d/README.md) measures the two trigonometric functions with the layout and destination checks from Project C. The tag `ref` denotes the frozen baseline, and `d8` denotes the tested candidate. Build the current `SimdAudit` probe against **both** frozen trees, including the four angle branches in `Program.cs`. Follow the build section above to produce unmodified Release probes at `$d/{ref,d8}/{8,10}` and separate instrumented copies at `$d/{tr-ref,tr-d8}/{8,10}`. The probes and their children inherit the two CPUs selected for each run.
+[Project D](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-d/README.md) measures the two trigonometric functions with the layout and destination checks from Project C. The tag `ref` denotes the frozen baseline, and `d8` denotes the tested candidate. Build the current `SimdAudit` probe against **both** frozen trees, including the four angle branches in `Program.cs`. Follow the build section above to produce unmodified Release probes at `$d/{ref,d8}/{8,10}` and separate instrumented copies at `$d/{tr-ref,tr-d8}/{8,10}`. The probes and their children inherit the two CPUs selected for each run.
 
 Use fresh directories with the pinned NumPy 2.5.4 environment. These PowerShell commands use the local CPU pairs. Worker1 used 3 and 5 for both the first runs and the longer repeats, 1 and 9 for checks and traces, 4 and 7 for the separate 10M runs and 1 and 6 for the final controls. Use `stock scalar` there. Its AVX CPU lacks AVX2 and FMA.
 

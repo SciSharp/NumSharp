@@ -10,7 +10,7 @@ Method: every gen_oracle.py mode is run in a private copy of the generator tree,
 host's default dispatch must be x86-64-v3, as the corpus host's was) and once per lower level, which
 ``NPY_DISABLE_CPU_FEATURES`` selects at import. A case DRIFTS when its reference regeneration equals the committed
 corpus and its lower-level regeneration does not; a case that does not even reproduce at the reference level is counted
-apart (non-reproducible, not CPU drift). Output: ``test/NumSharp.Tests.Oracle/Fuzz/Cpu/CPU_DRIFT.md``.
+apart (non-reproducible, not CPU drift). Output: ``outputs/cpu/CPU_DRIFT.md``.
 
 Usage (the pinned NumPy, without ``python -I`` — the generators import their siblings):
     python test/oracle/gen_cpu_drift.py [--jobs 8] [--modes unary,specials,...] [--keep]
@@ -33,7 +33,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CORPUS = REPO / "test" / "NumSharp.Tests.Oracle" / "Fuzz" / "corpus"
-OUT = REPO / "test" / "NumSharp.Tests.Oracle" / "Fuzz" / "Cpu" / "CPU_DRIFT.md"
+OUT = REPO / "outputs" / "cpu" / "CPU_DRIFT.md"
 
 #: Every mode of gen_oracle.py's dispatch (main()), in its own order.
 MODES = (

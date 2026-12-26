@@ -5,17 +5,16 @@ from pathlib import Path
 from statistics import geometric_mean
 
 from sort_followup import identity, read_timings
-from sort_gap_report import EDGE_VERDICTS, PROXIES, SUITES, best, load, match, save, scores, summarize
+from sort_gap_report import EDGE_VERDICTS, PROXIES, SUITES, best, load, match, save, scores, summarize, prior_table
 from sort_six_report import HOSTS, NETS, SEEDS, repeat_ids, review_ids
 
 
-PRIOR = Path(__file__).resolve().parents[3] / "docs/plans/journey5-sort1m/controls.csv"
 IDS = {"grid": {131}, "values": {84}, "rows": {59, 66, 100, 166}}
 WORDS = {59, 66}
 
 
 def historical():
-    with PRIOR.open(encoding="utf-8") as f:
+    with prior_table("journey5-sort1m/controls.csv") as f:
         records = {(r["host"], r["net"], r["suite"], int(r["id"])): r for r in csv.DictReader(f)
                    if r["reference"] == "native"}
     gaps = {k for k, r in records.items() if k[0] == "windows" and float(r["after"]) < 1}

@@ -3,19 +3,26 @@ import argparse
 from collections import Counter
 import csv
 import json
+import sys
 from pathlib import Path
 from statistics import geometric_mean as gm
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "groups"))
+from survey_data import ROOT, open_table
+
+
+def prior_table(name):
+    return open_table(ROOT / name)
 
 
 SUITES = {"grid": 195, "rows": 210, "dense": 135, "values": 120}
 PROXIES = {"char", "decimal"}
 EDGE_VERDICTS = {"exact": 3259, "both-raise": 105, "axis-suffix": 60,
                  "stable-zero": 12, "unsupported": 10}
-PRIOR = Path(__file__).resolve().parents[3] / "docs/plans/journey5-gap-closure/controls.csv"
 
 
 def historical():
-    with PRIOR.open(encoding="utf-8") as stream:
+    with prior_table("journey5-gap-closure/controls.csv") as stream:
         rows = {(r["host"], r["net"], r["suite"], int(r["id"])): r
                 for r in csv.DictReader(stream)
                 if r["function"] == "sort" and float(r["after"]) < 1

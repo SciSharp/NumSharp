@@ -71,9 +71,9 @@ a separate column.
 
 Gates include `Sorting/np.sort.ValueKernels.Test.cs`, `Sorting/np.sort.SignedZero.Test.cs` and
 `Sorting/np.sort.Descending.Test.cs`, `Sorting/SortNetworkTests.cs` and `Fuzz/SortNetworkOracleTests.cs`.
-The [23-case replay](../../docs/plans/journey5-sort23/README.md) covers the partition thresholds and short float rows.
-The [93-case follow-up](../../docs/plans/journey5-sort93/README.md) adds `SortValueGapTests` and
-`SortValueGapOracleTests`. See [the sort plan](../../docs/plans/sort-values.md) and [Project B](../../docs/plans/journey5-project-b/README.md).
+The [23-case replay](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-sort23/README.md) covers the partition thresholds and short float rows.
+The [93-case follow-up](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-sort93/README.md) adds `SortValueGapTests` and
+`SortValueGapOracleTests`. See [the sort plan](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/sort-values.md) and [Project B](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-b/README.md).
 
 ## `np.argsort`: one stable radix order
 
@@ -256,7 +256,7 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     keys without AVX-512. The selector verifies any ordered runs before accepting them. Short lines, outer ranks,
     signed-zero ties and lines longer than int.MaxValue retain the block or edge selector. The single-kth floating
     loops keep NaN payloads in encounter order at the tail. Complex keeps CDOUBLE_LT ordering, including (1, NaN)
-    before (NaN, 1). See `PartitionPackedTests`, `PartitionRankOracleTests` and `docs/plans/partition-journey5.md`.
+    before (NaN, 1). See `PartitionPackedTests`, `PartitionRankOracleTests` and [partition-journey5.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/partition-journey5.md).
   - An empty `int[]` kth is NumPy's `np.array([], intp)`: a valid no-op copy (Python's bare `[]` is float64 → TypeError;
     a typed array carries no such ambiguity). The result uses NumPy's `copy(order='K')`, preserving F order for an
     F input. A null axis flattens in C order.

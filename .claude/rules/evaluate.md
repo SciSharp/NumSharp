@@ -499,7 +499,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - Gates: `NDExprOperatorTests` (every overload by reflection, every operand type through the binder, every number type beside
   every dtype), `NDEvaluateMatrixTests` (the classes of the results, the operators of the classes).
 
-## Text operands (plan `docs/plans/evaluate-text.md`)
+## Text operands (plan [evaluate-text.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/evaluate-text.md))
 
 - Leaves: S / U / StringDType arrays (0-d included) bind like any array, and `implicit operator NDExpr(string)` is NumPy's
   `str` (`NDArray.PythonStrLiteral`, a 0-d `<U{len}`). A text value is an INPUT, never IL: one program serves every

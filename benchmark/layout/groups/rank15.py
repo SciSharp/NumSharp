@@ -5,8 +5,8 @@ from math import sqrt
 from pathlib import Path
 
 from rank import group, mean
+from survey_data import ROOT, open_table
 
-ROOT = Path(__file__).resolve().parents[3] / "docs/plans"
 HOSTS = ("local", "worker2")
 LEVELS = ("member", "dtype", "tier")
 
@@ -65,7 +65,7 @@ def main():
     parser.add_argument("--median", action="store_true")
     parser.add_argument("--include-ceiling", action="store_true")
     args = parser.parse_args()
-    with args.file.open(encoding="utf-8", newline="") as stream:
+    with open_table(args.file) as stream:
         rows = summarize(csv.DictReader(stream), "median" if args.median else "ratio", args.include_ceiling)
     key = "priority" if args.sort == "priority" else args.sort + "_rank"
     selected = sorted((r for r in rows if r[key] is not None), key=lambda r: r[key])

@@ -76,7 +76,7 @@ boxed scalar / DType). Divergences route through the shared `MisalignedRegistry`
 STRIPPED — ma delegates to the identical `np.*` op on the data, so the same excuse ledger applies — plus the
 ma-local excuse branches of `FuzzCorpusTests.Ma` (the complex-unary ≤3-ULP envelope and the known gaps below),
 matching the honest boundary in `MA_MODULE_AUDIT §5.6/§5.8`. Since 2026-10-06 none of them takes `mean` / `var` /
-`std` / `anom`, which are numpy.ma's statements (plan `docs/plans/api-parameter-parity.md` A6, Pass 3 below).
+`std` / `anom`, which are numpy.ma's statements (plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A6, Pass 3 below).
 
 ## Tier map (what goes where)
 
@@ -225,7 +225,7 @@ pairs and the 0-d scalar-operand layouts, and complex128 `sort`/`unique` on empt
 
 ## Pass 3 (2026-10-06) — mean / var / std / anom as numpy.ma's statements
 
-Plan `docs/plans/api-parameter-parity.md` A6. The four functions computed a masked reduction of their own: a slice
+Plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A6. The four functions computed a masked reduction of their own: a slice
 NumPy masks (all masked, `count - ddof <= 0`) held NaN instead of the masked 0, an unmasked inf stayed where NumPy
 masks it into 0.0, the variance kept the divide's mask, and the masked mean of a float32 stayed float32. `ma_reduce`
 excused them under the shared summation and dtype blankets (`IsMaVarStd` / `IsMaMean`, 254 cases).

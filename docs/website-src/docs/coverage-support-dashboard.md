@@ -769,7 +769,7 @@
     ];
     if (closest.length) parts.push(`<p>Closest overload: ${codeList(closest)}</p>`);
     if (record.null_default?.length) parts.push(`<p>Informational, a null default where NumPy has a value: ${codeList(record.null_default)}</p>`);
-    if (record.excluded?.length) parts.push(`<p>Not modelled by design (docs/plans/api-parameter-parity.md section 3), not counted: ${codeList(record.excluded)}</p>`);
+    if (record.excluded?.length) parts.push(`<p>Not modelled by design (<a href="https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md">parameter parity, section 3</a>), not counted: ${codeList(record.excluded)}</p>`);
     if (spellings) parts.push(spellings);
     if (record.closest) parts.push(`<p>Compared overload: <code>${escapeHtml(record.closest)}</code></p>`);
     if (record.source === "inventory") parts.push(`<p>Compared by the inventory's own reflection only: the API diff gap map does not reach this member, so no NumPy-style call of it was compiled.</p>`);

@@ -88,7 +88,7 @@ which NumPy's methods refuse). A positional third argument is `dtype` and a four
   A noncontiguous 2-D view with a ±1 reduction stride, a varying retained axis, a run of at least 16 elements and
   a 64-bit integer accumulator can use the same kernels for an axis reduction. Walk each run forward and keep
   the signed stride between runs. Tests in `Math/StridedIntegerReductionTests.cs`, measurements in
-  `docs/plans/strided-integer-reductions.md`.
+  [strided-integer-reductions.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/strided-integer-reductions.md).
 
 ## `np.prod` / `np.cumprod`: the complex128 and float16 loops
 

@@ -96,10 +96,10 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   does not compile), L (`null` refused for None), Q (an integer sequence refused), N (credited through another name).
   A row turns `identical` by itself once its API is fixed. Strict: a credited call the index cannot resolve, a gap
   spelling that joins no row or an uncredited row, and a stale `GAP_JOIN_EXEMPT` entry fail the generator. Gates
-  `coverage/test_signature_parity.py` (with the committed `docs/plans/numpy-signature-diff.csv`),
+  `coverage/test_signature_parity.py` (with the committed `coverage/fixtures/numpy-signature-diff.csv`),
   `test_object_surfaces.py`, `test_dashboard.cjs`. The marks are raw: `tools/api-parameter-parity/validate_findings.py`
   checks each against the compiler and NumPy's runtime (stubs and docstrings can misstate NumPy's keywords), and
-  `parity_diff.py` writes the validated change list `docs/plans/API_PARITY_DIFF.md` (commands: `API_DIFF_GAP.md` §10).
+  `parity_diff.py` writes the validated change list. See [the original commands](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/API_DIFF_GAP.md) in section 10.
 
 ## CPU profiles (every CPU path, one reference)
 
@@ -156,9 +156,9 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   of float64 results differ with `_set_FMA3_enable(0)`), so the host-libm tiers replay the reference libm under every
   profile; a real CPU without FMA3 changes those answers for NumSharp and NumPy alike. `gen_cpu_drift.py` turns the
   UCRT's FMA3 routines off at its x86-64-v2 level.
-- Path reach: `tools/cpu-path-reach/reach.py` (`find_gates.cs` + per-profile line coverage) → `Fuzz/Cpu/REACH.md`;
+- Path reach: `tools/cpu-path-reach/reach.py` (`find_gates.cs` + per-profile line coverage) → `outputs/cpu/REACH.md`;
   `--bin` replays a private build output (`dotnet build -c Release -f net10.0 -o DIR`). NumPy's own CPU drift:
-  `test/oracle/gen_cpu_drift.py` → `Fuzz/Cpu/CPU_DRIFT.md` (documentation, not a gate).
+  `test/oracle/gen_cpu_drift.py` → `outputs/cpu/CPU_DRIFT.md` (documentation, not a gate).
 - Traps: a `dotnet run` file-based app targets the newest SDK (.NET 11 here), whose switches differ: pin
   `#:property TargetFramework=net10.0` in a repro. Never rebuild the Oracle project while profile children run from its
   output folder (they load its DLLs): replay a private `-o` build instead, INSIDE the checkout (e.g.

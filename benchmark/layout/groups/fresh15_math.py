@@ -8,7 +8,9 @@ from pathlib import Path
 from run import compare, np, pin, validate, worker
 from fresh15 import GROUPS
 from real_math import campaign, fixture
-SCREEN = Path(__file__).resolve().parents[3] / "docs/plans/journey5-fresh15-screen.csv"
+from survey_data import ROOT, open_table
+
+SCREEN = ROOT / "journey5-fresh15-screen.csv"
 
 
 def check(path, send, case):
@@ -57,7 +59,7 @@ def main():
     np.seterr(all="ignore")
     math = {op for g in ("Inverse hyperbolic", "Inverse trig", "Circular trig", "Hyperbolic", "Exponential", "Logarithms")
             for op in GROUPS[g]}
-    with args.screen.open(encoding="utf8", newline="") as file:
+    with open_table(args.screen) as file:
         ranked = {(r["member"], r["dtype"], int(r["tier"])) for r in csv.DictReader(file)
                   if r["status"] == "ranked" and r["member"] in math}
     selected = [c for c in campaign() if c[0] == "official" and (c[1], c[2], c[4][0]) in ranked]

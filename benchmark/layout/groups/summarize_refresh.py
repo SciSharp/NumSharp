@@ -5,7 +5,8 @@ import math
 from pathlib import Path
 
 from rank import group, mean
-from rank15 import HOSTS, LEVELS, ROOT
+from rank15 import HOSTS, LEVELS
+from survey_data import ROOT, open_table
 
 METRICS = ("speedup", "npy_ns_before", "npy_ns_after", "forward", "reverse", "median")
 TARGETS = ("Hyperbolic", "Complex FFT", "Real FFT")
@@ -57,7 +58,7 @@ if __name__ == "__main__":
     parser.add_argument("--screen", type=Path, default=ROOT / "journey5-refresh-15-screen.csv")
     parser.add_argument("--effect", type=Path, default=ROOT / "journey5-refresh-15-effect.csv")
     args = parser.parse_args()
-    with args.screen.open(encoding="utf8") as a, args.effect.open(encoding="utf8") as b:
+    with open_table(args.screen) as a, open_table(args.effect) as b:
         results = summarize(csv.DictReader(a), csv.DictReader(b))
     for r in results:
         print(f"{r['group']:16} {r['cases']:3} cases")

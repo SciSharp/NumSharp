@@ -1,15 +1,27 @@
 # Cross-host DefaultEngine probes
 
-[Measurements and work plan](../../../docs/plans/cross-host-groups.md)
-· [Kernel results](../../../docs/plans/cross-host-kernels.md)
+[Measurements and work plan](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-groups.md)
+· [Kernel results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-kernels.md)
 
 Use this probe to reproduce the **layout and edge cases** or compare a proposed kernel with its baseline.
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
-in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
+in [cross-host-screen.csv](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-screen.csv).
+
+## Historical inputs
+
+The ranking and summary scripts read CSVs under `outputs/journey5/` when present. For missing default inputs they
+read the same files directly from commit `71cba496` using Git. A shallow checkout needs that commit or a local
+copy of the tables. To run the manual CSV commands below, extract the tables once from the repository root.
+
+```powershell
+New-Item -ItemType Directory -Force outputs/journey5 | Out-Null
+git archive --format=tar --output=outputs/journey5.tar 71cba496:docs/plans -- '*.csv' '*.tsv'
+tar -xf outputs/journey5.tar -C outputs/journey5 --keep-old-files
+```
 
 ## Dense float64 exp2, log2, log10 and log1p
 
-The [four-function study](../../../docs/plans/journey5-dense-log-family.md)
+The [four-function study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-dense-log-family.md)
 compares `161981c9` with `db455f54`. Use the two-copy Release setup and
 measurement order in [the preceding study](#dense-float64-exp-expm1-and-log).
 The fixtures and ID lists are independent. In an empty working directory run
@@ -33,7 +45,7 @@ python -B "$tools/summarize_dense_exp_log.py" --log-family --tag l2 --confirm --
 
 ## Dense float64 exp, expm1 and log
 
-The [exp and log study](../../../docs/plans/journey5-dense-exp-log.md)
+The [exp and log study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-dense-exp-log.md)
 compares `fbdde325` and `93737f03`. Follow the two-copy Release setup under
 [continuous float64 hyperbolic inputs](#continuous-float64-hyperbolic-inputs)
 in a fresh directory. Use `python -B "$tools/dense_exp_log.py"` to generate the
@@ -68,7 +80,7 @@ python -B "$tools/summarize_dense_exp_log.py" --confirm --repeats $data "$data/e
 
 ## Dense float64 sin, cos and arctan
 
-The [trigonometric study](../../../docs/plans/journey5-dense-trig.md) compares
+The [trigonometric study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-dense-trig.md) compares
 `5391c60e` with `1b8575e6`. Use the setup for the preceding angle study below
 in a fresh directory. Generate the independent ID lists with
 `python -B "$tools/dense_angles.py" --trig`. Use `--dense-trig` for
@@ -89,7 +101,7 @@ the large-input limit for arctan.
 
 ## Dense float64 arcsin, arccos and tan
 
-The [angle study](../../../docs/plans/journey5-dense-angles.md) compares `385f09ab`
+The [angle study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-dense-angles.md) compares `385f09ab`
 with `77bf8d89`. Follow the paired setup immediately below in a separate run
 directory. Use `dense_angles.py` to create the four ID lists and replace
 `--dense-hyperbolic` with `--dense-angles` in the probe. Use the output prefix
@@ -116,7 +128,7 @@ both orders. The public API measurements cover the three benchmark sizes,
 
 ## Continuous float64 hyperbolic inputs
 
-The [dense study](../../../docs/plans/journey5-dense-hyperbolic.md) uses
+The [dense study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-dense-hyperbolic.md) uses
 `9a78ab9f` as baseline. Use the same two-copy Release setup as the next section,
 with NumPy 2.5.4 and two CPUs pinned per host. In an empty run directory,
 `$tools` is the absolute path to this directory, `$data` is the parent results
@@ -152,7 +164,7 @@ metadata, CPU affinity, order and engine hashes before computing ratios.
 
 ## Float64 priorities 2–5
 
-The [float64 plan](../../../docs/plans/journey5-float64-waves.md) compares against `961b3c18`.
+The [float64 plan](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-float64-waves.md) compares against `961b3c18`.
 Build one Release copy of GroupProbe for each runtime and put identical copies beside the frozen
 and candidate NumSharp.dll assemblies. Use NumPy 2.5.4. In an empty run directory,
 set `$tools` to the absolute path of this directory, `$data` to the results directory and
@@ -194,12 +206,12 @@ samples. Use the `profile` column to keep single transforms separate from batche
 
 ## Journey5 refresh after arctan2
 
-The [updated priorities](../../../docs/plans/journey5-refresh-15.md) use a fresh paired
+The [updated priorities](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-refresh-15.md) use a fresh paired
 screen at `3a99ae7e`. The previous snapshot remains available below. From this directory,
 use the branch's NumPy environment and a new output directory for each run.
 
 ```powershell
-$plans = '../../../docs/plans'
+$plans = '../../../outputs/journey5'
 $screen = "$plans/journey5-refresh-15-screen.csv"
 python -B rank15.py --file $screen
 python -B rank15.py --file $screen --median
@@ -215,7 +227,7 @@ workloads in the three changed groups. It checks workload identity, per-host val
 verdicts, round counts and timing arithmetic before using the screen's original weights.
 
 Use the survey commands below for the state matrix and
-[journey5-refresh-15-selection.csv](../../../docs/plans/journey5-refresh-15-selection.csv)
+[journey5-refresh-15-selection.csv](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-refresh-15-selection.csv)
 for the independent historical comparison. Select `--implementation` for the 85 IDs and
 use 11 rounds of 11 ms with the old and refreshed engines. Both use the original layout IDs.
 
@@ -255,7 +267,7 @@ the separate NumPy verdict.
 
 ## Hyperbolic group replay
 
-The [expanded study](../../../docs/plans/hyperbolic-journey5.md) keeps the
+The [expanded study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/hyperbolic-journey5.md) keeps the
 original 594 cases and appends the remaining dtypes, layouts and `tanh`.
 From this directory, run `python -B summarize_hyperbolic.py` to recompute the
 scores from the committed ledger using the original survey's membership.
@@ -264,7 +276,7 @@ To repeat a measurement, use two probe directories as above. Select the
 runtime under test. The guard setting belongs to the correctness pass only.
 
 ```powershell
-$rows = Import-Csv ../../../docs/plans/hyperbolic-journey5-cases.csv |
+$rows = Import-Csv ../../../outputs/journey5/hyperbolic-journey5-cases.csv |
     Where-Object { $_.runtime -eq '10' -and $_.host -eq 'local' }
 $argsPair = @('--hyperbolic','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
 $rows.id -join ' ' | Set-Content -Encoding ascii hyp-all.txt
@@ -285,7 +297,7 @@ foreach ($trial in 'original','sweep') {
 
 ## Worker2 priority gaps
 
-[Report](../../../docs/plans/worker2-priority-gaps.md) · [Direct comparisons](../../../docs/plans/worker2-priority-gaps-paired.csv) · [All fifteen groups](../../../docs/plans/worker2-priority-gaps-screen.csv)
+[Report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-gaps.md) · [Direct comparisons](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-gaps-paired.csv) · [All fifteen groups](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-gaps-screen.csv)
 
 Run `python -B summarize_priority_gaps.py` here to reconstruct the weighted
 screen and the paired scores. It verifies the membership of each group
@@ -301,7 +313,7 @@ use spectra produced by NumPy. The seed dtype in the ranking can differ
 from the actual input dtype of an inverse transform.
 
 ```powershell
-$plan = '../../../docs/plans/worker2-priority-gaps'
+$plan = '../../../outputs/journey5/worker2-priority-gaps'
 $paired = Import-Csv "$plan-paired.csv" | Where-Object { $_.host -eq 'local' -and $_.runtime -eq '10' }
 $paired.id -join ' ' | Set-Content -Encoding ascii ranked.txt
 $probes = @('--priorities','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
@@ -318,40 +330,40 @@ python -B confirm15.py reverse.jsonl @probes --cpus 6 8 --ids ranked.txt --round
 
 The archived guard run separates the 45 largest official fixtures from the
 5,549 smaller cases. To reproduce that selection, take the IDs from the
-[checks](../../../docs/plans/worker2-priority-gaps-checks.csv) for one host
+[checks](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-gaps-checks.csv) for one host
 and runtime. The paired run checks every ranked case again before timing.
-For the [layout measurements](../../../docs/plans/worker2-priority-gaps-sweep.csv),
+For the [layout measurements](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-gaps-sweep.csv),
 take the corresponding IDs and use seven rounds at 4 ms. Worker2 also
 requires a quiet start and full monitoring of all participating processes.
 Discard an entire round if any participant is flagged.
 
 ### Tensor products and broadcast arithmetic
 
-The [follow-up report](../../../docs/plans/worker2-priority-products.md)
+The [follow-up report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-products.md)
 uses `74f968d6` and `bf91a203` as the two engine builds. Use the same
 commands as above with `--products` in place of `--priorities` and use
 `worker2-priority-products` as the plan stem. Take the ID list for
-each run from its [paired](../../../docs/plans/worker2-priority-products-paired.csv),
-[check](../../../docs/plans/worker2-priority-products-checks.csv) or
-[sweep](../../../docs/plans/worker2-priority-products-sweep.csv) file,
+each run from its [paired](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-products-paired.csv),
+[check](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-products-checks.csv) or
+[sweep](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-products-sweep.csv) file,
 filtering by host and runtime before selecting IDs. Products and earlier
 priorities use independent ID spaces. `python -B -m unittest test_implementation15`
 also checks the corresponding products, broadcast shapes and input hashes.
 
 ### Cube-root controls
 
-For the [final cube-root comparison](../../../docs/plans/worker2-priority-roots.md),
+For the [final cube-root comparison](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-roots.md),
 use `--priorities` and the `worker2-priority-roots` plan stem. Use
 `bf91a203` for the baseline and `c848608f` for the candidate. The
-[checks](../../../docs/plans/worker2-priority-roots-checks.csv) include
+[checks](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-roots-checks.csv) include
 the largest cube-root fixtures. The other priority cases are unchanged.
-Keep the separate [ranked timings](../../../docs/plans/worker2-priority-roots-official.csv)
-and [layout timings](../../../docs/plans/worker2-priority-roots-sweep.csv)
+Keep the separate [ranked timings](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-roots-official.csv)
+and [layout timings](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/worker2-priority-roots-sweep.csv)
 out of the earlier paired denominator.
 
 ## Partition and argpartition
 
-The [partition report](../../../docs/plans/partition-journey5.md) keeps the
+The [partition report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/partition-journey5.md) keeps the
 36 original cases from priority 11, including the ndarray methods and the
 1M physical cap on the largest tier. Use `python -B summarize_partition.py`
 to verify group membership, recompute geometric means and compare the
@@ -364,7 +376,7 @@ Run these commands here with NumPy 2.5.4. Each invocation needs an unused
 output path. Choose CPUs and monitor the host as in the priority report.
 
 ```powershell
-$study = '../../../docs/plans/partition-journey5'
+$study = '../../../outputs/journey5/partition-journey5'
 $pair = @('--partitions','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
 foreach ($phase in 'checks','official','stress','sweep') {
     $rows = Import-Csv "$study-$phase.csv" | Where-Object { $_.host -eq 'local' -and $_.runtime -eq '10' }
@@ -386,7 +398,7 @@ foreach ($phase in 'checks','official','stress','sweep') {
 
 To repeat parity with the oracle pin, run the `--check-only` invocation with
 NumPy 2.4.2 and a new output filename. Timings require NumPy 2.5.4. For
-the [longer rechecks](../../../docs/plans/partition-journey5-recheck.csv),
+the [longer rechecks](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/partition-journey5-recheck.csv),
 select the IDs for each host and runtime and use `--rounds 13 --ms 15`
 for both orders.
 
@@ -399,7 +411,7 @@ the multi-rank and signed-zero controls when accepting a run.
 
 ## Exponential group replay
 
-[Results](../../../docs/plans/exponential-journey5.md) · [Cases](../../../docs/plans/exponential-journey5-cases.csv)
+[Results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/exponential-journey5.md) · [Cases](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/exponential-journey5-cases.csv)
 
 Run `python -B summarize_exponential.py` from this directory to recompute the
 25 ranked and 36 original workloads. Follow the [paired replay](#hyperbolic-group-replay)
@@ -411,7 +423,7 @@ underflow boundaries with
 
 ## Logarithms group replay
 
-[Study and results](../../../docs/plans/logarithms-journey5.md) · [Paired cases](../../../docs/plans/logarithms-journey5-cases.csv)
+[Study and results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/logarithms-journey5.md) · [Paired cases](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/logarithms-journey5-cases.csv)
 
 Run `python -B summarize_logarithms.py` from this directory to recompute the
 34 ranked and all 48 original workloads. The script checks membership, input
@@ -424,7 +436,7 @@ use the original positive fixtures. Test the IDs and 100K hashes with
 
 ## Fifteen-group survey
 
-The [remeasurement plan and results](../../../docs/plans/cross-host-groups-15.md)
+The [remeasurement plan and results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-groups-15.md)
 describe the broad paired screen and the independent layout study. The following commands
 run from the repository root. `rank15.py` uses only the standard library. The default order
 caps each host's NPY/NS ratio at one before averaging to show slow workloads even in a group
@@ -457,7 +469,7 @@ foreach ($v in 8,10) {
 ```
 
 For independent confirmation use the frozen IDs in
-[the selection](../../../docs/plans/cross-host-15-selection.csv).
+[the selection](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-15-selection.csv).
 `confirm15.py` rotates all participants per round. Each engine has its own process and input
 directory. To compare with an older engine on the same runtime, put an identical copy of the
 probe next to that engine and add `--previous path/to/GroupProbe.dll` to each invocation.
@@ -466,7 +478,7 @@ engines by SHA-256. Apply the worker2 monitor to the complete round, including t
 engine when present.
 
 ```powershell
-(Import-Csv docs/plans/cross-host-15-selection.csv).id -join ' ' | Set-Content -Encoding ascii isolated.txt
+(Import-Csv outputs/journey5/cross-host-15-selection.csv).id -join ' ' | Set-Content -Encoding ascii isolated.txt
 $probe = "$p/bin/Release/net10.0/GroupProbe.dll"
 python -B "$p/confirm15.py" forward.jsonl --ids isolated.txt --dll $probe --cpus 2 4
 python -B "$p/confirm15.py" reverse.jsonl --ids isolated.txt --dll $probe --cpus 6 8 --reverse
@@ -518,7 +530,7 @@ expected rows ran. A mismatch or a paired exception is logged and omitted from t
 To repeat the isolated confirmation, export its case numbers to a text file, one per line.
 
 ```sh
-python -c "import csv, pathlib; p=pathlib.Path('docs/plans/cross-host-confirmation.csv'); pathlib.Path('selection.txt').write_text(' '.join(r['id'] for r in csv.DictReader(p.open())))"
+python -c "import csv, pathlib; p=pathlib.Path('outputs/journey5/cross-host-confirmation.csv'); pathlib.Path('selection.txt').write_text(' '.join(r['id'] for r in csv.DictReader(p.open())))"
 python benchmark/layout/groups/run.py selected.jsonl --cpus 2 4 --ids selection.txt --rounds 11 --ms 15
 ```
 
@@ -549,7 +561,7 @@ It reports old/new **NumSharp** time for best and median samples. Above 1 means 
 any change in result checks even if both pass their numerical thresholds. `recheck` marks a drop
 below 0.95 in either time ratio. `floor` and `proxy` are diagnostic. Check very short calls and any
 change in allocation separately. These timings do not replace the bitwise oracle or the regression
-checks in the [work plan](../../../docs/plans/cross-host-groups.md).
+checks in the [work plan](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-groups.md).
 
 ## Reproduce the kernel measurements
 
@@ -557,12 +569,12 @@ checks in the [work plan](../../../docs/plans/cross-host-groups.md).
 additional inputs include all 15 numeric types, full-width integers, awkward vector lengths,
 integer table hits and misses, prime FFT lengths, repeated transform lanes, zero contraction
 lengths and diagonal allocation boundaries. The two final IDs exercise cold float16 tables.
-The [case report](../../../docs/plans/cross-host-kernel-cases.csv) identifies the timed subset.
+The [case report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-kernel-cases.csv) identifies the timed subset.
 Use the same release of the probe for both builds. Keep one directory per fixed assembly
 with its `NumSharp.dll`, `GroupProbe.dll`, runtime configuration and dependencies.
 
 ```sh
-python -c "import csv, pathlib; p=pathlib.Path('docs/plans/cross-host-kernel-cases.csv'); pathlib.Path('timed.txt').write_text(' '.join(r['id'] for r in csv.DictReader(p.open())))"
+python -c "import csv, pathlib; p=pathlib.Path('outputs/journey5/cross-host-kernel-cases.csv'); pathlib.Path('timed.txt').write_text(' '.join(r['id'] for r in csv.DictReader(p.open())))"
 python benchmark/layout/groups/run.py old.jsonl --expanded --dll old/GroupProbe.dll --ids timed.txt --cpus 2 4 --ms 6 --rounds 7
 python benchmark/layout/groups/run.py new.jsonl --expanded --dll new/GroupProbe.dll --ids timed.txt --cpus 2 4 --ms 6 --rounds 7
 python benchmark/layout/groups/compare.py --before old.jsonl --after new.jsonl > changes.csv
@@ -592,7 +604,7 @@ dotnet run -c Release --no-cache --file benchmark/nditer/probes/dense_math_floor
 
 ## Replay the fifteen-group optimizations
 
-The [implementation report](../../../docs/plans/cross-host-optimization.md) uses the same probe
+The [implementation report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-optimization.md) uses the same probe
 on both sides. Build GroupProbe in a clean worktree at the candidate and build NumSharp.Core
 at the baseline for the same target framework. Copy the **whole candidate output directory**
 to `before` and `after`. Replace only `before/NumSharp.dll` with the baseline DLL. The runner
@@ -604,7 +616,7 @@ From this directory in PowerShell, choose fresh destinations for each run.
 
 ```powershell
 python -B -c "from implementation15 import campaign;print(*range(len(list(campaign()))))" | Set-Content -Encoding ascii all.txt
-$cases = Import-Csv ../../../docs/plans/cross-host-optimization-timings.csv
+$cases = Import-Csv ../../../outputs/journey5/cross-host-optimization-timings.csv
 foreach ($wave in 'short','speed','again') {
     $ids = $cases | Where-Object { $_.wave -eq $wave -and $_.runtime -eq 10 } | ForEach-Object { $_.id }
     ($ids -join ' ') | Set-Content -Encoding ascii "$wave.txt"
@@ -638,14 +650,14 @@ mean over the cases for each operation, then over the operations. The timing CSV
 both orders, the medians and the number of clean rounds.
 
 ```powershell
-$plans = '../../../docs/plans'
+$plans = '../../../outputs/journey5'
 python -B summarize_implementation.py "$plans/cross-host-optimization-timings.csv" "$plans/cross-host-15-groups.csv" group-results.csv
 python -B -m unittest test_rank15.py test_implementation15.py
 ```
 
 ## Float64 arcsin
 
-[Plan and results](../../../docs/plans/dense-arcsin.md) · [625 cases](../../../docs/plans/dense-arcsin-cases.csv) · [Oracle ledger](../../../docs/plans/dense-arcsin-oracle.csv)
+[Plan and results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-arcsin.md) · [625 cases](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-arcsin-cases.csv) · [Oracle ledger](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-arcsin-oracle.csv)
 
 The `--asin` campaign uses its own IDs. The first twelve reproduce the Unary benchmark
 at 1K, 100K and 10M for float64, float32, float16 and int32. The float64 cases use the
@@ -658,7 +670,7 @@ respective NumSharp.dll. Choose fresh output names for each run.
 
 ```powershell
 $pair = @('--asin','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
-$set = Import-Csv ../../../docs/plans/dense-arcsin-cases.csv |
+$set = Import-Csv ../../../outputs/journey5/dense-arcsin-cases.csv |
     Where-Object { $_.host -eq 'local' -and $_.runtime -eq '10' }
 $set.id -join ' ' | Set-Content -Encoding ascii asin-all.txt
 $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
@@ -683,7 +695,7 @@ isolated repeats with 13 rounds and a 15 ms target. Run baseline against itself 
 
 ## Dense float64 arctan2
 
-[Results and decision](../../../docs/plans/dense-atan2.md) · [Case IDs](../../../docs/plans/dense-atan2-cases.csv)
+[Results and decision](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-atan2.md) · [Case IDs](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-atan2-cases.csv)
 
 Use `--atan2` for the focused campaign. IDs 0–2 reproduce the official Unary inputs at 1K,
 100K and 10M. Keep separate runs for those three sizes and for the layout controls.
@@ -692,7 +704,7 @@ with only the corresponding NumSharp.dll changed. Use the branch's NumPy pin.
 From this directory, with a fresh output path on each run, run the following in PowerShell.
 
 ```powershell
-$rows = Import-Csv ../../../docs/plans/dense-atan2-cases.csv |
+$rows = Import-Csv ../../../outputs/journey5/dense-atan2-cases.csv |
     Where-Object { $_.runtime -eq '10' -and $_.host -eq 'local' }
 ($rows.id -join ' ') | Set-Content -Encoding ascii angles-all.txt
 foreach ($trial in 'throughput','states') {
@@ -714,7 +726,7 @@ implementations pass the numerical comparison against NumPy.
 
 ## Post-partition priority measurements
 
-The [plan and results](../../../docs/plans/journey5-fresh15.md) use two independent sets of IDs.
+The [plan and results](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-fresh15.md) use two independent sets of IDs.
 The original screen identifies a call by its `pair` (operation spelling, dtype and size tier).
 A layout ID indexes `fresh15.campaign()`. Only use that ID with `--fresh15`. The layout timings
 do not change the original priorities or group weights.

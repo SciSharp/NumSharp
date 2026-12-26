@@ -4,14 +4,13 @@ from collections import Counter
 import csv
 from pathlib import Path
 
-from sort_gap_report import EDGE_VERDICTS, PROXIES, SUITES, best, load, match, save, scores, summarize
+from sort_gap_report import EDGE_VERDICTS, PROXIES, SUITES, best, load, match, save, scores, summarize, prior_table
 
 
-PRIOR = Path(__file__).resolve().parents[3] / "docs/plans/journey5-sort93/gaps.csv"
 
 
 def targets():
-    with PRIOR.open(encoding="utf-8") as f:
+    with prior_table("journey5-sort93/gaps.csv") as f:
         items = {(r["net"], r["suite"], int(r["id"])): r for r in csv.DictReader(f)
                  if r["outcome"] == "below" and r["host"] == "windows"}
     if len(items) != 23:

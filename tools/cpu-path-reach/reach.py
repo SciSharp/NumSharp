@@ -14,7 +14,7 @@ Pipeline (each step can be reused with --reuse):
 
 Usage (from the repository root, after a Release build of the Oracle project):
   python tools/cpu-path-reach/reach.py [--framework net10.0] [--parallel 4] [--reuse] [--profiles a,b]
-                                       [--bin DIR] [--out test/NumSharp.Tests.Oracle/Fuzz/Cpu/REACH.md]
+                                       [--bin DIR] [--out outputs/cpu/REACH.md]
 --bin replays another build output of the Oracle project (`dotnet build -c Release -f net10.0 -o DIR`), so a
 long coverage run never holds the project's own bin/ while it is rebuilt or replayed elsewhere. Keep DIR inside the
 checkout (e.g. test/NumSharp.Tests.Oracle/bin/private/<tag>/net10.0): the random-surface inventory tests look for an
@@ -399,7 +399,7 @@ def main() -> None:
     ap.add_argument("--filter", default=DEFAULT_FILTER)
     ap.add_argument("--work", default=str(REPO / "test" / "NumSharp.Tests.Oracle" / "bin" / "cpu-path-reach"))
     ap.add_argument("--reuse", action="store_true", help="reuse gates.json and coverage files from --work")
-    ap.add_argument("--out", default=str(ORACLE / "Fuzz" / "Cpu" / "REACH.md"))
+    ap.add_argument("--out", default=str(REPO / "outputs" / "cpu" / "REACH.md"))
     ap.add_argument("--bin", default="", help="the build output to replay (default: the Oracle project's "
                                               "bin/<configuration>/<framework>); its framework must be --framework")
     a = ap.parse_args()

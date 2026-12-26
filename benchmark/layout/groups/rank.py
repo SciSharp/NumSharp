@@ -3,10 +3,10 @@ import argparse
 import csv
 from collections import defaultdict
 from math import sqrt
-from pathlib import Path
 from statistics import geometric_mean
 
-ROOT = Path(__file__).resolve().parents[3] / "docs/plans"
+from survey_data import ROOT, open_table
+
 HOSTS = ("local", "worker2")
 
 
@@ -36,7 +36,7 @@ def rank(rows, statistic="ratio", levels=("member", "dtype", "tier")):
 
 
 def load(name):
-    with (ROOT / f"cross-host-{name}.csv").open(encoding="utf-8", newline="") as stream:
+    with open_table(ROOT / f"cross-host-{name}.csv") as stream:
         return list(csv.DictReader(stream))
 
 

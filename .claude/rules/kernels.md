@@ -153,7 +153,7 @@ For two binary16 operands, cast each tolerance to Half first. If `atol` becomes 
 the rounded relative tolerance cannot reach a distinct half. Use IEEE equality with the requested
 paired-NaN rule. The next larger half already accepts a neighbor at `b = 2^-13`. For other tolerances,
 round each of the product, sum and difference separately. A float32-only predicate changes answers.
-The proof and controls are in `docs/plans/default-engine-performance.md` under Float16 close comparisons.
+The proof and controls are in [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md) under Float16 close comparisons.
 
 The BCL has no vector float16 arithmetic and no F16C (`Vector<Half>` throws). Three techniques, chosen by whether the
 operation needs real float math, all bit-exact with NumPy:
@@ -194,7 +194,7 @@ array kernel uses SIMD. Int32 through UInt64 build float64 tables on [−1024, 1
 inputs. These ten tables use the same scalar Math calls as the generated double kernel and
 defer generating IL for the wide integer input until a miss. Outside the interval `exp` already
 rounds to zero or infinity. The others resume the ordinary loop at the first miss.
-See `IntegerUnaryLookupTests` and [the cross-host measurements](../../docs/plans/cross-host-kernels.md).
+See `IntegerUnaryLookupTests` and [the cross-host measurements](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-kernels.md).
 
 For `arctan2` the ordinary binary loop resolves the dtype. Equal integer dtypes, two dense inputs,
 a fresh result in their natural promotion tier and at least 512 elements permit `IntegerAtan2`.
@@ -207,7 +207,7 @@ on win-x64 and linux-x64 with AVX2 and FMA. The vector path requires at least 12
 and output disjoint from both inputs. It stores a tentative block and rereads the original
 pairs on uncertain lanes. A block with more than 24 uncertain results out of 32 switches
 to exact axis handling followed by scalar `Math.Atan2`. Preserve the overlap test, signed
-zeros and NaN fallback. See `DenseAtan2Tests` and the [two-host study](../../docs/plans/dense-atan2.md).
+zeros and NaN fallback. See `DenseAtan2Tests` and the [two-host study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-atan2.md).
 
 For the eight unary operations above other than `cos` and `log`, Single, Double, Decimal and
 Complex use a 4,096 element minimum. They compare equal raw runs of at least 16 values, use the ordinary
@@ -232,13 +232,13 @@ at the first out-of-range word, or uses the complete 65,536-entry table if warm 
 262,144 elements long. Wide integers use [−1024, 1023] with a 4,096-element cold threshold.
 Identical raw runs on float32, float64, Decimal and complex128 reuse the original kernel.
 Irregular dense float64 `tanh` has an AVX2/FMA loop. See `SixMathTests`, `SixMathOracleTests`
-and [the six-function report](../../docs/plans/six-math.md).
+and [the six-function report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/six-math.md).
 
 `RealSign` handles native-width dense integer and float32/64 signs. Both zero signs return
 positive zero and NaN bits pass through. Dense real `angle` uses the sign bit, so negative zero
 maps to pi, and quiets signaling NaNs. The complex path calls `Math.Atan2` on interleaved lanes.
 Scale degrees in the resolved result dtype. See `FiveMathTests`, `FiveMathOracleTests` and
-[the five-operation report](../../docs/plans/five-math.md).
+[the five-operation report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/five-math.md).
 
 `np.power` on float16 is NumPy's HALF_power: an exact widen (a signalling NaN stays signalling), the CRT `powf`,
 `npy_float_to_half`, and no scalar-exponent fast path (`HalfPower` runs a vector widen and narrow around one `MathF.Pow`
@@ -305,7 +305,7 @@ For an unmasked call with a fresh result, `DefaultEngine.CanReuseBroadcastUnary`
 loop after layout resolution. A zero input stride between dense output rows lets `ForEachRows` evaluate one row
 per block and copy its bytes. A zero inner input stride lets `ForEach` evaluate one value and fill its run from
 64 repeats (`NS_BROADCAST_UNARY_MIN_RUN`). Supplied outputs, masks and buffered casts use their original routes.
-See `BroadcastUnaryTests`, `BroadcastUnaryOracleTests` and `docs/plans/default-engine-performance.md`.
+See `BroadcastUnaryTests`, `BroadcastUnaryOracleTests` and [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md).
 
 ## Narrow rows: the 2-D block kernel
 

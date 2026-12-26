@@ -1,17 +1,16 @@
 """Recompute the worker2 priority report with the original nested weights."""
 import csv
 import math
-from pathlib import Path
 
 from rank import group, mean
 from rank15 import LEVELS
+from survey_data import ROOT, open_table
 
-ROOT = Path(__file__).resolve().parents[3] / "docs/plans"
 FOCUS = {"Complex FFT", "Real FFT", "Powers and roots"}
 
 
 def read(stem):
-    with (ROOT / f"{stem}.csv").open(encoding="utf-8", newline="") as f:
+    with open_table(ROOT / f"{stem}.csv") as f:
         return list(csv.DictReader(f))
 
 

@@ -1,6 +1,6 @@
 # Replay the eight functions with the most slow dtypes
 
-[Selection](selection.csv) fixes the 167 cases from the December 2026 worker2 managed run. The [plan](../../../docs/plans/journey5-wide-dtypes.md) describes the filters. Each line records the original worker2 NPY/NS ratio (`worker2_npy_ns`), operation, variant, input dtype and size tier. The two square labels and both method labels preserve the multiplicities of the measured cases.
+[Selection](selection.csv) fixes the 167 cases from the December 2026 worker2 managed run. The [plan](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-wide-dtypes.md) describes the filters. Each line records the original worker2 NPY/NS ratio (`worker2_npy_ns`), operation, variant, input dtype and size tier. The two square labels and both method labels preserve the multiplicities of the measured cases.
 
 This local comparison uses new deterministic inputs. NumPy and both Release builds consume identical 257-element patterns repeated to fill each input. The 10M ndarray-method tier uses 1M elements. Square matrices use the floor of the square root of the tier. For the 12 additional 64-bit controls the whole input is stored as the pattern.
 
@@ -43,7 +43,7 @@ Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES
 
 ## Flat uint32 extrema
 
-For the [uint32 follow-up](../../../docs/plans/journey5-uint32-extrema.md), use baseline `e7d26e0f` in place of `1823dc52` above. The `--uint32` selection includes the seven prior cases, size controls, both endpoints and views. The `u32-full` input repeats a deterministic 4,093-element pattern drawn strictly inside the uint32 range. The `first` and `last` variants place the relevant dtype bound at exactly one end. Use the same two compiled trees and Python environment as above.
+For the [uint32 follow-up](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-uint32-extrema.md), use baseline `e7d26e0f` in place of `1823dc52` above. The `--uint32` selection includes the seven prior cases, size controls, both endpoints and views. The `u32-full` input repeats a deterministic 4,093-element pattern drawn strictly inside the uint32 range. The `first` and `last` variants place the relevant dtype bound at exactly one end. Use the same two compiled trees and Python environment as above.
 
 ~~~powershell
 & $python benchmark/layout/wide/twin.py "$dir/uint32.csv" --uint32
@@ -64,7 +64,7 @@ The columns identify the first and second assemblies in argument order. On even 
 
 ### End vector check
 
-To repeat the [end vector follow-up](../../../docs/plans/journey5-uint32-extrema.md#end-vector-follow-up), build the baseline at `385f09ab` and use the current driver. `--uint32-ends` includes the 33 original uint32 fixtures and 52 additional positions and sizes. The added `u32-last8` and `u32-last9` cases put the only decisive value at indices `n - 8` and `n - 9`. These straddle the last SIMD vector. For `min` that value is zero. For `max` it is 4,294,967,295. The other values in both cases lie strictly between those bounds.
+To repeat the [end vector follow-up](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-uint32-extrema.md#end-vector-follow-up), build the baseline at `385f09ab` and use the current driver. `--uint32-ends` includes the 33 original uint32 fixtures and 52 additional positions and sizes. The added `u32-last8` and `u32-last9` cases put the only decisive value at indices `n - 8` and `n - 9`. These straddle the last SIMD vector. For `min` that value is zero. For `max` it is 4,294,967,295. The other values in both cases lie strictly between those bounds.
 
 ~~~powershell
 & $python benchmark/layout/wide/twin.py "$dir/ends.csv" --uint32-ends

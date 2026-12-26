@@ -7,17 +7,16 @@ from pathlib import Path
 from statistics import geometric_mean
 
 from sort_followup import identity, read_timings
-from sort_gap_report import EDGE_VERDICTS, PROXIES, SUITES, best, load, match, save, scores, summarize
+from sort_gap_report import EDGE_VERDICTS, PROXIES, SUITES, best, load, match, save, scores, summarize, prior_table
 
 
-PRIOR = Path(__file__).resolve().parents[3] / "docs/plans/journey5-sort23/controls.csv"
 HOSTS = ("windows", "worker1")
 NETS = ("8", "10")
 SEEDS = (7, 73, 2026)
 
 
 def historical():
-    with PRIOR.open(encoding="utf-8") as source:
+    with prior_table("journey5-sort23/controls.csv") as source:
         items = {}
         for r in csv.DictReader(source):
             if r["reference"] != "native":
@@ -37,8 +36,7 @@ def historical():
 
 
 def million_targets():
-    path = PRIOR.parent.parent / "journey5-sort6/controls.csv"
-    with path.open(encoding="utf-8") as source:
+    with prior_table("journey5-sort6/controls.csv") as source:
         items = {(r["host"], r["net"], r["suite"], int(r["id"])): r for r in csv.DictReader(source)
                  if r["host"] == "windows" and r["reference"] == "native" and float(r["after"]) < 1}
     ids = defaultdict(set)
@@ -88,7 +86,7 @@ def validate(root, host, tf, prior, ids, extra, targets, runs, controls, million
             controls.append(row)
     if million:
         load(root, prefix + "-parity", "lines", 354, modes)
-        with (PRIOR.parent.parent / "journey5-sort6/targets.csv").open(encoding="utf-8") as source:
+        with prior_table("journey5-sort6/targets.csv") as source:
             previous = {int(r["id"]): r for r in csv.DictReader(source)
                         if r["net"] == tf and r["host"] == host and r["suite"] == "large"}
         big = read_timings(root, prefix + "-big", "large", {10, 11}, 7)

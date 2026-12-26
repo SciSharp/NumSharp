@@ -2,19 +2,18 @@
 import csv
 import math
 from collections import Counter
-from pathlib import Path
 from statistics import geometric_mean
 
 from partitioning import campaign, original_key
 from rank import group, mean
 from rank15 import LEVELS
+from survey_data import ROOT, open_table
 
-ROOT = Path(__file__).resolve().parents[3] / "docs/plans"
 METRICS = ("npy_ns_before", "npy_ns_after", "speedup", "forward", "reverse", "median")
 
 
 def read(name):
-    with (ROOT / f"{name}.csv").open(encoding="utf8", newline="") as f:
+    with open_table(ROOT / f"{name}.csv") as f:
         return list(csv.DictReader(f))
 
 

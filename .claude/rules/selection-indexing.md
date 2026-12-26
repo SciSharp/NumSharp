@@ -536,7 +536,7 @@ rules apply to whatever class the callback returns.
   runs directly. Pack one using the output descriptor so a swapped request has native storage.
   Other numeric triangles rent a single ones prefix sized to the final row. Validate the full size and
   rent the prefix before the output to avoid pacing on a live matrix. Constant triangles skip the prefix.
-  Text triangles cast a Boolean mask for NumPy's True/False spelling and width. See `docs/plans/eye-tri.md`.
+  Text triangles cast a Boolean mask for NumPy's True/False spelling and width. See [eye-tri.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/eye-tri.md).
 - `tril(m, k=0)` / `triu(m, k=0)`: always a fresh writeable C-contiguous copy, the dtype kept, applied to the last two
   axes. A 1-D input yields a 2-D result (`tril([1,2,3])` → `[[1,0,0],[1,2,0],[1,2,3]]`), and a 0-d input raises NumPy's
   leaked `TypeError` `tri() missing 1 required positional argument: 'N'` (parity QA-03). Rows are filled directly (copy
@@ -563,6 +563,6 @@ rules apply to whatever class the callback returns.
   `triu_indices` emit the triangle's row/column runs directly in O(output), with no N×M bool mask.
 - Below 64 MiB the triangular fills overwrite every byte of a dirty buffer. Above that boundary they can leave
   the zero run alone only on a known zeroed allocation. An eligible square `tri` can reuse the scalar fill slot
-  and must then write both runs. See `docs/plans/square-matrices.md`.
+  and must then write both runs. See [square-matrices.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/square-matrices.md).
 - `diag` / `diagflat` construction allocates a fresh `n×n` buffer and faults about n scattered pages on the sparse
   diagonal write; NumPy's benchmark loop reuses a warm block, which NumSharp's allocator does not cache.

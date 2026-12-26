@@ -1,14 +1,13 @@
 """Compare every function NumSharp exposes under np.* with the imported NumPy's signature, and write the differences.
 
-Usage (from this directory; the committed outputs are docs/plans/numpy-signature-diff.md / .csv and
-docs/plans/numpy-signature-marks.md):
+Usage (from this directory):
     dotnet run --no-cache dump_modules.cs <scratch>/modules_dump.json <scratch>/types_dump.json
     python -I binding_probe.py <scratch>/modules_dump.json <scratch>/types_dump.json \
         ../../src/NumSharp.Core/bin/Debug/net10.0/NumSharp.dll <scratch>/probe <scratch>/probe_results.json
     python -I signature_diff.py <scratch>/modules_dump.json <md> <csv> <marks> \
         --types <scratch>/types_dump.json --probe <scratch>/probe_results.json
-with <md> = ../../docs/plans/numpy-signature-diff.md, <csv> = ../../docs/plans/numpy-signature-diff.csv and
-<marks> = ../../docs/plans/numpy-signature-marks.md. The dump is compiled from the working tree (dump_modules.cs builds
+Write the reports and CSV to <scratch>. The coverage test keeps its reference CSV in
+../../coverage/fixtures/numpy-signature-diff.csv. The dump is compiled from the working tree (dump_modules.cs builds
 NumSharp.Core Debug, the DLL the probe then references), so regenerate after any change to a public np.* signature.
 Without ``--types`` only the module facades are compared (the first pass); without ``--probe`` the B / L / Q marks are
 left out.

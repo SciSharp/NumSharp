@@ -6,12 +6,11 @@ from statistics import geometric_mean, median
 
 from sort_adjacent_report import load_pair, medians
 from sort_followup import identity, read_timings
-from sort_gap_report import SUITES, load, match, save, scores, summarize
+from sort_gap_report import SUITES, load, match, save, scores, summarize, prior_table
 from sort_short_report import check_matrix, write_ids
 from sort_six_report import HOSTS, NETS, repeat_ids, review_ids
 
 
-PRIOR = Path(__file__).resolve().parents[3] / "docs/plans/journey5-sort2/runs.csv"
 ROW = 166
 SEEDS = (73, 7, 42, 2026)
 PROFILES = {"nearby": range(72, 104), "flatcheck": range(30)}
@@ -19,7 +18,7 @@ CONTROLS = {91, ROW}
 
 
 def historical():
-    with PRIOR.open(encoding="utf-8") as f:
+    with prior_table("journey5-sort2/runs.csv") as f:
         cases = {(r["host"], r["net"], int(r["seed"])): r for r in csv.DictReader(f)
                  if r["suite"] == "rows" and int(r["id"]) == ROW}
     if len(cases) != len(HOSTS) * len(NETS) * len(SEEDS):

@@ -5,11 +5,12 @@ from math import isfinite
 from pathlib import Path
 
 from rank import mean
-from rank15 import HOSTS, LEVELS, ROOT
+from rank15 import HOSTS, LEVELS
+from survey_data import ROOT, open_table
 
 
 def read(path):
-    with path.open(newline="", encoding="utf-8") as stream:
+    with open_table(path) as stream:
         return list(csv.DictReader(stream))
 
 

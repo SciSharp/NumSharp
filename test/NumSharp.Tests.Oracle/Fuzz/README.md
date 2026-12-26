@@ -13,7 +13,7 @@ The operand, class, shape, dtype and bit comparator are unchanged. A missing cas
 
 After regenerating those tiers, run `python test/oracle/gen_ctan_linux.py` on Linux x64 with glibc and
 the repository's pinned NumPy. This replays the original buffer, offset and strides, including matrix
-operands. The [two-host comparison](../../../docs/plans/journey5-project-d/ctan-hosts.csv) records the
+operands. The [two-host comparison](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-d/ctan-hosts.csv) records the
 input and reference hashes for the current fixtures.
 
 ### Current measured snapshot (`journey3`, 2026-08-22)
@@ -242,7 +242,7 @@ one after the other, so children started among them would add their time to them
   0.5 %, `cosh` 0.3 %, `exp` 0.15 % of results change bits; `log`, `log10`, `log2`, `pow`, `cbrt` and the float32
   functions but `tanhf` none). So the host-libm tiers replay the reference host's libm under every profile, which
   is what tests NumSharp's own routing there; on a real CPU without FMA3 those answers change for NumSharp with
-  NumPy's, since both call the same UCRT, and `CPU_DRIFT.md`'s x86-64-v2 column measures them
+  NumPy's, since both call the same UCRT, and the x86-64-v2 column of `outputs/cpu/CPU_DRIFT.md` measures them
   (`gen_cpu_drift.py` turns the UCRT's FMA3 routines off at that level).
 - **The runner can fail.** `CpuProfileRunnerSelfTests` starts a child under a profile name the table does not
   know (the guard must fail it) and a child asked to fail a test (`NUMSHARP_CPU_PROFILE_SELFTEST_FAIL`), and
@@ -298,9 +298,9 @@ one after the other, so children started among them would add their time to them
   float view): all go
   through `Converts.ToDouble(ulong)` / `ToSingle(ulong)` now, and `UInt64RoundOnceRouteTests` pins them (10 of its
   16 fail on net8.0 without the fix, on a CPU without AVX-512).
-- **Path reach (the report is of 2026-12-17's engine).** `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
+- **Path reach.** The [December 17 snapshot](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/test/NumSharp.Tests.Oracle/Fuzz/Cpu/REACH.md) records the earlier engine. `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
   hits onto every CPU-dependent branch `find_gates.cs` finds (an `if` / `?:` / `switch` on a primitive or a
-  derived capability, by Roslyn's semantic model): `Fuzz/Cpu/REACH.md` lists which profile reaches which
+  derived capability, by Roslyn's semantic model): `outputs/cpu/REACH.md` lists which profile reaches which
   outcome and every outcome none reaches, classed: **needs AVX-512 / needs arm64** (this host cannot run it);
   **unreachable by design** (`EXPLAINED` in `reach.py`: a reason read from the code and written next to the
   outcome — the callers decide first, or routing never sends work there; an entry whose outcome becomes reached
@@ -312,8 +312,8 @@ one after the other, so children started among them would add their time to them
   rows), a string codec route over 16+ characters, the text lanes without BMI2, five fused-loop guards and the
   stationary prefetch (route-level proof or an `np.evaluate` case per capability), NDIter's Vector256 arm, and
   two `ToArray` stream branches (C# conversions, not NumPy API).
-- **NumPy's own drift.** `test/oracle/gen_cpu_drift.py` regenerates every gen_oracle mode with NumPy's
-  dispatch lowered (`NPY_DISABLE_CPU_FEATURES`) and lists in `Fuzz/Cpu/CPU_DRIFT.md` the committed cases NumPy
+- **NumPy's own drift.** The [saved comparison](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/test/NumSharp.Tests.Oracle/Fuzz/Cpu/CPU_DRIFT.md) records the original CPU differences. `test/oracle/gen_cpu_drift.py` regenerates every gen_oracle mode with NumPy's
+  dispatch lowered (`NPY_DISABLE_CPU_FEATURES`) and lists in `outputs/cpu/CPU_DRIFT.md` the committed cases NumPy
   itself answers differently there — where a user's local NumPy on such a CPU and NumSharp disagree. Not a gate.
 
 ## Scope gate — undisposed-intermediate detection (oracle-free)
@@ -903,7 +903,7 @@ algorithmic remainder is complex `corrcoef`: the complex true-division itself is
 solely from `cov`'s managed complex GEMM (`np.dot`) — it has its own ≤2-ULP branch scoped to that GEMM
 instead of hiding under the broad complex-unary envelope.
 
-### The 2026-09-18 coverage expansion (docs/plans/oracle-coverage-expansion.md, phases P0–P3)
+### The 2026-09-18 coverage expansion (phases P0–P3)
 
 The assertion-kind and parameter axes were systematically widened; every cell below is now GATED
 (surface + applicability), not just present.
@@ -1037,7 +1037,7 @@ widening that set is C#-oracle work tracked in its own memory topic.
 | complex corrcoef: `cov`'s managed complex GEMM vs zgemm (division itself is now bit-exact) | corrcoef × complex input/result × Value, ≤2 ULP | 1 |
 | complex add/subtract within 2 ULP (FMA contraction) | add/subtract × complex × Value, ≤2 ULP | 0 |
 | complex power, NON-integer/complex exponent ~ULP / gross inf-NaN edge (Complex.Pow vs npy_cpow's host cpow) (F5, ledger L6) — INTEGER exponents are now BIT-EXACT (ComplexPowNumPy ports npy_cpow's exact repeated-multiplication branch), so this is scoped OFF integer exponents | power × complex × non-integer exponent × Value, ≤512 element-magnitude ULP or non-finite | 30 |
-| reduction summation/two-pass precision (algorithm order) — np.sum only: np.prod left it on 2026-11-12 (the owner's D25, reversing NL3 / D24 "Keep SIMD lanes": every float product is NumPy's sequential multiply.reduce, `Math/np.prod.SequentialOrder.Test.cs`), so a prod value divergence fails the gate; np.var / np.std / ndarray.var / ndarray.std are NumPy's `_var` / `_std` since 2026-10-05 and no longer reach it (the `varstd` tier), and np.mean / ndarray.mean are NumPy's `_mean` since the same day (the `mean_loops` tier, plan X9: it had hidden a broadcast uint64 mean read through a wrapping integer sum); `ma.var` / `ma.std` / `ma.mean` / `ma.anom` are numpy.ma's statements since 2026-10-06 and left it too (`IsMaVarStd` / `IsMaMean` deleted, plan `docs/plans/api-parameter-parity.md` A6) | sum × float-family result (Half/Single/Double/Complex) × Value | 106 sum + prod (2026-10-06; 358 before A6); prod excluded since 2026-11-12 |
+| reduction summation/two-pass precision (algorithm order) — np.sum only: np.prod left it on 2026-11-12 (the owner's D25, reversing NL3 / D24 "Keep SIMD lanes": every float product is NumPy's sequential multiply.reduce, `Math/np.prod.SequentialOrder.Test.cs`), so a prod value divergence fails the gate; np.var / np.std / ndarray.var / ndarray.std are NumPy's `_var` / `_std` since 2026-10-05 and no longer reach it (the `varstd` tier), and np.mean / ndarray.mean are NumPy's `_mean` since the same day (the `mean_loops` tier, plan X9: it had hidden a broadcast uint64 mean read through a wrapping integer sum); `ma.var` / `ma.std` / `ma.mean` / `ma.anom` are numpy.ma's statements since 2026-10-06 and left it too (`IsMaVarStd` / `IsMaMean` deleted, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A6) | sum × float-family result (Half/Single/Double/Complex) × Value | 106 sum + prod (2026-10-06; 358 before A6); prod excluded since 2026-11-12 |
 | complex reduction/scan NaN ordering/propagation differs | reduce+cumsum/cumprod × complex × Value, diffs must contain a NaN token | 35 |
 | decimal std last digit (independent 28-digit sqrts) (ledger L7) — 13 since 2026-10-05: the AXIS std carries 28 digits now (it rounded the variance through a double before, and the oracle replicated that), so it meets the same last-digit difference as the flat one | std × Decimal × Value, ≤1 unit in the 28th significant digit | 13 (2026-10-05) |
 | **S1** expm1 inside `[-ln 2, ln 1.5]`: Sun's `s_expm1` against the UCRT's undocumented in-band polynomial (`NDLog1pExpm1Math`, parity QA-22, 2026-11-05). Outside the band expm1 is the UCRT's own `exp(x) - 1`, bit-exact; log1p left S1 the same day (the UCRT's log1p is Goldberg's correction over its `log`, modelled bit-exact, `UcrtModelExactKernels`), and the absolute ~ulp(1) envelope the old `Exp(x)-1` / `Log(1+x)` compositions needed is gone | expm1 × Value, every diff ≤2 ULP (float32 ≤3) | 20 (before QA-22) |
@@ -1115,7 +1115,7 @@ rather than portable IEEE parity — the same status as the "Host-dependent valu
 | unary hyperbolic/inverse-trig/angle: no Half kernel | sinh…arctan × {bool,i8,u8,f16} (+deg2rad/rad2deg×c128) × Threw | 0 | |
 | unary preserve-dtype pending: square/floor/ceil/trunc widen int→float64 | those 4 ops × Dtype | 78 | F3b |
 | ~~reduction result dtype differs (NEP50 accumulator / complex→real)~~ — **REMOVED 2026-10-06.** sum/prod/cumprod became bit-exact on dtype on every size on 2026-09-13, np. / ndarray. var / std / mean on 2026-10-05 (the 11 decimal `mean` cases with plan X9, the 18 empty means with the identity-seeded add reduction), and its last 88 cases — the masked mean of a float32 (float64 in NumPy) and two float32 `ma.var` slices — went with numpy.ma's statements (plan A6). It then excused nothing in any tier; a reduction's dtype divergence is red (the ma harness's own `MaDtypeExcuse` for `ma.median` / `ma.average` runs after the registry, unchanged) | — | 0 (88 on 2026-10-05) | #10 |
-| ~~np.mean along an axis of a view with a reversed axis: np.sum's order there (plan `docs/plans/api-parameter-parity.md` finding 5)~~ — **REMOVED 2026-10-27.** np.sum's routes over an operand with a reversed or a broadcast axis are the port of NumPy's reduction iterator since then (plan `docs/plans/np-layer-dtype-logic.md` P2, the np.average family's D4-e), so the layout this branch kept for np.mean, `ma.mean` and `ma.anom` is held to NumPy's bits (`Mean_ReversedAndBroadcastLayouts_AreNotExcused` pins that no mean layout is excused; the test moved to `Math/np.sum.ReversedBroadcast.Test.cs`), and the flat classifier `IsExactFlatAddReduce` no longer leaves a broadcast operand out | — | 0 (5 on 2026-10-06: 4 mean, 1 anom) | #10 |
+| ~~np.mean along an axis of a view with a reversed axis: np.sum's order there (plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) finding 5)~~ — **REMOVED 2026-10-27.** np.sum's routes over an operand with a reversed or a broadcast axis are the port of NumPy's reduction iterator since then (plan [np-layer-dtype-logic.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/np-layer-dtype-logic.md) P2, the np.average family's D4-e), so the layout this branch kept for np.mean, `ma.mean` and `ma.anom` is held to NumPy's bits (`Mean_ReversedAndBroadcastLayouts_AreNotExcused` pins that no mean layout is excused; the test moved to `Math/np.sum.ReversedBroadcast.Test.cs`), and the flat classifier `IsExactFlatAddReduce` no longer leaves a broadcast operand out | — | 0 (5 on 2026-10-06: 4 mean, 1 anom) | #10 |
 | axis-reduction NaN propagation: axis SIMD min/max skips NaN (flat fixed) — DEAD since 2026-10-04: every hit it still had was a var/std one-element case (fixed 2026-10-05, np.var / np.std are NumPy's `_var`; the branch skips them now, `ma.var` / `ma.std` excepted), and no min/max case reaches it; removal candidate | min/max × axis≠null × all-NaN diffs | 0 (2026-10-05) | #10 |
 | bool min/max along axis diverges | min/max × Boolean × Value | 0 | #10 |
 | complex 1-D axis reduction throws (NDCoordinatesAxisIncrementor) — FIXED 2026-10-04 (the complex axis nansum is NumPy's composition, np.sum of the NaN-replaced array); both registry branches removed, now regression-guarded | (nan)reductions × complex 1-D × Threw | 0 | #10 |
@@ -1346,7 +1346,7 @@ from 7,942 to 8,586 cases. 13 `[OpenBugs]` tests (and the passing cases of two p
 `NumSharp.Tests/Math/np.sum.Identity.Test.cs`.
 
 **np.var / np.std (2026-10-05).** np.var / np.std became NumPy's `_var` / `_std` statement for statement (plan
-`docs/plans/api-parameter-parity.md` A2; the `varstd` tier below). The one-element std / var dtype rule is gone: its 24
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A2; the `varstd` tier below). The one-element std / var dtype rule is gone: its 24
 cells match NumPy and joined the tier (8,586 → 8,610), and the carve holds 838 cells. Group 5's tests moved to
 `NumSharp.Tests/Math/np.var.NumPyPort.Test.cs`. The same day np.nanvar / np.nanstd became NumPy's `nanvar` / `nanstd`
 (A3; the `nanvarstd` tier below): their 1-D axis shape and one-element keepdims rule is gone too, its 56 cells joined
@@ -1419,7 +1419,7 @@ decide its bits:
   under the same small buffers. NumPy's iterator drops the extent-1 axes, so this is section s's flat schedule, the
   fills of a cast loop included. NumSharp's axis routes summed a cast loop's whole cast copy in one pairwise call,
   and walked a reversed axis in memory order even without a cast (NumPy walks it in logical order): 248 of these
-  cases diverge before the fix (plan `docs/plans/api-parameter-parity.md`, item X5).
+  cases diverge before the fix (plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md), item X5).
 
 **Bit-exact, 0 excused.** `MisalignedRegistry` returns null for the tier's valueclass (`sum_identity`). It also
 excuses nothing for a FLAT float `sum` / `mean` in any other tier (`IsExactFlatAddReduce`; an operand with a broadcast
@@ -1489,7 +1489,7 @@ routes ran more than 1,000 times.
 Section B holds a pinned row (the reduced axis innermost in memory) longer than the buffer, which NumPy adds one buffer fill
 at a time. Those 12 cells were carved until 2026-12-24 (np.sum took such a row in one call, plan X6).
 
-**What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` A2). The old kernels computed a
+**What it replaced** (fixed 2026-10-05, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A2). The old kernels computed a
 two-pass variance in their own order. Their values were close but their bits were not NumPy's: float32 var / std sat
 55 / 26 ULP from truth on the `precision` tier, where NumPy sits at 3 / 2, and the reversed-view path lost 11–32 ULP
 where NumPy is exact. The registry's summation-precision blanket (P3 on the `precision` tier) excused those cases. One
@@ -1540,7 +1540,7 @@ the `nanvarstd` valueclass; `nanvar` / `nanstd` left the nan-family branches (`N
 `FuzzCorpusTests.NanVarStd` replays the tier. Nothing is carved (section B's 12 cells with a row longer than the buffer
 joined on 2026-12-24).
 
-**What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` A3). The old implementation was a
+**What it replaced** (fixed 2026-10-05, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A3). The old implementation was a
 two-pass moment loop in double with its own shortcuts. A 1-D axis reduction came back `(1,)`, and keepdims was dropped
 for one element and for every integer input. `ddof` at or past the non-NaN count gave 0 instead of NaN, and a ±inf
 element gave 0. float16 / float32 were summed in double, complex was squared as `re² + im²`, and `dtype=` did not
@@ -1581,10 +1581,10 @@ dtype, axis-NaN and summation branches, so no branch excuses it in any tier (`Me
 `Mean_ReversedAndBroadcastLayouts_AreNotExcused` pin it; the narrow finding-5 row of Table 1 left on 2026-10-27).
 `FuzzCorpusTests.MeanLoops` replays the tier. Nothing is carved: a cast loop's row longer than the buffer (5 cells, plan
 X6) joined on 2026-12-24, and on 2026-10-27, when np.sum's routes over an operand with a reversed or a broadcast axis
-became the port of NumPy's reduction iterator (plan `docs/plans/np-layer-dtype-logic.md` P2, D4-e), finding 5 (16 cells,
+became the port of NumPy's reduction iterator (plan [np-layer-dtype-logic.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/np-layer-dtype-logic.md) P2, D4-e), finding 5 (16 cells,
 a reversed view along an axis) and the broadcast flat order (24 cells, finding 10).
 
-**What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` X9, found while porting nanmean, A7).
+**What it replaced** (fixed 2026-10-05, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) X9, found while porting nanmean, A7).
 np.mean along an axis ran its own kernel: a cast loop read each element as a double and summed in one sequential pass
 (int32 → float16 never overflowed, float64 → float32 never rounded per element), a complex sum was divided part by
 part, float16 summed in double, an integer or bool loop on an empty input threw `InvalidCastException` or gave a
@@ -1615,7 +1615,7 @@ layouts), E (empty inputs), Z (0-d inputs with an axis). Char rides through the 
 and joined `ByteExactArithmeticUnaryOps` (`NanMean_NoDivergenceIsExcused` pins it). `FuzzCorpusTests.NanMean` replays
 the tier. Nothing is carved (section B's 5 cells with a row longer than the buffer joined on 2026-12-24).
 
-**What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` A7). The old implementation ran its own
+**What it replaced** (fixed 2026-10-05, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A7). The old implementation ran its own
 struct kernels in double: an integer or bool input dropped keepdims for a flat reduction, float16 / float32 were summed
 in double (float16 overflow stayed finite), a complex sum was divided part by part, and `dtype=` did not exist. The
 nanreduce tier hid it under the nan-family branches: 117 shape and 45 value cases at the time.
@@ -1623,7 +1623,7 @@ nanreduce tier hid it under the nan-family branches: 117 shape and 45 value case
 ### numpy.ma's mean / var / std / anom (`ma_meanvar` tier) — 2026-10-06
 
 `ma_meanvar.jsonl` (`gen_ma_oracle.py meanvar`, 26,544 cases, floor 21,000) gates `np.ma.mean` / `np.ma.var` /
-`np.ma.std` / `np.ma.anom` as numpy.ma's statements (`numpy/ma/core.py`, plan `docs/plans/api-parameter-parity.md` A6):
+`np.ma.std` / `np.ma.anom` as numpy.ma's statements (`numpy/ma/core.py`, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A6):
 without a mask, ndarray's `_mean` / `_var` run on the masked array (their `true_divide(out=...)` meets
 `MaskedArray.__array_wrap__`'s divide domain); with a mask (an all-False one too), `sum * 1. / count` through
 ma.true_divide, `self - mean` through ma.subtract, the square in place (complex `abs(danom) ** 2` through ma.power), the
@@ -1653,7 +1653,7 @@ cases included since 2026-10-27. **Nothing is carved** since then: the 165 cells
 cases before), whose mean sums the operand view on a layout np.sum summed in another order (a reversed view along an
 axis, finding 5: 38; a broadcast operand reduced flat or along its stride-0 axis, finding 10 and X12: 127), are in
 the tier since np.sum's routes over those operands became the port of NumPy's reduction iterator (plan
-`docs/plans/np-layer-dtype-logic.md` P2, D4-e), and the carve's machinery (`_mv_carved`, `--uncarved`) left with them.
+[np-layer-dtype-logic.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/np-layer-dtype-logic.md) P2, D4-e), and the carve's machinery (`_mv_carved`, `--uncarved`) left with them.
 **Planted bugs:** 14 edits to the port (the mask not replaced, squares into a C-order buffer, the
 domain fill 0, no `* 1.`, no put-back, no non-finite square mask, a strong `mean=` without a mask, `cnt < 0`, C-order
 intermediates, no mask shrink, no float16 cast back, anom expanding axis 0, no zero-count `masked`, no domain without a
@@ -1778,7 +1778,7 @@ lost its complex128 unique excuse (13 cases: `np.unique`'s complex path is NumPy
 
 `copyto_full.jsonl` (`gen_oracle.py copyto_full`, 13,462 cases, floor 12,000) gates `np.copyto(dst, src, casting,
 where)` as NumPy's `array_copyto` → `PyArray_AssignArray` / `PyArray_AssignRawScalar` (plan
-`docs/plans/api-parameter-parity.md` X16, with X11's masked kernel). Each case records the destination's WHOLE base
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) X16, with X11's masked kernel). Each case records the destination's WHOLE base
 buffer after the call (operand 0 carries its prior contents), so a write outside the view, into a masked-off slot or
 through an overlapping source is caught, and NumPy's errors are cases too (`_error_case`, verbatim texts).
 
@@ -1809,7 +1809,7 @@ by `Manipulation/np.copyto.NumPyPort.Test.cs`).
 ### NEP 50 weak Python scalars (`weak_scalar` tier) — 2026-10-07, stores 2026-10-08
 
 `weak_scalar.jsonl` (`gen_oracle.py weak_scalar`, 30,351 cases, floor 29,500) gates the six comparisons and the binary
-ufuncs with one operand a Python scalar (plan `docs/plans/api-parameter-parity.md` X24, X25, X2, X21), and the stores
+ufuncs with one operand a Python scalar (plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) X24, X25, X2, X21), and the stores
 of a Python scalar into an array (section S, plan X27). Every other
 tier passes its operands as ARRAYS, which NumPy treats as strong, so no other tier could see the rule.
 - NumPy 2.x promotes a Python int / float / complex WEAKLY: the ufunc runs at the array's precision, and the scalar is
@@ -1862,7 +1862,7 @@ cases each.
 ### np.power's float loops (`power_fast` tier) — 2026-10-06
 
 `power_fast.jsonl` (`gen_oracle.py power_fast`, 7,902 cases, floor 7,500) gates np.power and np.float_power as NumPy
-2.5.4's float power loops (plan `docs/plans/api-parameter-parity.md` X13, X19, X20):
+2.5.4's float power loops (plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) X13, X19, X20):
 - DOUBLE_power / FLOAT_power write `1/x`, `1`, `sqrt(x)`, `x` or `x*x` for an exponent of -1, 0, 0.5, 1 or 2 when the
   exponent's STEP in the inner-loop call is 0, and call pow otherwise;
 - HALF_power is powf on the exactly widened halves, with no fast path;
@@ -2124,7 +2124,7 @@ empty int32 operand where NumPy returns float64. The relayout tiers were exempt 
 every ufunc / np.where variant whose NumPy answer changes when its 0-d operands become Python scalars (the closed
 weak-promotion divergence), so those cells can be added by a regeneration. Until 2026-10-27 it also dropped the flat np.mean of a broadcast float operand that
 was not order-free (finding 10, owned by the mean_loops tier); that residual is fixed (plan
-`docs/plans/np-layer-dtype-logic.md` P2, D4-e) and the rule left with it.
+[np-layer-dtype-logic.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/np-layer-dtype-logic.md) P2, D4-e) and the rule left with it.
 
 **Harness change.** An empty operand descriptor that carries a buffer is rebuilt as an empty VIEW over it
 (`FuzzCorpus.Reconstruct`; it used to be a fresh empty array whatever the descriptor said). That made 176 existing
@@ -2228,7 +2228,7 @@ untagged regression tests, and SU4's open part ('doane', 'scott', 'stone', 'rice
 own. The np.array_equiv leak below went with the comparison operators' empty-left early return. The list below is the
 one found at delivery.
 
-**Redrawn 2026-10-18, by the port of NumPy's dragon4.c** (unit 8 of `docs/plans/numpy-polynomial-remaining-compute.md`):
+**Redrawn 2026-10-18, by the port of NumPy's dragon4.c** (unit 8 of [numpy-polynomial-remaining-compute.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/numpy-polynomial-remaining-compute.md)):
 np.format_float_positional / np.format_float_scientific give NumPy's text for every option and argument kind, so SU6-SU9,
 SU18 and SU19 match NumPy and their 373 cases are back in the gate (the regeneration moved exactly those, byte for
 byte); their model of the old double-only formatter is dropped, and the pins moved to `Casting/Dragon4PortTests.cs`. The
@@ -2754,7 +2754,7 @@ be portable. Small operands, threads=1, byte-exact.
 ### The factorisations of EMPTY operands (`linalg_empty` tier) — 2026-10-08
 
 `linalg_empty.jsonl` (5,075 cases, `gen_oracle.py linalg_empty`; the open-bugs rundown's bug 5, plan
-`docs/plans/api-parameter-parity.md` X34) is the PORTABLE companion of `linalg_parity`: every `np.linalg`
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) X34) is the PORTABLE companion of `linalg_parity`: every `np.linalg`
 factorisation over an empty core matrix or a zero-size batch — `cholesky`, `eig`, `eigvals`, `eigh`, `eigvalsh`,
 `svd` (full / reduced, with and without U / Vh), `svdvals`, `qr` (reduced / complete / r / raw / economic), `lstsq`,
 and the composites `pinv`, `matrix_rank`, `cond` (None / ±2 / ±1 / 'fro'), `norm` (±2 / 'nuc' / ±1 / 'fro') — plus
@@ -2838,7 +2838,7 @@ in-process.
 ### The axis arguments of every axis-taking function (`axis_args` tier) — 2026-10-08
 
 `axis_args.jsonl` (15,444 cases, `gen_oracle.py axis_args`; the open-bugs rundown's bug 7 and the neighbours its sweep
-found, plan `docs/plans/api-parameter-parity.md` X36). ONE op key, `axis_arg`, whose `params.fn` names the NumPy
+found, plan [api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) X36). ONE op key, `axis_arg`, whose `params.fn` names the NumPy
 spelling — `sum`, `ndarray.argmax`, `ma.sum`, `linalg.norm`, `fft.fft` — so the replay (`OpRegistry.AxisArgs.cs`) calls
 the NumSharp twin of exactly that spelling: the np.* function, the ndarray method and the numpy.ma function have
 their own axis code in both libraries. Sections:
@@ -2947,7 +2947,7 @@ fallback, not `simd_cmul`. The cells cover:
 
 Their values are seeded random FULL-MANTISSA draws, because this tier's moderate values make the forms
 coincide. Planted-bug check: 12 mutants, 11 killed, and the survivor (the complex-loop gate) is value-equivalent
-by design. Design and measurements: `docs/plans/numpy-polynomial-review.md`. Cells
+by design. Design and measurements: [numpy-polynomial-review.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/numpy-polynomial-review.md). Cells
 whose NumPy result is complex64 are skipped (one complex width, #569). `OpRegistry.Polynomial.cs` replays it;
 `MisalignedRegistry`'s generic unary/complex ULP branches are carved out for these ops, so any drift fails.
 
@@ -3108,7 +3108,7 @@ against NumPy found the sequence conversions wrong (reverting the fix turns 1,27
 
 Char rides the uint16 proxy (section A). Cells whose NumPy result is complex64 are skipped (#569). `OpRegistry.
 PolySeries.cs` replays it; a flags case disposes the result it replaces (the leak gate reads an undisposed result
-as an escaped buffer). Design and measurements: `docs/plans/numpy-polynomial.md` (U4).
+as an escaped buffer). Design and measurements: [numpy-polynomial.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/numpy-polynomial.md) (U4).
 
 ### numpy.polynomial series algebra (`polyalgebra` + `polyalgebra_parity` tiers)
 
@@ -3178,7 +3178,7 @@ The sections of `gen_polyalgebra`:
 Char rides the uint16 proxy. Cells whose NumPy result is complex64 or an object array are skipped (#569).
 `OpRegistry.PolyAlgebra.cs` replays both files. `{p}pow` binds NumPy's argument kinds: an in-range int → the int
 overload, a float / huge int → the double one, and maxpower only when the case has it. Design and measurements:
-`docs/plans/numpy-polynomial.md` (U2).
+[numpy-polynomial.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/numpy-polynomial.md) (U2).
 
 ### numpy.polynomial Vandermonde family (`polyvander` tier)
 
@@ -3238,7 +3238,7 @@ MemoryError texts (machine-dependent) and the str / object refusals are unit-tes
 non-temporal stores (forced on and off at every alignment there; the corpus' matrices are all small). NaN payloads
 through a complex product are tokenized (the house `simd_cmul` picks a different NaN operand than NumPy's; the value
 is NaN either way). Planted-bug check at delivery: two kernel mutants turned 2,403 and 117 cases red. `OpRegistry.PolyVander.cs` replays it: a 1-D degree that is a C# long in int range
-binds the int overload, every other kind the object one. Design and measurements: `docs/plans/numpy-polynomial.md` (U5).
+binds the int overload, every other kind the object one. Design and measurements: [numpy-polynomial.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/numpy-polynomial.md) (U5).
 
 ### numpy.polynomial companion matrices and roots (`polyroots` + `polyroots_parity` tiers)
 
@@ -3292,7 +3292,7 @@ value but different in bits (+0.0 / −0.0) — is skipped: NumPy's SIMD sort or
 the 7,923 generated cases). Unit tests (`Polynomial/PolynomialRootsTests.cs`) pin what the corpus cannot: the object
 roots NumPy answers with an object array (`[Misaligned]`), the object series' C# spellings (BigInteger, Half, 0-d
 arrays), decimal, the backend-missing path, real roots surviving a later call (the reinterpreting-alias
-use-after-free, `ArcLifecycleTests.ReinterpretingAlias_*`), both write-once allocation paths and the ramp kernel. Design and measurements: `docs/plans/numpy-polynomial.md` (U7).
+use-after-free, `ArcLifecycleTests.ReinterpretingAlias_*`), both write-once allocation paths and the ramp kernel. Design and measurements: [numpy-polynomial.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/numpy-polynomial.md) (U7).
 
 ### numpy.polynomial printing helpers (`polyprint` tier) — 2026-10-18
 
@@ -3411,7 +3411,7 @@ out=/where= routes writing heap garbage into the masked-off positions of an out 
 ### The reductions' keyword surface (`reduce_kwargs` tier)
 
 `reduce_kwargs.jsonl` (`gen_oracle.py reduce_kwargs`, 4,752 cases, floor 4,500; 2026-10-05; plan
-`docs/plans/api-parameter-parity.md`) calls each reduction through its NumPy-shaped overload with the keywords
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md)) calls each reduction through its NumPy-shaped overload with the keywords
 NumPy's `ufunc.reduce` takes. `REDUCE_KWARGS_FNS` in the generator lists the functions whose overload exists; it
 starts with `np.all` / `np.any` (plan item A1) and grows with each plan item. Sections, per function and dtype
 (bool, int8, uint8, int32, int64, float16, float32, float64, complex128 — the value pools' NaN / ±0 / inf exercise the
@@ -3439,7 +3439,7 @@ cases diverge (np.all / np.any accepted a non-bool mask, stretched the input, an
 ### The max / min family with NumPy's keywords (`minmax_kwargs` tier) — 2026-10-05
 
 `minmax_kwargs.jsonl` (`gen_oracle.py minmax_kwargs`, 35,847 cases, floor 35,000; plan
-`docs/plans/api-parameter-parity.md` A4) calls `np.max` / `np.min` / `np.amax` / `np.amin` / `np.nanmax` / `np.nanmin` /
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A4) calls `np.max` / `np.min` / `np.amax` / `np.amin` / `np.nanmax` / `np.nanmin` /
 `ndarray.max` / `ndarray.min` (`params.fn`) through their NumPy-shaped overloads. Each is a ufunc reduction
 (`np.maximum.reduce`, `np.minimum.reduce`, `np.fmax.reduce` / `np.fmin.reduce` for an ndarray's nanmax / nanmin), so
 the keywords are `PyUFunc_ReduceWrapper`'s: the reduce prologue (the `reduce_kwargs` rules); the loop dtype
@@ -3479,7 +3479,7 @@ The elementwise binary tiers (`binary_arith`, `binary_divmod_power`, `comparison
 sections of `logic`) replay four pair layouts beyond `PAIR_LAYOUTS`: two F-ordered operands where one BROADCASTS —
 `(2,3,4)` F with `(2,1,4)` F (middle axis), `(1,3,4)` F (the F-innermost first axis), `(2,3,1)` F (the last axis), and
 the middle case with the broadcast operand on the left (`layout_catalog.py` `FBCAST_PAIR_LAYOUTS`, plan
-`docs/plans/api-parameter-parity.md` item X3). They live in their own registry, `BINARY_LAYOUT_NAMES` appends them
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) item X3). They live in their own registry, `BINARY_LAYOUT_NAMES` appends them
 after `PAIR_LAYOUTS`, so every existing case keeps its id and bytes and the iterator / evaluate / dtype-text tiers that
 iterate `PAIR_LAYOUTS` are unchanged. 3,074 cases. The direct binary route used to allocate such a result in F order
 (each operand is strictly F by its own flags) and write it in C order over dims the broadcast axis kept from
@@ -3516,7 +3516,7 @@ fixes int64 — the corpus records those streams WIDENED to int64 so the VALUES 
 
 ### The random-API oracle (`random_api` tiers)
 
-Plan and state: `docs/plans/random-oracle-coverage.md`. The `random_parity` tiers above pin streams through a
+Plan and state: [random-oracle-coverage.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/random-oracle-coverage.md). The `random_parity` tiers above pin streams through a
 hand-written dispatch (one C# call per NumPy call pattern); this family covers the WHOLE random world by exact
 overload: every public member of `NumPyRandom`, `NumPyRandom.State`, `NativeRandomState`, `Generator`, `BitGenerator`,
 the five engines (`MT19937`, `PCG64`, `PCG64DXSM`, `Philox`, `SFC64`) and their `State` classes, `SeedSequence`,
@@ -3582,7 +3582,7 @@ unary / binary / reduce (flat + **axis×keepdims** + **empty**) / scan / power (
 median/ptp/percentile/quantile) / where / sort / manip × 13 single + 9 pair layouts — **1,009 cases
 across 17 tiers (2026-10-05), all green** except the 24 registry-excused cells (11 result-dtype in
 `decimal_reduce` + 13 std-last-digit in `decimal_varstd`, both in Table 1). Since 2026-10-05 (plan
-`docs/plans/api-parameter-parity.md` A2) var / std reference NumPy's `_var` in exact decimal: the mean and the
+[api-parameter-parity.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/api-parameter-parity.md) A2) var / std reference NumPy's `_var` in exact decimal: the mean and the
 squared deviations are each summed sequentially in the memory order NumPy's sum walks (a dense operand in ADDRESS
 order, anything else in logical order; per output along an axis), then divided by `n - ddof`. A 28-digit decimal
 sum can round differently in another order (`f_contiguous_2d` did, in the last digit). The axis cases used to

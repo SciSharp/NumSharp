@@ -173,7 +173,7 @@ the storage-lane fills `UnmanagedStorage.FullCore` / `FullFillElement` / `OnesCo
   the matrix can still fail scalar conversion for strict StringDType.
 - A square float32 `eye` on the main diagonal uses the same physical step in both orders. From 4 KiB
   to below 64 MiB, eligible results can reuse storage. Clear every dirty byte before setting the diagonal.
-  The Linux path checks all bits in a block before skipping its stores. See `docs/plans/square-matrices.md`.
+  The Linux path checks all bits in a block before skipping its stores. See [square-matrices.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/square-matrices.md).
 - np.eye checks in np.zeros' order (the order's letter, the device, the C-or-F rule, the dimensions); the `_like` forms
   check the order before the device.
 - Gates: the constructors' snapshot (`tools/facade-move/snapshot.cs`) and

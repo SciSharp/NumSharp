@@ -1,5 +1,0 @@
-host,runtime,total,same,corrected_log,exact,ulp,order,tolerance,both-raise,output-dtype,value,zero,indices,partition
-windows,8,13279,13279,0,11557,200,992,200,65,150,98,5,4,8
-worker2,8,13279,13258,21,8625,2131,992,1195,65,150,103,6,4,8
-windows,10,13279,13279,0,11558,200,992,199,65,150,98,5,4,8
-worker2,10,13279,13279,0,8637,2119,992,1195,65,150,103,6,4,8

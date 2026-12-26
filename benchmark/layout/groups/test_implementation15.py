@@ -14,16 +14,20 @@ class ImplementationTests(unittest.TestCase):
         cls.rows = list(campaign())
 
     def test_partition_replay(self):
-        import csv
         from cases import CODES, LAYOUTS
         from partitioning import campaign as selections, fixture as inputs, original_key
 
         rows = list(selections())
         self.assertEqual(len(rows), 3874)
         self.assertEqual(len(set(rows)), len(rows))
-        scores = Path(__file__).resolve().parents[3] / "docs/plans/worker2-priority-gaps-screen.csv"
-        with scores.open(encoding="utf8", newline="") as source:
-            expected = {r["pair"] for r in csv.DictReader(source) if r["group"] == "Partition"}
+        # The original survey included method calls for float64 and int32 only.
+        expected = {
+            f"{api}.{op}|{dtype}|{size}"
+            for api, dtypes in (("np", ("float32", "float64", "int32", "int64")), ("a", ("float64", "int32")))
+            for op in ("partition", "argpartition")
+            for dtype in dtypes
+            for size in (1000, 100000, 10000000)
+        }
         self.assertEqual(expected, {original_key(c) for c in rows if original_key(c)})
         self.assertEqual(len(expected), 36)
         for op in ("partition", "argpartition"):

@@ -122,7 +122,7 @@ None of these computes NumSharp operations: each converts tensors between NumSha
 - Non-tensor outputs read as NumSharp pieces: `ortValue.ToNDArrays()` (a sequence of tensors), `ToMap()` / `ToMaps()`
   (a map, or a ZipMap sequence of maps → (keys, values) NDArrays), `GetMapKeys`, `ReadStringTensor()` → `string[]`; each
   numeric array is a view that OWNS ORT's copy of its element.
-- Five ORT facts the package is built around (`docs/plans/onnxruntime-rework.md`): (1) a model OUTPUT that is a FED
+- Five ORT facts the package is built around ([onnxruntime-rework.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/onnxruntime-rework.md)): (1) a model OUTPUT that is a FED
   input (no node produces it) is never written into a pre-allocated buffer, and the value ORT returns for it lies in the
   fed memory, so `InferenceSessionExtensions.FedTensor` (by name, ORT's own rule) makes `RunInto` copy it and the
   zero-copy form alias it; (2) ORT completes `RunAsync` on its OWN intra-op thread, where `session.Dispose()` never
@@ -135,7 +135,7 @@ None of these computes NumSharp operations: each converts tensors between NumSha
   managed assembly carries AssemblyVersion 0.0.0.0, so only the NuGet range sets the floor.
 - Lifetime: finalizers abandon, never free eagerly; an `OrtValue` keeps its handle alive through a ConditionalWeakTable,
   and a tensor's memory manager keeps it by back-reference.
-- Threads (the owner's decisions of 2026-11-07, `docs/plans/interop-onnx-mlnet-release-qa.md` section 10): ORT's own
+- Threads (the owner's decisions of 2026-11-07, [interop-onnx-mlnet-release-qa.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/interop-onnx-mlnet-release-qa.md) section 10): ORT's own
   `Dispose` takes no lock (two disposers of a value or a session corrupted the heap; a `Dispose` during a verb or the
   bridge's `Run` was an access violation; a view read after its value's `Dispose` returned another value's data 400 of
   400). Every value the bridge touches carries an ARC token: from birth for `ToOrtValue` / `AsOrtValue` / `GetMapKeys`
