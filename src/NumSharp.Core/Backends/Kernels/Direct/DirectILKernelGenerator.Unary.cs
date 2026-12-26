@@ -448,7 +448,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>Back-compat alias for the exp-only spelling of the shared gate.</summary>
-        internal static bool ExpVectorSimdAvailable(NPTypeCode t)
+        private static bool ExpVectorSimdAvailable(NPTypeCode t)
             => NumPyFloatKernelSimdAvailable(UnaryOp.Exp, t);
 
         /// <summary>

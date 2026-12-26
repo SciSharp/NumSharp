@@ -288,7 +288,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="width">The element width in bytes.</param>
         /// <param name="unit">1 for <c>S</c>, 4 for <c>U</c>.</param>
         /// <returns>-1, 0 or 1.</returns>
-        internal static int CompareTail(byte* a, byte* b, int from, int width, int unit)
+        private static int CompareTail(byte* a, byte* b, int from, int width, int unit)
         {
             int length = width - from;
             var x = new ReadOnlySpan<byte>(a + from, length);

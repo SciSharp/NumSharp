@@ -74,7 +74,7 @@ namespace NumSharp.Backends
         // above that NDIter's coalescing + vectorization pulls ahead, so the
         // cutoff sits safely below the crossover (with margin for host-regime
         // measurement noise). Env override NS_BROADCAST_DIRECT_MAX for tuning.
-        internal static readonly long DirectBroadcastMaxElements =
+        private static readonly long DirectBroadcastMaxElements =
             long.TryParse(Environment.GetEnvironmentVariable("NS_BROADCAST_DIRECT_MAX"), out var t) && t >= 0
                 ? t : 8192;
 
@@ -1324,7 +1324,7 @@ namespace NumSharp.Backends
         ///     share that cache key, and whichever caller compiles a key first decides the kernel for all of them - two
         ///     copies of the body would let the call order pick the NaN rule.
         /// </remarks>
-        internal static Action<ILGenerator> SameDtypeBinaryScalarBody(BinaryOp op, NPTypeCode t)
+        private static Action<ILGenerator> SameDtypeBinaryScalarBody(BinaryOp op, NPTypeCode t)
             => il => DirectILKernelGenerator.EmitScalarOperation(il, op, t, NaNOperandOrder.NumPyUfunc);
 
         /// <summary>
@@ -1334,7 +1334,7 @@ namespace NumSharp.Backends
         /// <param name="op">The binary op.</param>
         /// <param name="t">The dtype of both inputs and the output.</param>
         /// <returns>The IL body, or null.</returns>
-        internal static Action<ILGenerator>? SameDtypeBinaryVectorBody(BinaryOp op, NPTypeCode t)
+        private static Action<ILGenerator>? SameDtypeBinaryVectorBody(BinaryOp op, NPTypeCode t)
             => DirectILKernelGenerator.CanUseSimdBinary(op, t)
                 ? il => DirectILKernelGenerator.EmitVectorOperation(il, op, t, NaNOperandOrder.NumPyUfunc)
                 : null;
@@ -1416,7 +1416,7 @@ namespace NumSharp.Backends
         /// Scalars (and 1-element shapes, both C and F) do not change the decision.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool ShouldProduceFContigOutput(NDArray a, Shape resultShape)
+        private static bool ShouldProduceFContigOutput(NDArray a, Shape resultShape)
         {
             if (resultShape.NDim <= 1 || resultShape.size <= 1)
                 return false;
@@ -1435,7 +1435,7 @@ namespace NumSharp.Backends
         ///     linear walk doesn't align with the F-output's linear walk → wrong values.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool AreAllOperandsStrictFContig(NDArray lhs, NDArray rhs, Shape resultShape)
+        private static bool AreAllOperandsStrictFContig(NDArray lhs, NDArray rhs, Shape resultShape)
         {
             if (resultShape.NDim <= 1 || resultShape.size <= 1)
                 return false;
@@ -1471,7 +1471,7 @@ namespace NumSharp.Backends
         /// <param name="resultShape">The broadcast result shape.</param>
         /// <returns>True when a non-scalar operand's dimensions differ from the result's.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool HasNonScalarBroadcastOperand(NDArray lhs, NDArray rhs, Shape resultShape)
+        private static bool HasNonScalarBroadcastOperand(NDArray lhs, NDArray rhs, Shape resultShape)
         {
             bool lhsScalar = lhs.Shape.IsScalar || lhs.Shape.size <= 1;
             bool rhsScalar = rhs.Shape.IsScalar || rhs.Shape.size <= 1;

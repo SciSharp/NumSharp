@@ -184,14 +184,14 @@ namespace NumSharp.Utilities
         /// <remarks>Never inlined: <c>a % b</c> over two values the JIT knows (<c>np.isnan</c> of integers is one) is folded
         /// while it compiles, by a library of its own whose NaN has the other sign on Windows.</remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static double FmodNaN(double a, double b) => a % b;
+        private static double FmodNaN(double a, double b) => a % b;
 
         /// <summary>The float32 form of <see cref="FmodNaN(double, double)"/>.</summary>
         /// <param name="a">The dividend.</param>
         /// <param name="b">The divisor.</param>
         /// <returns>The remainder.</returns>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static float FmodNaN(float a, float b) => a % b;
+        private static float FmodNaN(float a, float b) => a % b;
 
         /// <summary>
         /// Fused floating divmod (CPython <c>npy_divmod</c> port): returns the floored quotient and

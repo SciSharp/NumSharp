@@ -166,7 +166,7 @@ namespace NumSharp
         /// <param name="a">The array (not null); only its dimensions are read.</param>
         /// <exception cref="ArgumentException">A dimension differs from the first (<c>All dimensions of input must be of
         ///     equal length</c>).</exception>
-        internal static void RequireEqualDimensions(NDArray a)
+        private static void RequireEqualDimensions(NDArray a)
         {
             var shape = a.Shape.dimensions;
             for (int d = 1; d < shape.Length; d++)
@@ -438,7 +438,7 @@ namespace NumSharp
         ///     same-width byte copy with no cast. Returns <c>false</c> — leaving the destination
         ///     untouched — when the kernel is unavailable, so callers fall back to <c>SetData</c>.
         /// </remarks>
-        internal static unsafe bool TryDiagonalScatter(
+        private static unsafe bool TryDiagonalScatter(
             NDArray dest, long destOffsetElems, long destStrideElems,
             NDArray src, long srcOffsetElems, long srcStrideElems, long count)
         {

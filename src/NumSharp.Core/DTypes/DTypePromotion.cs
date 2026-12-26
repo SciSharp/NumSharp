@@ -394,7 +394,7 @@ namespace NumSharp
         /// <param name="second">The second number's dtype.</param>
         /// <returns>The dtype, <c>np.result_type(np.float32(2.5), 1)</c> for <c>2.5f</c> and <c>1</c>.</returns>
         /// <remarks>A bool is weaker than every number: beside one it gives the number's own dtype, an int64 for an <c>int</c>.</remarks>
-        internal static NPTypeCode CommonNumberType(NPTypeCode first, NPTypeCode second)
+        public static NPTypeCode CommonNumberType(NPTypeCode first, NPTypeCode second)
         {
             // Python has one int, and it is an int64.
             if (first == NPTypeCode.Int32)
@@ -427,7 +427,7 @@ namespace NumSharp
         ///     and numpy.ma's <c>astype</c>. It replaces two identical copies (np.nditer's own and the string astype's,
         ///     which numpy.ma called).
         /// </remarks>
-        internal static DType AdaptDescriptorToArray(DType arrayDescr, DType requested)
+        public static DType AdaptDescriptorToArray(DType arrayDescr, DType requested)
         {
             // descr_is_legacy_parametric_instance: an unsized flexible descriptor stands for its class.
             if (requested.itemsize == 0 && requested.Meta is StringDTypeMeta)
@@ -622,7 +622,7 @@ namespace NumSharp
         /// <exception cref="NotSupportedException">A dtype string or <see cref="Type"/> naming a dtype NumSharp has no class for.</exception>
         /// <exception cref="ValueError">A datetime divisor in a dtype string that is not a multiple of a lower unit.</exception>
         /// <exception cref="ArgumentException"><see cref="NPTypeCode.Empty"/>, which has no class.</exception>
-        internal static void ClassifyOperand(object operand, out DTypeMeta meta, out DType descr)
+        private static void ClassifyOperand(object operand, out DTypeMeta meta, out DType descr)
         {
             switch (operand)
             {

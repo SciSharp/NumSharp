@@ -42,7 +42,7 @@ namespace NumSharp.Backends.Strings
     internal static class NDStringArithmetic
     {
         /// <summary>NumPy's OverflowError text of the repeat loop (<c>string_multiply_*_loop</c>).</summary>
-        internal const string RepeatOverflowMessage = "Overflow detected in string multiply";
+        private const string RepeatOverflowMessage = "Overflow detected in string multiply";
 
         /// <summary>The per-operand flags of an unmasked binary call: the inputs read, the output written, never broadcast.</summary>
         private static readonly NDIterPerOpFlags[] s_flags =

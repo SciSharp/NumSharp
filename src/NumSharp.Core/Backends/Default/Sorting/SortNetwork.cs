@@ -119,7 +119,7 @@ namespace NumSharp.Backends.Sorting
 
         // One to four elements past a power of two need no second network.
         // Sort the full prefix, then insert each remaining value in order.
-        internal static bool ShortTail(long n) =>
+        private static bool ShortTail(long n) =>
             n is >= 32 and <= 516 && n - (1 << BitOperations.Log2((uint)n)) <= 4;
 
         private static int Prefix(int n) => ShortTail(n) ? 1 << BitOperations.Log2((uint)n) : n;

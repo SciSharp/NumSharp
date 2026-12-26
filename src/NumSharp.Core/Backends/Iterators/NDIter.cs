@@ -334,7 +334,7 @@ namespace NumSharp.Backends.Iteration
         // directly, so ReleaseStateBlock is safe for any pointer FreeState accepts.
 
         /// <summary>Bytes reserved after the state header for the dimension + per-operand arrays.</summary>
-        internal const int StateArenaBytes = 1536;
+        private const int StateArenaBytes = 1536;
 
         /// <summary>Blocks parked per thread by <see cref="ReleaseStateBlock"/>.</summary>
         internal const int StateBlockCacheSlots = 4;
@@ -369,7 +369,7 @@ namespace NumSharp.Backends.Iteration
         /// been freed: single-block states are re-zeroed and parked in the per-thread cache
         /// (or freed when it is full); states without an inline arena are freed directly.
         /// </summary>
-        internal static void ReleaseStateBlock(NDIterState* state)
+        private static void ReleaseStateBlock(NDIterState* state)
         {
             if (state == null)
                 return;
@@ -2295,7 +2295,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="ops">The operand slots (the temporaries are in them).</param>
         /// <param name="originals">Per slot, the original the temporary replaced, or null where nothing was replaced.</param>
-        internal static void ReleaseRouteTemps(NDArray[]? ops, NDArray?[]? originals)
+        private static void ReleaseRouteTemps(NDArray[]? ops, NDArray?[]? originals)
         {
             if (ops is null || originals is null)
                 return;
@@ -4702,7 +4702,7 @@ namespace NumSharp.Backends.Iteration
         ///     or <c>using</c> disposal, so the flag is set by the time the caller's <c>using</c> disposes the
         ///     iterator. A caller that catches a driver's exception and goes on with the same iterator keeps the flag:
         ///     its later write-backs are dropped too.</remarks>
-        internal bool MarkFailed()
+        private bool MarkFailed()
         {
             if (_state != null)
                 _state->Failed = true;

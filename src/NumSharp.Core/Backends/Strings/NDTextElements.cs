@@ -116,7 +116,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="unit">1 for <c>S</c>, 4 for <c>U</c>.</param>
         /// <returns>The text's byte length, a whole number of units (0 for an all-NUL element).</returns>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static int LengthBytes(byte* p, int width, int unit)
+        private static int LengthBytes(byte* p, int width, int unit)
         {
             int end = width;
             if (Vector256.IsHardwareAccelerated)
@@ -200,7 +200,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="c">The unit.</param>
         /// <returns>True for whitespace of the element's class.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool IsSpace<TUnit>(uint c) where TUnit : unmanaged
+        private static bool IsSpace<TUnit>(uint c) where TUnit : unmanaged
             => typeof(TUnit) == typeof(byte) ? c == 0x20 || c - 0x09 <= 4 : NDCharArray.IsPyWhitespace(c);
 
         // =============================================================================================================
@@ -575,7 +575,7 @@ namespace NumSharp.Backends.Strings
         /// <remarks>Up to 32 bytes the compare is inline (two 16-byte loads per side, or two 8 / 4-byte reads); a longer
         ///     needle goes to the span compare, whose call costs less than its length there.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool BytesEqual(byte* a, byte* b, int bytes)
+        private static bool BytesEqual(byte* a, byte* b, int bytes)
         {
             if (bytes >= 16)
             {
@@ -787,7 +787,7 @@ namespace NumSharp.Backends.Strings
 
         /// <summary>The largest strip set (units) <see cref="StripChars{TUnit}"/> tests lane by lane: each set unit costs one
         ///     equality mask, and a long set is cheaper searched per unit.</summary>
-        internal const int StripCharsLaneSet = 16;
+        private const int StripCharsLaneSet = 16;
 
         /// <summary>
         ///     <see cref="StripChars{TUnit}"/> by the lane masks: the set's lanes are the OR of one equality mask per set
@@ -866,7 +866,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="dst">The output element.</param>
         /// <param name="type">The strip type.</param>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static void StripCharsWideSet<TUnit>(byte* src, int width, byte* chars, int setUnits, byte* dst, int type)
+        private static void StripCharsWideSet<TUnit>(byte* src, int width, byte* chars, int setUnits, byte* dst, int type)
             where TUnit : unmanaged
         {
             int len1 = Units<TUnit>(src, width);
@@ -1263,7 +1263,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="dst">The output element.</param>
         /// <param name="outWidth">The output width in bytes (the wrapper's maximum result size).</param>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static void Replace<TUnit>(byte* src, int width, byte* old, int oldWidth, byte* @new, int newWidth, long count,
+        private static void Replace<TUnit>(byte* src, int width, byte* old, int oldWidth, byte* @new, int newWidth, long count,
                                             byte* dst, int outWidth)
             where TUnit : unmanaged, IEquatable<TUnit>
         {
@@ -1331,7 +1331,7 @@ namespace NumSharp.Backends.Strings
         /// <remarks>The arithmetic is NumPy's npy_intp arithmetic, unchecked: a tab of a huge tabsize wraps the running
         ///     length negative, which the overflow test catches as NumPy's does.</remarks>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static long ExpandTabsLength<TUnit>(byte* src, int width, long tabsize) where TUnit : unmanaged
+        private static long ExpandTabsLength<TUnit>(byte* src, int width, long tabsize) where TUnit : unmanaged
             => MasksFit<TUnit>(width)
                 ? ExpandTabsLengthLanes<TUnit>(src, width, tabsize)
                 : ExpandTabsLengthScalar<TUnit>(src, width, tabsize);
@@ -1600,7 +1600,7 @@ namespace NumSharp.Backends.Strings
         }
 
         /// <summary>The partition direction constant for <see cref="Partition{TUnit}"/>'s <c>back</c>: the first occurrence.</summary>
-        internal const bool Front = false;
+        private const bool Front = false;
 
         // =============================================================================================================
         // The wrappers' size statements (strings plan D15: one fused pass computes the output width)
@@ -1661,7 +1661,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="count">The caller's count.</param>
         /// <returns>The limit.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static long ReplaceLimit<TUnit>(byte* src, int width, byte* old, int oldWidth, long count)
+        private static long ReplaceLimit<TUnit>(byte* src, int width, byte* old, int oldWidth, long count)
             where TUnit : unmanaged, IEquatable<TUnit>
         {
             long found = Count<TUnit>(src, width, old, oldWidth, 0, long.MaxValue);

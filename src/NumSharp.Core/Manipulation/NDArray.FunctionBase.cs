@@ -693,7 +693,7 @@ namespace NumSharp
         /// <param name="typeCode">The index array's type code.</param>
         /// <returns>True for the eight integer types and <c>char</c>.</returns>
         /// <remarks>Internal: np.delete's index-array test uses the same set.</remarks>
-        internal static bool IsIntegerIndexDtype(NPTypeCode typeCode)
+        private static bool IsIntegerIndexDtype(NPTypeCode typeCode)
             => typeCode is NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.UInt16
                 or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Char;
 
@@ -1020,7 +1020,7 @@ namespace NumSharp
         /// <param name="obj">The slice (a zero step is read as 1 by <c>PythonSliceIndices</c>).</param>
         /// <param name="N">The length of the insertion axis.</param>
         /// <returns>The positions in the slice's order (descending for a negative step), possibly none.</returns>
-        internal static long[] InsertExpandSliceObj(Slice obj, long N)
+        private static long[] InsertExpandSliceObj(Slice obj, long N)
         {
             var (start, stop, step) = PythonSliceIndices(obj, N);
             long count;
@@ -1591,7 +1591,7 @@ namespace NumSharp
         /// <param name="arr">The source array (its flags decide the layout).</param>
         /// <param name="result">The composed result.</param>
         /// <returns><paramref name="result"/>, or a C / F copy of it.</returns>
-        internal static NDArray WithSourceOrder(NDArray arr, NDArray result)
+        private static NDArray WithSourceOrder(NDArray arr, NDArray result)
         {
             if (result.ndim <= 1)
                 return result;
@@ -1613,7 +1613,7 @@ namespace NumSharp
         /// <returns>The array to work on and the non-negative axis.</returns>
         /// <exception cref="AxisError">The axis is out of bounds (NumPy's <c>normalize_axis_index</c> text).</exception>
         /// <remarks>Internal for np.insert's and np.delete's statements (NDArray.FunctionBase.cs), which share it.</remarks>
-        internal static (NDArray work, int axis) PrepareAxisContext(NDArray arr, int? axis)
+        private static (NDArray work, int axis) PrepareAxisContext(NDArray arr, int? axis)
         {
             if (axis is null)
             {
@@ -1639,7 +1639,7 @@ namespace NumSharp
         /// <exception cref="ArgumentException"><paramref name="obj"/> is not an integer array (the callers test that
         ///     first, so this is not reached from them).</exception>
         /// <remarks>Internal for np.insert's and np.delete's statements (NDArray.FunctionBase.cs), which share it.</remarks>
-        internal static long ToInt64Scalar(NDArray obj, string fn)
+        private static long ToInt64Scalar(NDArray obj, string fn)
         {
             // Accept any integer dtype (NumPy: kind in "ui"). Bool is handled by
             // the caller before this point.
@@ -1672,7 +1672,7 @@ namespace NumSharp
         /// <exception cref="ArgumentException"><paramref name="obj"/> has more than one dimension or is not an integer
         ///     array (the callers test both first, so neither is reached from them).</exception>
         /// <remarks>Internal for np.insert's and np.delete's statements (NDArray.FunctionBase.cs), which share it.</remarks>
-        internal static long[] ToInt64Vector(NDArray obj, string fn)
+        private static long[] ToInt64Vector(NDArray obj, string fn)
         {
             if (obj.ndim > 1)
                 throw new ArgumentException(
@@ -1725,7 +1725,7 @@ namespace NumSharp
         ///     delete/insert no-op paths to honour NumPy's "delete does not occur
         ///     in-place" contract.
         /// </summary>
-        internal static NDArray DuplicateArray(NDArray arr) => np.copy(arr);
+        private static NDArray DuplicateArray(NDArray arr) => np.copy(arr);
 
         /// <summary>
         ///     Returns an axis-aligned slice view <c>arr[..., start:stop, ...]</c>
@@ -1748,7 +1748,7 @@ namespace NumSharp
         ///     iteration range. Used by both <see cref="DeleteSlice"/> and
         ///     <see cref="NDArray.InsertExpandSliceObj"/>.
         /// </summary>
-        internal static (long start, long stop, long step) PythonSliceIndices(Slice s, long N)
+        private static (long start, long stop, long step) PythonSliceIndices(Slice s, long N)
         {
             long step = s.Step == 0 ? 1 : s.Step;
             if (step == 0)

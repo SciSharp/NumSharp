@@ -88,10 +88,10 @@ namespace NumSharp
         internal int UnitSize => Kind == 'S' ? 1 : 4;
 
         /// <summary>The number of stored lists (list ids are 0 .. ListCount - 1).</summary>
-        internal long ListCount => _listCount;
+        private long ListCount => _listCount;
 
         /// <summary>The number of stored pieces.</summary>
-        internal long PieceCount => _pieceCount;
+        private long PieceCount => _pieceCount;
 
         /// <summary>The code units (valid until the next append).</summary>
         internal byte* Units => (byte*)_units.Address;
@@ -123,7 +123,7 @@ namespace NumSharp
         /// <param name="pieceFlags">One flag per piece slot (1-D bool, <c>offsets.size - 1</c> entries), or null.</param>
         /// <param name="listStart">Each list's first piece (C-contiguous int64).</param>
         /// <param name="listEnd">One past each list's last piece (C-contiguous int64).</param>
-        internal NDListHeap(char kind, NDArray units, NDArray offsets, long pieceCount, NDArray pieceFlags, NDArray listStart, NDArray listEnd)
+        private NDListHeap(char kind, NDArray units, NDArray offsets, long pieceCount, NDArray pieceFlags, NDArray listStart, NDArray listEnd)
         {
             Kind = kind;
             _units = units;
@@ -350,7 +350,7 @@ namespace NumSharp
         ///     when the caller has reserved the room first (<see cref="Reserve"/>), so the append cannot move them.</param>
         /// <param name="length">The number of code units.</param>
         /// <param name="npStr">Whether the piece is an element's own <c>np.str_</c>.</param>
-        internal void AppendPiece(byte* units, long length, bool npStr)
+        private void AppendPiece(byte* units, long length, bool npStr)
         {
             EnsureUnits(length);
             EnsurePieces(1);
@@ -362,7 +362,7 @@ namespace NumSharp
 
         /// <summary>Appends one str piece from .NET text (its code points: a surrogate pair is one point).</summary>
         /// <param name="text">The text.</param>
-        internal void AppendPiece(string text)
+        private void AppendPiece(string text)
         {
             int count = NDStringCodec.CodePointCount(text);
             EnsureUnits(count);
@@ -426,7 +426,7 @@ namespace NumSharp
         ///     appends that follow do not move the arrays.</summary>
         /// <param name="units">The code units to come.</param>
         /// <param name="pieces">The pieces to come.</param>
-        internal void Reserve(long units, long pieces)
+        private void Reserve(long units, long pieces)
         {
             EnsureUnits(units);
             EnsurePieces(pieces);

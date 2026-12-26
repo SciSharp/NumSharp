@@ -241,14 +241,14 @@ namespace NumSharp.Backends.Kernels
                 for (int ax = outer - 1; ax >= 0; ax--) { coord[ax]++; srcOff += srcStrides[ax]; dstOff += dstStrides[ax]; if (coord[ax] < shape[ax]) break; coord[ax] = 0; srcOff -= srcStrides[ax] * shape[ax]; dstOff -= dstStrides[ax] * shape[ax]; }
             }
         }
-        internal static unsafe CastKernel TryGetFloatToUInt64Kernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetFloatToUInt64Kernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.UInt64 || !Avx2.IsSupported) return null;
             if (srcType == NPTypeCode.Double) return CastDoubleToUInt64Contig;
             if (srcType == NPTypeCode.Single) return CastSingleToUInt64Contig;
             return null;
         }
-        internal static unsafe StridedCastKernel TryGetFloatToUInt64StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetFloatToUInt64StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.UInt64 || !Avx2.IsSupported) return null;
             if (srcType == NPTypeCode.Double) return CastDoubleToUInt64Strided;
@@ -395,7 +395,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>NumPy-faithful AVX2 contig <see cref="CastKernel"/> for {f32,f64}-&gt;u32, or null.</summary>
-        internal static unsafe CastKernel TryGetFloatToUInt32Kernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetFloatToUInt32Kernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.UInt32 || !Avx2.IsSupported) return null;
             if (srcType == NPTypeCode.Double) return CastDoubleToUInt32Contig;
@@ -404,7 +404,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>NumPy-faithful AVX2 strided <see cref="StridedCastKernel"/> for {f32,f64}-&gt;u32, or null.</summary>
-        internal static unsafe StridedCastKernel TryGetFloatToUInt32StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetFloatToUInt32StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.UInt32 || !Avx2.IsSupported) return null;
             if (srcType == NPTypeCode.Double) return CastDoubleToUInt32Strided;

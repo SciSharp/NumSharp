@@ -327,7 +327,7 @@ namespace NumSharp.Backends.Kernels
         /// narrow while staying in float32 (no half↔memory round-trip). SLAB is 4×-unrolled.
         /// </summary>
         [MethodImpl(OptimizeAndInline)]
-        internal static unsafe void HalfSumKernel(void** dataptrs, long* strides, long count, void* auxdata)
+        private static unsafe void HalfSumKernel(void** dataptrs, long* strides, long count, void* auxdata)
         {
             ushort* inp = (ushort*)dataptrs[0];
             float* outp = (float*)dataptrs[1];

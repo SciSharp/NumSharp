@@ -131,7 +131,7 @@ namespace NumSharp.Backends
             T DetFromSign(T sign, double logabsdet);
         }
 
-        internal readonly struct DoubleOps : ILuOps<double>
+        private readonly struct DoubleOps : ILuOps<double>
         {
             public double One => 1.0;
             public double Zero => 0.0;
@@ -160,7 +160,7 @@ namespace NumSharp.Backends
             public double DetFromSign(double sign, double logabsdet) => sign * Math.Exp(logabsdet);
         }
 
-        internal readonly struct ComplexOps : ILuOps<Complex>
+        private readonly struct ComplexOps : ILuOps<Complex>
         {
             public Complex One => Complex.One;
             public Complex Zero => Complex.Zero;

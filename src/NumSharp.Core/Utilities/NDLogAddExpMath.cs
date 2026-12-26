@@ -32,10 +32,10 @@ namespace NumSharp.Utilities
     {
         // NumPy NPY_LOGE2 / NPY_LOG2E (npy_math_internal.h.src LOGE2 / LOG2E), rounded to each width
         // exactly as NumPy's NPY__FP_SFX macro does.
-        internal const double LOGE2 = 0.693147180559945309417232121458176568;
-        internal const double LOG2E = 1.442695040888963407359924681001892137;
-        internal const float LOGE2F = 0.693147180559945309417232121458176568f;
-        internal const float LOG2EF = 1.442695040888963407359924681001892137f;
+        private const double LOGE2 = 0.693147180559945309417232121458176568;
+        private const double LOG2E = 1.442695040888963407359924681001892137;
+        private const float LOGE2F = 0.693147180559945309417232121458176568f;
+        private const float LOG2EF = 1.442695040888963407359924681001892137f;
 
         // =====================================================================
         // log1p — fdlibm s_log1p.c / s_log1pf.c ports. NumPy uses the CRT log1p

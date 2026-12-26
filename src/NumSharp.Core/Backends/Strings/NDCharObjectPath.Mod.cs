@@ -417,7 +417,7 @@ namespace NumSharp.Backends.Strings
             private readonly long _size;
 
             /// <summary>The number of first elements kept in the arena to choose the <c>U</c> / <c>S</c> result's width.</summary>
-            internal const int RowSample = 64;
+            private const int RowSample = 64;
 
             /// <summary>The <c>U</c> / <c>S</c> result's shape (the broadcast shape, C order).</summary>
             private readonly Shape _resultShape;
@@ -887,7 +887,7 @@ namespace NumSharp.Backends.Strings
             ///     zeros).</summary>
             /// <param name="c">The character.</param>
             /// <param name="count">The number of copies (nothing when not positive).</param>
-            internal void AppendFill(byte c, long count)
+            private void AppendFill(byte c, long count)
             {
                 if (count <= 0)
                     return;
@@ -903,7 +903,7 @@ namespace NumSharp.Backends.Strings
             ///     formatting (the fast path's digit bodies).</summary>
             /// <param name="src">The ASCII bytes.</param>
             /// <param name="count">Their number.</param>
-            internal void AppendAscii(byte* src, int count)
+            private void AppendAscii(byte* src, int count)
             {
                 if (count <= 0)
                     return;

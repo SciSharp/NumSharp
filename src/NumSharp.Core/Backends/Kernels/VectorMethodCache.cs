@@ -87,18 +87,18 @@ namespace NumSharp.Backends.Kernels
         // Equals / GreaterThan / LessThan through the platform-specific MethodInfo
         // — same IL call instruction, just a faster code-gen path.
 
-        internal static readonly bool UseX86_256 =
+        private static readonly bool UseX86_256 =
             System.Runtime.Intrinsics.X86.Avx.IsSupported &&
             System.Runtime.Intrinsics.X86.Avx2.IsSupported;
 
-        internal static readonly bool UseX86_128 =
+        private static readonly bool UseX86_128 =
             System.Runtime.Intrinsics.X86.Sse.IsSupported &&
             System.Runtime.Intrinsics.X86.Sse2.IsSupported;
 
-        internal static readonly bool UseX86_512 =
+        private static readonly bool UseX86_512 =
             System.Runtime.Intrinsics.X86.Avx512F.IsSupported;
 
-        internal static bool UseX86For(int simdBits) => simdBits switch
+        private static bool UseX86For(int simdBits) => simdBits switch
         {
             512 => UseX86_512,
             256 => UseX86_256,

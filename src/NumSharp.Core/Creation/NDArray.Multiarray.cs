@@ -2116,7 +2116,7 @@ namespace NumSharp
         /// <exception cref="ValueError"><paramref name="out"/> is read-only or its shape does not take the result.</exception>
         /// <remarks>The caller (the <c>conjugate</c> member) opens the numpy.matrix region; the returned
         ///     <paramref name="self"/> is the caller's own array, never a copy to dispose.</remarks>
-        internal static NDArray conjugate(NDArray self, NDArray @out)
+        private static NDArray conjugate(NDArray self, NDArray @out)
         {
             if (self.typecode == NPTypeCode.Complex)
                 return np.conjugate(self, @out);

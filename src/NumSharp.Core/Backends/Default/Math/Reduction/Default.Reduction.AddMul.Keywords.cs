@@ -53,7 +53,7 @@ namespace NumSharp.Backends
         /// <param name="where">The caller's mask, or null.</param>
         /// <returns>True for a 0-d bool true mask; false for null, a mask with dimensions, a false or a non-bool one (the
         ///     reduce prologue still checks a non-bool 0-d mask's dtype).</returns>
-        internal static bool IsTrueScalarMask(NDArray where)
+        private static bool IsTrueScalarMask(NDArray where)
             => where is not null && where.ndim == 0 && where.GetTypeCode == NPTypeCode.Boolean && where.GetAtIndex<bool>(0);
 
         /// <summary>
@@ -90,7 +90,7 @@ namespace NumSharp.Backends
         ///     the engine members reach this method without a scope of their own; the weaver roots the operands until it
         ///     returns, so a caller's temporary operand or mask cannot be collected under the loop.</remarks>
         [NDAnchored]
-        internal unsafe NDArray AddMulNumPy(NDArray arr, NDAxis? axis, bool keepdims, DType dtype, NDArray @out, object initial,
+        private unsafe NDArray AddMulNumPy(NDArray arr, NDAxis? axis, bool keepdims, DType dtype, NDArray @out, object initial,
             NDArray @where, bool multiply)
         {
             if (arr is null)
@@ -372,7 +372,7 @@ namespace NumSharp.Backends
     ///     the same elements gives the same bits: the forms fold whole calls, masked ones included, in whatever order is
     ///     fastest.
     /// </summary>
-    internal static unsafe class NumPyIntegerAddMulLoops
+    file static unsafe class NumPyIntegerAddMulLoops
     {
         /// <summary>The add loop (<c>@TYPE@_add</c>): all five call forms.</summary>
         /// <typeparam name="T">The integer type.</typeparam>

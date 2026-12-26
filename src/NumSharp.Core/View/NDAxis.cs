@@ -203,7 +203,7 @@ namespace NumSharp
         /// <remarks>Not an implicit conversion: an <c>int? -> NDAxis?</c> operator would make <c>NDAxis? x = 1</c> ambiguous
         ///     (C#'s most-specific-operator rule finds neither it nor the lifted <c>int -> NDAxis</c> operator converting
         ///     from <c>int</c> to <c>NDAxis?</c> exactly).</remarks>
-        internal static NDAxis? FromNullable(int? axis) => axis is { } single ? new NDAxis(single) : default(NDAxis?);
+        public static NDAxis? FromNullable(int? axis) => axis is { } single ? new NDAxis(single) : default(NDAxis?);
 
         /// <summary>A tuple of two axes from a C# tuple: <c>(0, 2)</c> is NumPy's <c>axis=(0, 2)</c>.</summary>
         /// <param name="axes">The two axes as given.</param>

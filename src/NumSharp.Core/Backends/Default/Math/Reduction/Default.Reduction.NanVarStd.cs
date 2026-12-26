@@ -142,7 +142,7 @@ namespace NumSharp.Backends
         ///     </para>
         /// </remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal NDArray NanVarStdNumPy(NDArray a, NDAxis? axisArgument, bool keepdims, int ddof, DType dtype, bool takeSqrt,
+        private NDArray NanVarStdNumPy(NDArray a, NDAxis? axisArgument, bool keepdims, int ddof, DType dtype, bool takeSqrt,
             NDArray @out = null, NDArray @where = null, NDArray mean = null, int? correction = null)
         {
             // Text is not inexact, so _replace_nan leaves it alone and nanvar / nanstd ARE np.var / np.std: the delegation

@@ -1411,7 +1411,7 @@ namespace NumSharp
         ///     conversion makes it in NumPy - which the negative test then refuses.
         ///     </para>
         /// </remarks>
-        internal static long[,] _AsPairs(object x, int ndim, bool asIndex)
+        private static long[,] _AsPairs(object x, int ndim, bool asIndex)
         {
             var result = new long[ndim, 2];
             if (x is null)
@@ -1650,7 +1650,7 @@ namespace NumSharp
         ///     30), and a 3-D array of one element skips the shortcuts and fails the broadcast, as in NumPy.
         ///     </para>
         /// </remarks>
-        internal static object[,] _AsPairsValues(object x, int ndim)
+        private static object[,] _AsPairsValues(object x, int ndim)
         {
             var result = new object[ndim, 2];
             if (x is null)

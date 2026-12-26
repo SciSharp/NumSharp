@@ -252,7 +252,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     because it is a fact about this allocator, not about the functions that consult it (np.tri, np.tril /
         ///     np.triu, the polynomial companion matrices, StringDType's cell arrays).
         /// </remarks>
-        internal const long WriteOnceMaxBytes = 64L * 1024 * 1024;
+        public const long WriteOnceMaxBytes = 64L * 1024 * 1024;
 
         /// <summary>
         ///     Whether a buffer of <paramref name="totalBytes"/> should be allocated uninitialised and written once by
@@ -885,7 +885,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     The bytes booked with <see cref="BookForeign"/> and not yet given back: what foreign memory NumSharp keeps
         ///     alive or has handed out right now. A diagnostic (and the balance a leak test checks).
         /// </summary>
-        internal static long OutstandingForeignBytes => Interlocked.Read(ref _foreignOutstanding);
+        public static long OutstandingForeignBytes => Interlocked.Read(ref _foreignOutstanding);
 
         /// <summary>Mirror of <see cref="AccountTake"/> for the give-back side (Return / free).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

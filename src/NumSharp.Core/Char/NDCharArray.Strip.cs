@@ -63,7 +63,7 @@ namespace NumSharp
         /// <param name="chars">The element width in code units.</param>
         /// <param name="unicode">True for <c>U</c> (4-byte code units), false for <c>S</c>.</param>
         /// <returns>The kept length in code units (0 for an element that is all NULs and whitespace).</returns>
-        internal static unsafe int KeptUnits(byte* element, int chars, bool unicode)
+        private static unsafe int KeptUnits(byte* element, int chars, bool unicode)
         {
             int n = TrimmedUnits(element, chars, unicode);
             if (unicode)
@@ -117,7 +117,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="text">The decoded element (trailing NULs already dropped).</param>
         /// <returns>The stripped text; <paramref name="text"/> itself when nothing is stripped.</returns>
-        internal static string PyRStrip(string text)
+        private static string PyRStrip(string text)
         {
             int n = text.Length;
             while (n > 0 && IsPyWhitespace(text[n - 1]))
@@ -128,7 +128,7 @@ namespace NumSharp
         /// <summary>Python's <c>bytes.rstrip()</c>: <paramref name="bytes"/> without its trailing ASCII whitespace.</summary>
         /// <param name="bytes">The decoded element (trailing NULs already dropped).</param>
         /// <returns>The stripped bytes; <paramref name="bytes"/> itself when nothing is stripped.</returns>
-        internal static byte[] BytesRStrip(byte[] bytes)
+        private static byte[] BytesRStrip(byte[] bytes)
         {
             int n = bytes.Length;
             while (n > 0 && IsBytesWhitespace(bytes[n - 1]))

@@ -86,7 +86,7 @@ namespace NumSharp.Backends.Printing
         };
 
         /// <summary>The largest precision <see cref="TryFixed"/> serves: <c>10^19</c> is the largest power of ten in a ulong.</summary>
-        internal const int MaxFixedPrecision = 19;
+        private const int MaxFixedPrecision = 19;
 
         /// <summary>The largest precision <see cref="TryScientific"/> serves: its P + 1 digits must fit a ulong with one
         ///     carry digit to spare (<c>10^18</c>).</summary>

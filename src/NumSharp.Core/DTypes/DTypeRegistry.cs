@@ -81,7 +81,7 @@ namespace NumSharp
         private static DTypeMeta[] _all = Array.Empty<DTypeMeta>();
 
         /// <summary>True when the platform C <c>long</c> is 32 bits (MSVC on Windows, any 32-bit process) — decides which class <c>LongDType</c> aliases.</summary>
-        internal static readonly bool CLongIs32Bit = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || IntPtr.Size != 8;
+        public static readonly bool CLongIs32Bit = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || IntPtr.Size != 8;
 
         /// <summary>
         ///     The byte size of the platform C <c>long double</c>, which NumPy's <c>longdouble</c> takes: 8 where it is a
@@ -96,7 +96,7 @@ namespace NumSharp
         ///     <c>TypeError: data type 'f16' not understood</c>. Read from the OS and the process architecture, the same
         ///     way <see cref="CLongIs32Bit"/> models the C <c>long</c>.
         /// </remarks>
-        internal static readonly int CLongDoubleSize = PlatformCLongDoubleSize();
+        public static readonly int CLongDoubleSize = PlatformCLongDoubleSize();
 
         /// <summary>The C <c>long double</c> size of the running platform's ABI (see <see cref="CLongDoubleSize"/>).</summary>
         /// <returns>8, 12 or 16.</returns>
@@ -175,7 +175,7 @@ namespace NumSharp
         ///     NumSharp's Decimal and Char: the classes every numeric cast table (numeric ↔ numeric, ↔ datetime, ↔ strings,
         ///     ↔ StringDType) is registered over.
         /// </summary>
-        internal static IReadOnlyList<LegacyBuiltinDTypeMeta> NumericStorage { get; }
+        public static IReadOnlyList<LegacyBuiltinDTypeMeta> NumericStorage { get; }
 
         /// <summary>
         ///     NumSharp-only: <see cref="System.Decimal"/> (type number 256, the user-defined range). Its <c>dtype.char</c> is

@@ -457,7 +457,7 @@ namespace NumSharp.Backends
         /// <param name="src">The element dtype.</param>
         /// <returns>The bound (1 for bool, 255 for uint8, 2^31 for int32, …); 0 for int64 / uint64, whose elements alone
         /// can exceed 2^53 (no useful bound); -1 for a dtype that is not an integer, bool or char.</returns>
-        internal static double IntegerMaxMagnitude(NPTypeCode src) => src switch
+        private static double IntegerMaxMagnitude(NPTypeCode src) => src switch
         {
             NPTypeCode.Boolean => 1.0,
             NPTypeCode.SByte => 128.0,
@@ -667,7 +667,7 @@ namespace NumSharp.Backends
         /// <param name="inputShape">The reduced array's shape (the layout the order is taken from).</param>
         /// <param name="axis">The reduced axis, already normalized.</param>
         /// <returns>A fresh, uninitialized result.</returns>
-        internal NDArray AllocateReductionResult(NPTypeCode outputType, long[] outputDims, Shape inputShape, int axis)
+        private NDArray AllocateReductionResult(NPTypeCode outputType, long[] outputDims, Shape inputShape, int axis)
         {
             if (outputDims.Length == 0)
                 return NewArray(outputType, Shape.Scalar, false);
@@ -694,7 +694,7 @@ namespace NumSharp.Backends
         ///     already have the keepdims layout's strides - what <see cref="AllocateReductionResult"/> (or a C allocation
         ///     for a C input) gives. Any other result keeps <see cref="UnmanagedStorage.ExpandDimension"/>'s C-style
         ///     insert, as before. A zero-size result gets NumPy's all-zero strides (a fresh zero-size allocation).</remarks>
-        internal static void ExpandReducedAxis(NDArray result, in Shape input, int axis)
+        private static void ExpandReducedAxis(NDArray result, in Shape input, int axis)
         {
             int nd = input.dimensions.Length;
             if (result.ndim != nd - 1 || (uint)axis >= (uint)nd)
@@ -741,7 +741,7 @@ namespace NumSharp.Backends
         /// <remarks>Only <c>.strides</c> changes: the relabel runs only over a fresh owner (offset 0, exactly its elements)
         ///     whose axes longer than 1 already have the layout's strides, so no element moves. Any other result is left
         ///     as it is.</remarks>
-        internal static void RelabelKeptAxes(NDArray result, in Shape input, int anyReducedAxis)
+        private static void RelabelKeptAxes(NDArray result, in Shape input, int anyReducedAxis)
         {
             int nd = input.dimensions.Length;
             var rs = result.Shape;
@@ -763,7 +763,7 @@ namespace NumSharp.Backends
         ///     the executors above, <paramref name="dims"/> is already the FINAL result shape (the
         ///     caller having applied keepdims), so no ExpandDimension follows.
         /// </summary>
-        internal NDArray AllocateReductionZeros(NPTypeCode outputType, long[] dims, Shape inputShape)
+        private NDArray AllocateReductionZeros(NPTypeCode outputType, long[] dims, Shape inputShape)
         {
             var order = dims.Length >= 2 ? OrderResolver.Resolve('K', inputShape) : 'C';
             var zeroShape = order == 'F' ? new Shape(dims, 'F', copy: false) : new Shape(dims, copy: false);

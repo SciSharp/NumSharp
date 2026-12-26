@@ -103,7 +103,7 @@ namespace NumSharp
         ///     A 0-d array is not one: it stores one element through the scalar rule
         ///     (<see cref="UnmanagedStorage.TryCopytoUnsafeScalarElement"/>), which a text 0-d array reaches too (parsed once).
         /// </remarks>
-        internal static bool IsBroadcastFillValue(object fill_value)
+        private static bool IsBroadcastFillValue(object fill_value)
             => fill_value is NDArray nd ? nd.ndim > 0 : fill_value is Array && fill_value is not byte[];
 
         /// <summary>
@@ -127,7 +127,7 @@ namespace NumSharp
         ///     ≥ 1 (<c>np.full_like(f3, [1, 2, 3])</c> is <c>[1., 2., 3.]</c> in NumPy). Text results keep their own fill
         ///     routes, which broadcast the same way. The allocation is disposed when the copy throws.
         /// </remarks>
-        internal static NDArray FullFromArrayFill(Shape shape, object fill_value, DType resultDescr)
+        private static NDArray FullFromArrayFill(Shape shape, object fill_value, DType resultDescr)
         {
             // asarray(fill_value): an NDArray as it is, a C# array converted (np.asanyarray's dtype discovery).
             NDArray converted = fill_value is NDArray ? null : asanyarray(fill_value, null, 'K');
@@ -272,7 +272,7 @@ namespace NumSharp
         /// <param name="dtype">The requested dtype, or null.</param>
         /// <returns><paramref name="fresh"/> itself.</returns>
         /// <remarks>Footgun: never pass an array other code holds a view of — relabelling its storage changes their dtype too.</remarks>
-        internal static NDArray WithLaneSharingDescr(NDArray fresh, DType dtype)
+        private static NDArray WithLaneSharingDescr(NDArray fresh, DType dtype)
         {
             fresh.Storage.AdoptLaneSharingDescr(dtype);
             return fresh;

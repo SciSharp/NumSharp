@@ -30,7 +30,7 @@ namespace NumSharp.Backends.Kernels
         //   Decimal has no SIMD compare).
         // =====================================================================
 
-        internal static unsafe CastKernel TryGetToBoolKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetToBoolKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Boolean || !Avx2.IsSupported) return null;
             switch (srcType)
@@ -397,7 +397,7 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
-        internal static unsafe StridedCastKernel TryGetToBoolStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetToBoolStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Boolean || !Avx2.IsSupported) return null;
             switch (srcType)

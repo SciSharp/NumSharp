@@ -142,7 +142,7 @@ namespace NumSharp.Backends
         ///     <see cref="ReduceAdd"/>. float16 and hosts without dynamic code take NumPy's eager statements.
         ///     </para>
         /// </remarks>
-        internal NDArray NanMeanNumPy(NDArray a, int? axis_, bool keepdims, DType dtype)
+        private NDArray NanMeanNumPy(NDArray a, int? axis_, bool keepdims, DType dtype)
         {
             // Text is not inexact, so _replace_nan leaves it alone and nanmean IS np.mean: the delegation below reaches
             // ReduceMean's guard, which validates the axis (a 0-d input refuses every axis) and refuses with add.reduce's

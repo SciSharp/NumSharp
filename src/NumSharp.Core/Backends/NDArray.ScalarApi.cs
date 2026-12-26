@@ -248,7 +248,7 @@ namespace NumSharp
         ///     </para>
         /// </remarks>
         [NDAnchored]
-        internal unsafe NDArray ItemScalar(Slice[] slices)
+        private unsafe NDArray ItemScalar(Slice[] slices)
         {
             if (Storage.TypeCode == NPTypeCode.String)
                 return PyArray_Scalar(Storage.GetView(slices));

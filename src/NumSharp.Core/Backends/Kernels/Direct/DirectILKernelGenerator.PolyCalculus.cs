@@ -178,7 +178,7 @@ namespace NumSharp.Backends.Kernels
     }
 
     /// <summary>A value bound earlier in the step by <see cref="PolyCalcLet"/> (NumPy reads it twice, e.g. <c>c[j]</c>).</summary>
-    internal sealed class PolyCalcVar : PolyCalcExpr
+    file sealed class PolyCalcVar : PolyCalcExpr
     {
         /// <summary>The variable slot.</summary>
         public readonly int Var;
@@ -214,7 +214,7 @@ namespace NumSharp.Backends.Kernels
     }
 
     /// <summary>NumPy's negative (a sign flip: -0.0 and a NaN's sign included, both parts of a complex).</summary>
-    internal sealed class PolyCalcNeg : PolyCalcExpr
+    file sealed class PolyCalcNeg : PolyCalcExpr
     {
         /// <summary>The operand.</summary>
         public readonly PolyCalcExpr A;
@@ -228,7 +228,7 @@ namespace NumSharp.Backends.Kernels
     internal abstract class PolyCalcStmt { }
 
     /// <summary>Binds a value to a variable slot (evaluated once, read by later statements of the step).</summary>
-    internal sealed class PolyCalcLet : PolyCalcStmt
+    file sealed class PolyCalcLet : PolyCalcStmt
     {
         /// <summary>The variable slot.</summary>
         public readonly int Var;

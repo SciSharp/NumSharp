@@ -23,7 +23,7 @@ namespace NumSharp.Backends.Kernels
     internal static unsafe class SortedSearch
     {
         /// <summary>The keys that go through their passes together: 4 KB of them at most, beside as much for their bases.</summary>
-        internal const int Block = 512;
+        private const int Block = 512;
 
         /// <summary>Fewer keys are left to the emitted kernel, which begins sooner.</summary>
         private const int FewestKeys = 16;

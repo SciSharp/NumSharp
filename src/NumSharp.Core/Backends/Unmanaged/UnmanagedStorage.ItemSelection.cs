@@ -1230,7 +1230,7 @@ namespace NumSharp.Backends
         ///     pointers.
         /// </remarks>
         [NewSubtype("a")]
-        internal static NDArray Repeat(NDArray a, long repeats, int? axis)
+        private static NDArray Repeat(NDArray a, long repeats, int? axis)
         {
             if (repeats < 0)
                 throw new ArgumentException("repeats may not contain negative values");

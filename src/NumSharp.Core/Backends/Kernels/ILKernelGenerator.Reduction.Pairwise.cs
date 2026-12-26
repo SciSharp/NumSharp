@@ -83,7 +83,7 @@ namespace NumSharp.Backends.Kernels
 
         // The COMPILED per-chunk pairwise-sum kernels, one per dtype — memoized like _pwFolds so the
         // ~0.2 ms DynamicMethod JIT stays off the per-call path. See TryEmitPairwiseSumKernel's remarks.
-        internal static readonly ConcurrentDictionary<NPTypeCode, NDInnerLoopFunc> _pwKernels = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, NDInnerLoopFunc> _pwKernels = new();
 
         // Typed delegates over the cached _pwFolds DynamicMethods (built once on first request, see
         // TryGetPairwiseFold). Published with Volatile so a racing reader sees a fully-built delegate.
@@ -426,7 +426,7 @@ namespace NumSharp.Backends.Kernels
         /// <remarks>Optimized code gets this from the element being the instruction's memory operand, which is its second. A Debug build,
         /// where the JIT optimizes the emitted methods no more than the others, loads both and chooses: it kept the element's.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static double AddElement(double sum, double element) => Sse2.IsSupported
+        private static double AddElement(double sum, double element) => Sse2.IsSupported
             ? Sse2.AddScalar(Vector128.CreateScalarUnsafe(sum), Vector128.CreateScalarUnsafe(element)).ToScalar()
             : sum + element;
 
@@ -435,7 +435,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="element">The next element.</param>
         /// <returns>The sum; of two NaNs the running sum's, quiet.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static float AddElement(float sum, float element) => Sse.IsSupported
+        private static float AddElement(float sum, float element) => Sse.IsSupported
             ? Sse.AddScalar(Vector128.CreateScalarUnsafe(sum), Vector128.CreateScalarUnsafe(element)).ToScalar()
             : sum + element;
 

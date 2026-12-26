@@ -348,7 +348,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="valid">The lanes of the units below the element's length.</param>
         /// <returns>The predicate's value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool EvaluateKind(int kind, ulong m1, ulong m2, ulong valid)
+        private static bool EvaluateKind(int kind, ulong m1, ulong m2, ulong valid)
         {
             if (kind == IsTitleKind)
             {
@@ -426,7 +426,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="c1">Receives the first class's lanes.</param>
         /// <param name="c2">Receives the second class's lanes.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void ByteClasses(Vector256<byte> v, int kind, bool unicodeSpace, out uint c1, out uint c2)
+        private static void ByteClasses(Vector256<byte> v, int kind, bool unicodeSpace, out uint c1, out uint c2)
         {
             var lower = Vector256.LessThanOrEqual(v - Vector256.Create((byte)'a'), Vector256.Create((byte)25));
             var upper = Vector256.LessThanOrEqual(v - Vector256.Create((byte)'A'), Vector256.Create((byte)25));
@@ -1033,7 +1033,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="bytes">Receives the character's byte count (1–4).</param>
         /// <returns>The code point.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static uint DecodeUtf8(byte* c, out int bytes)
+        private static uint DecodeUtf8(byte* c, out int bytes)
         {
             uint b0 = c[0];
             if (b0 < 0x80)

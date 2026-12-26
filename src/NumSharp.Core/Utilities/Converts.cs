@@ -28,7 +28,7 @@ namespace NumSharp.Utilities
         ///     A <see cref="string"/> target is NumPy's <c>str()</c> of the value (<see cref="CreateDefaultConverter{TIn,TOut}"/>).
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Func<TIn, TOut> CreateFallbackConverter<TIn, TOut>()
+        private static Func<TIn, TOut> CreateFallbackConverter<TIn, TOut>()
         {
             var toutCode = InfoOf<TOut>.NPTypeCode;
             var tinCode = InfoOf<TIn>.NPTypeCode;

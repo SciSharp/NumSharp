@@ -173,7 +173,7 @@ namespace NumSharp.IO
         /// <param name="consumed">The bytes decoded.</param>
         /// <returns>The number of characters written.</returns>
         /// <exception cref="UnicodeDecodeError">CPython's text, positions counting bytes of <paramref name="data"/>.</exception>
-        internal static int DecodeUtf8Stateful(ReadOnlySpan<byte> data, bool final, Span<char> dest, out int consumed)
+        private static int DecodeUtf8Stateful(ReadOnlySpan<byte> data, bool final, Span<char> dest, out int consumed)
         {
             var status = System.Text.Unicode.Utf8.ToUtf16(data, dest, out int read, out int written, replaceInvalidSequences: false,
                 isFinalBlock: final);

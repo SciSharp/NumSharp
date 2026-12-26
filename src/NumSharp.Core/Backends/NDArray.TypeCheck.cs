@@ -106,7 +106,7 @@ namespace NumSharp
         ///     The caller (the <see cref="imag"/> setter) opens the numpy.matrix region first.
         /// </remarks>
         [NDScoped]
-        internal static void ImagSet(NDArray self, NDArray value)
+        private static void ImagSet(NDArray self, NDArray value)
         {
             if (self.typecode != NPTypeCode.Complex)
                 throw new TypeError("array does not have imaginary part to set");

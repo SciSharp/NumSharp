@@ -62,7 +62,7 @@ namespace NumSharp
         ///     plan's scratch). A longer transform runs per line: its batch would hold <see cref="Vector{T}.Count"/> times
         ///     the memory of one line for no gain once a single line outgrows the caches.
         /// </summary>
-        internal const long MaxBatchBytes = 64L * 1024 * 1024;
+        private const long MaxBatchBytes = 64L * 1024 * 1024;
 
         /// <summary>
         ///     The group buffers one side-by-side sweep may fill, in bytes: a quarter of a 1 MB L2 (the Xeons the official
@@ -71,20 +71,20 @@ namespace NumSharp
         ///     fast as or faster than 512 KiB and 1 MiB on every 316^2 / 1000^2 2-D transform (1000^2 column pass 3.07 ms
         ///     against 3.33 ms at 1 MiB) - a 1000-point group is 64 KB, so a sweep still reads four cache lines per row.
         /// </summary>
-        internal const long SweepBytes = 256L * 1024;
+        private const long SweepBytes = 256L * 1024;
 
         /// <summary>
         ///     Test and probe hook: a positive value replaces <see cref="SweepBytes"/> on this thread, so a probe can time
         ///     sweep budgets against each other in one process (the bytes do not depend on it). Thread-static.
         /// </summary>
-        [ThreadStatic] internal static long SweepBytesOverride;
+        [ThreadStatic] private static long SweepBytesOverride;
 
         /// <summary>
         ///     The most groups one side-by-side sweep moves (short lines would otherwise fit dozens of groups in
         ///     <see cref="SweepBytes"/>): 16 groups of four complex128 lines read a contiguous kilobyte per row, past which
         ///     longer runs stop paying.
         /// </summary>
-        internal const int MaxSweepGroups = 16;
+        private const int MaxSweepGroups = 16;
 
         /// <summary>
         ///     Whether a transform of <paramref name="lanes"/> lines runs batched: the host vectorizes

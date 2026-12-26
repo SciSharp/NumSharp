@@ -290,7 +290,7 @@ namespace NumSharp.Backends.Kernels
         /// cleanly, so these two pairs use a width-adaptive helper (the "tidy helper -&gt; single Call"
         /// pattern) instead of generated IL.
         /// </summary>
-        internal static unsafe CastKernel TryGetFloatToInt32Kernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetFloatToInt32Kernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Int32) return null;
             if (srcType == NPTypeCode.Double) return CastDoubleToInt32Contig;
@@ -348,7 +348,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>NumPy-faithful cvtt strided <see cref="StridedCastKernel"/> for double-&gt;int32, or null.</summary>
-        internal static unsafe StridedCastKernel TryGetDoubleToInt32StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetDoubleToInt32StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
             => (srcType == NPTypeCode.Double && dstType == NPTypeCode.Int32) ? CastDoubleToInt32Strided : null;
 
         // Strided/broadcast double->int32 cast. The innermost axis is vectorized with VCVTTPD2DQ

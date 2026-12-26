@@ -29,7 +29,7 @@ namespace NumSharp
         ///     2 MiB knee <c>np.take</c> uses: below it the source is cache-resident and the prefetch
         ///     is pure per-element overhead, above it the random gather stalls on memory latency).
         /// </summary>
-        internal const long PrefetchThresholdBytes = 2L * 1024 * 1024;
+        private const long PrefetchThresholdBytes = 2L * 1024 * 1024;
 
         /// <summary>
         ///     Resolves a 1-D index array to an in-place pointer when the kernels can read it directly:
@@ -121,7 +121,7 @@ namespace NumSharp
         ///     are tested against both bounds and only a failing block is re-walked one element at a
         ///     time to name the exact position.
         /// </summary>
-        internal static long FirstOutOfRange(long* indices, long count, long n)
+        private static long FirstOutOfRange(long* indices, long count, long n)
         {
             long i = 0;
             if (Vector.IsHardwareAccelerated && count >= Vector<long>.Count * 2)
@@ -152,7 +152,7 @@ namespace NumSharp
         ///     than <see cref="int.MaxValue"/> cannot be exceeded by any int32 index, so the scan is
         ///     skipped outright there.
         /// </summary>
-        internal static long FirstOutOfRange(int* indices, long count, long n)
+        private static long FirstOutOfRange(int* indices, long count, long n)
         {
             if (n > int.MaxValue)
                 return -1;

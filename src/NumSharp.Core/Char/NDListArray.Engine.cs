@@ -30,7 +30,7 @@ namespace NumSharp
     public sealed partial class NDListArray
     {
         /// <summary>Python's six rich-comparison operators (<c>Py_LT</c> … <c>Py_GE</c>).</summary>
-        internal enum PyCompareOp
+        private enum PyCompareOp
         {
             /// <summary><c>&lt;</c>.</summary>
             Lt,
@@ -54,7 +54,7 @@ namespace NumSharp
         /// <summary>The operator's Python spelling, as CPython's TypeError prints it.</summary>
         /// <param name="op">The operator.</param>
         /// <returns><c>"&lt;"</c>, <c>"&lt;="</c>, <c>"=="</c>, <c>"!="</c>, <c>"&gt;"</c> or <c>"&gt;="</c>.</returns>
-        internal static string Symbol(PyCompareOp op) => op switch
+        private static string Symbol(PyCompareOp op) => op switch
         {
             PyCompareOp.Lt => "<",
             PyCompareOp.Le => "<=",
@@ -70,7 +70,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="op">The operator as written.</param>
         /// <returns>The operator with its operands swapped (== and != are their own reflection).</returns>
-        internal static PyCompareOp Reflected(PyCompareOp op) => op switch
+        private static PyCompareOp Reflected(PyCompareOp op) => op switch
         {
             PyCompareOp.Lt => PyCompareOp.Gt,
             PyCompareOp.Le => PyCompareOp.Ge,
@@ -136,7 +136,7 @@ namespace NumSharp
         /// <returns>The comparison's truth.</returns>
         /// <exception cref="TypeError">An ordering reaches a str item against a bytes item (<c>'&lt;' not supported between
         ///     instances of 'str' and 'bytes'</c>).</exception>
-        internal static bool RichCompare(PyCompareOp op, NDListHeap ha, long ida, NDListHeap hb, long idb)
+        private static bool RichCompare(PyCompareOp op, NDListHeap ha, long ida, NDListHeap hb, long idb)
         {
             var (sa, ea) = ha.Range(ida);
             var (sb, eb) = hb.Range(idb);
@@ -192,7 +192,7 @@ namespace NumSharp
         /// <param name="idb">The second list.</param>
         /// <returns>Negative, zero or positive.</returns>
         /// <exception cref="TypeError">The heaps hold different piece classes and a str / bytes pair decides.</exception>
-        internal static int CompareLists(NDListHeap ha, long ida, NDListHeap hb, long idb)
+        private static int CompareLists(NDListHeap ha, long ida, NDListHeap hb, long idb)
         {
             if ((ha.Kind == 'S') != (hb.Kind == 'S'))
                 return RichCompare(PyCompareOp.Lt, ha, ida, hb, idb) ? -1 : RichCompare(PyCompareOp.Gt, ha, ida, hb, idb) ? 1 : 0;
@@ -248,7 +248,7 @@ namespace NumSharp
         /// <param name="value">The operand (not null).</param>
         /// <returns>The array (a new one, except an <see cref="NDArray"/> operand: the caller disposes it when it differs).</returns>
         /// <exception cref="NotSupportedException">The value has no NumSharp array form.</exception>
-        internal static NDArray PythonOperand(object value) => CharModule.TextOperand(value, nameof(value));
+        private static NDArray PythonOperand(object value) => CharModule.TextOperand(value, nameof(value));
 
         // =============================================================================================================
         // Element walks
@@ -263,7 +263,7 @@ namespace NumSharp
         /// <param name="flags">Each operand's access (READONLY inputs, a WRITEONLY output).</param>
         /// <param name="chunk">Called per chunk: <c>dataptrs[k]</c>, the byte <c>strides[k]</c>, the element count.</param>
         /// <exception cref="Exception">Whatever <paramref name="chunk"/> throws.</exception>
-        internal static unsafe void Walk(NDArray[] ops, NDIterPerOpFlags[] flags, NDInnerLoopFunc chunk)
+        private static unsafe void Walk(NDArray[] ops, NDIterPerOpFlags[] flags, NDInnerLoopFunc chunk)
         {
             // An empty operand empties the whole (already validated) broadcast: nothing to visit. Checked here rather than
             // left to ZEROSIZE_OK, which handed a reversed view of a (0, 3) array to the chunk with a count of 3.
@@ -286,7 +286,7 @@ namespace NumSharp
         /// <param name="b">The second operand's shape.</param>
         /// <returns>The broadcast dimensions (a new array).</returns>
         /// <exception cref="IncorrectShapeException">The shapes do not broadcast.</exception>
-        internal static long[] BroadcastDims(Shape a, Shape b)
+        private static long[] BroadcastDims(Shape a, Shape b)
         {
             var (ra, _) = DefaultEngine.Broadcast(a, b);
             return (long[])ra.dimensions.Clone();
@@ -312,7 +312,7 @@ namespace NumSharp
         ///     members (the elements' ids are distinct even when their lists are equal). With every list distinct the hashing
         ///     adds one pass to the same sort.
         /// </remarks>
-        internal static unsafe long DenseRanks(NDListHeap heap, long* ids, long* ranks, long count)
+        private static unsafe long DenseRanks(NDListHeap heap, long* ids, long* ranks, long count)
         {
             var lists = new ListPointers(heap);
             int n = checked((int)count);

@@ -82,7 +82,7 @@ namespace NumSharp.Backends.Kernels
         /// the binary kernels (at most 18 patterns, 14 of them with a reversed operand); wider kernels keep the
         /// gather / scalar route for a reversed operand.
         /// </summary>
-        internal const int MaxReversedRunInputs = 2;
+        private const int MaxReversedRunInputs = 2;
 
         /// <summary>Operand mode of a reversed-run pattern digit: contiguous, byte stride <c>+elemSize</c>.</summary>
         private const int RunModeC = 0;

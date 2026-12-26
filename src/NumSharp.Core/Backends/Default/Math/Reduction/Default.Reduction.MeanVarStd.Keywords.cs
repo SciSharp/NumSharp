@@ -40,7 +40,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="where">The caller's mask, or null.</param>
         /// <returns>True for the marked literal.</returns>
-        internal static bool IsPythonTrueMask(NDArray where)
+        private static bool IsPythonTrueMask(NDArray where)
             => where is not null && where.WasPythonBool && where.ndim == 0 && where.GetTypeCode == NPTypeCode.Boolean
                && where.GetAtIndex<bool>(0);
 

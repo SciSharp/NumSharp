@@ -318,7 +318,7 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             NDArray i = np.arange(50), i8 = np.arange(50).astype(np.int8), x = np.arange(50.0) + 0.25;
             double[] floats = { 3.7, -0.3, 1e300, 5e-324, double.PositiveInfinity, 1e-9 }, some = { 3.7, -0.3, 5e10, 1e-9 };   // (v + 9 is another number for each of these)
-            GeneratedDelegates.ClearInnerLoop();
+            CoreTestAccess.ClearInnerLoop();
             NDExprProgramCache.Clear();
             using var scope = new AssertionScope();
             foreach (var (what, calls, kernels) in new (string, IEnumerable<Func<NDArray>>, int)[]
@@ -475,7 +475,7 @@ namespace NumSharp.Tests.Backends.Iterators
                     Sums(terms).CompileNumPy(new[] { NPTypeCode.Double }, out _);
                 using var scope = new AssertionScope();
                 (GeneratedDelegates.InnerLoopCount - before).Should().BeLessThanOrEqualTo(17, "sixty raw loops, of which twice the capacity may stay");
-                GeneratedDelegates.ClearInnerLoop();
+                CoreTestAccess.ClearInnerLoop();
                 NDExprProgramCache.Clear();
                 before = GeneratedDelegates.InnerLoopCount;
                 for (int terms = 1; terms <= 15; terms++)

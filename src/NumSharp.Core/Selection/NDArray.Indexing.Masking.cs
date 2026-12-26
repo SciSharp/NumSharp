@@ -220,7 +220,7 @@ namespace NumSharp
         ///     replaced an <see cref="IndexOutOfRangeException"/> whose text always named axis 0 and the mask's first
         ///     length, even for a mask with too many dimensions ("size of axis is 2 but size of boolean index is 2").
         /// </remarks>
-        internal IndexError BooleanIndexError(NDArray mask)
+        private IndexError BooleanIndexError(NDArray mask)
         {
             if (mask.ndim > this.ndim)
                 return new IndexError(string.Create(CultureInfo.InvariantCulture, $"too many indices for array: array is {this.ndim}-dimensional, but {mask.ndim} were indexed"));
@@ -250,7 +250,7 @@ namespace NumSharp
         ///     has {n} dimensions</c>.</exception>
         /// <exception cref="ValueError"><c>NumPy boolean array indexing assignment cannot assign {k} input values to the {t}
         ///     output values where the mask is true</c>.</exception>
-        internal void ThrowIfBooleanSubscriptAssignMismatch(NDArray mask, NDArray value)
+        private void ThrowIfBooleanSubscriptAssignMismatch(NDArray mask, NDArray value)
         {
             if (value is null || mask.ndim != ndim)
                 return;

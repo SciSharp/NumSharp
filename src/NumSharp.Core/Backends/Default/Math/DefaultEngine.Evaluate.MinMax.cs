@@ -1536,7 +1536,7 @@ namespace NumSharp.Backends
         /// <param name="x">The first element of a dense block of <paramref name="n"/> elements in memory order.</param>
         /// <param name="n">Element count (&gt;= 1).</param>
         /// <returns>The reduction result.</returns>
-        internal static unsafe T Reduce<T, TLane>(T* x, long n)
+        private static unsafe T Reduce<T, TLane>(T* x, long n)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
             => n == 1 ? x[0] : Finish<T, TLane>(Vector256.Create(x[0]), x + 1, n - 1);
 

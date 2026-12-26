@@ -73,7 +73,7 @@ namespace NumSharp.Backends.Kernels
         /// kernel at most (each compiled only if its pattern is ever met). Wider kernels keep the
         /// all-contiguous SIMD requirement.
         /// </summary>
-        internal const int MaxBroadcastPatternInputs = 4;
+        private const int MaxBroadcastPatternInputs = 4;
 
         /// <summary>
         /// The inputs a pattern number marks as broadcast along the loop (S): bit <c>op</c> of

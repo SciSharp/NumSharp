@@ -55,7 +55,7 @@ namespace NumSharp.Backends.Iteration
     internal static unsafe class NDMemOverlap
     {
         /// <summary>One term of the Diophantine problem: coefficient A (&gt; 0) and upper bound Ub.</summary>
-        internal struct DiophantineTerm
+        private struct DiophantineTerm
         {
             public long A;
             public long Ub;
@@ -530,7 +530,7 @@ namespace NumSharp.Backends.Iteration
         /// to b = sum(A[i]*U[i]/2) other than the trivial x[i] = U[i]/2 (the
         /// internal-overlap formulation); <paramref name="b"/> is ignored.
         /// </summary>
-        internal static MemOverlap SolveDiophantine(int n, ReadOnlySpan<DiophantineTerm> E, long b,
+        private static MemOverlap SolveDiophantine(int n, ReadOnlySpan<DiophantineTerm> E, long b,
             long maxWork, bool requireUbNontrivial, Span<long> x)
         {
             for (int j = 0; j < n; j++)
@@ -597,7 +597,7 @@ namespace NumSharp.Backends.Iteration
         /// feasible/infeasible answer is preserved. Port of
         /// <c>diophantine_simplify</c> (mem_overlap.c:596). Returns true on overflow.
         /// </summary>
-        internal static bool DiophantineSimplify(ref int n, Span<DiophantineTerm> E, long b)
+        private static bool DiophantineSimplify(ref int n, Span<DiophantineTerm> E, long b)
         {
             bool overflow = false;
 

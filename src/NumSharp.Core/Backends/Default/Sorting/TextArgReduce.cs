@@ -69,13 +69,13 @@ namespace NumSharp.Backends.Sorting
         ///     elements stays in L1/L2 while it is read twice), and 1,024 keys (8 KB) stay in L1 while their extreme and its
         ///     candidates are found. The per-block work (a prefix check, a merge comparison) is a few nanoseconds.
         /// </summary>
-        internal const int BlockSize = 1024;
+        private const int BlockSize = 1024;
 
         /// <summary>
         ///     The longest line the short-row route handles: rows of at most 16 elements are keyed many rows per kernel call
         ///     and scanned with scalar code, where the block route's per-call work would dominate.
         /// </summary>
-        internal const int ShortLineMax = 16;
+        private const int ShortLineMax = 16;
 
         /// <summary>Test hook: the number of blocks the KEYS filter handled.</summary>
         internal static long BlockRuns;
@@ -87,7 +87,7 @@ namespace NumSharp.Backends.Sorting
         internal static long ShortRowRuns;
 
         /// <summary>Test hook: the number of refinement passes (candidates keyed again from the units after a tied key).</summary>
-        internal static long RefineRuns;
+        private static long RefineRuns;
 
         /// <summary>
         ///     Test hook: when true, blocks are filtered from unit 0 instead of from the end of their common prefix (the
@@ -1018,13 +1018,13 @@ namespace NumSharp.Backends.Sorting
         ///     compare (0.58 ns a key): the keys are biased by flipping their top bit, which maps unsigned order onto signed
         ///     order, compared signed (one <c>vpcmpgtq</c> and one blend a vector), and flipped back.
         /// </remarks>
-        internal static ulong MaxKey(ulong* keys, long count) => ExtremeKey(keys, count, max: true);
+        private static ulong MaxKey(ulong* keys, long count) => ExtremeKey(keys, count, max: true);
 
         /// <summary>The smallest of <paramref name="count"/> keys (unsigned), with 256-bit vectors where they are accelerated.</summary>
         /// <param name="keys">The keys.</param>
         /// <param name="count">The number of keys (at least 1).</param>
         /// <returns>The minimum key.</returns>
-        internal static ulong MinKey(ulong* keys, long count) => ExtremeKey(keys, count, max: false);
+        private static ulong MinKey(ulong* keys, long count) => ExtremeKey(keys, count, max: false);
 
         /// <summary>
         ///     The extreme (largest or smallest, unsigned) of <paramref name="count"/> keys: two accumulators of biased signed
@@ -1079,7 +1079,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="first">The first matching index (known).</param>
         /// <param name="outIdx">Receives the matching indices.</param>
         /// <returns>The number of matches (at least 1).</returns>
-        internal static int GatherEqual(ulong* keys, long count, ulong value, long first, long* outIdx)
+        private static int GatherEqual(ulong* keys, long count, ulong value, long first, long* outIdx)
         {
             int m = 0;
             long i = first;

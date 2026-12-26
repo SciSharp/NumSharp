@@ -37,7 +37,7 @@ namespace NumSharp.Backends.Kernels
         /// Contig cast kernel for a Boolean SOURCE: normalized widen/convert to the integer and
         /// float dtypes. Complex and Decimal keep the scalar normalize path.
         /// </summary>
-        internal static CastKernel TryGetBoolSourceKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static CastKernel TryGetBoolSourceKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Boolean)
                 return null;

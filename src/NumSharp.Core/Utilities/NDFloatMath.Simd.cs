@@ -778,14 +778,14 @@ namespace NumSharp.Utilities
         /// <param name="x">The angles.</param>
         /// <returns>The sines, the same bits.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector256<float> SinWide(Vector256<float> x)
+        private static Vector256<float> SinWide(Vector256<float> x)
             => Vector256.GreaterThanAny(Vector256.Abs(x).AsInt32(), Vector256.Create(BitConverter.SingleToInt32Bits(MaxCodySin))) ? Sin(x) : SinCosReduced(x, 0);
 
         /// <summary><see cref="Cos(Vector256{float})"/> with fewer instructions for 8 lanes that are all finite and inside NumPy's reduction.</summary>
         /// <param name="x">The angles.</param>
         /// <returns>The cosines, the same bits.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector256<float> CosWide(Vector256<float> x)
+        private static Vector256<float> CosWide(Vector256<float> x)
             => Vector256.GreaterThanAny(Vector256.Abs(x).AsInt32(), Vector256.Create(BitConverter.SingleToInt32Bits(MaxCodyCos))) ? Cos(x) : SinCosReduced(x, 1);
 
         // With |x| below the Cody-Waite limit, the biased float has
@@ -876,14 +876,14 @@ namespace NumSharp.Utilities
         /// <param name="x">The angles.</param>
         /// <returns>The sines, the same bits.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector512<float> SinWide(Vector512<float> x)
+        private static Vector512<float> SinWide(Vector512<float> x)
             => Vector512.GreaterThanAny(Vector512.Abs(x).AsInt32(), Vector512.Create(BitConverter.SingleToInt32Bits(MaxCodySin))) ? Sin(x) : SinCosReduced(x, 0);
 
         /// <summary><see cref="Cos(Vector512{float})"/> with fewer instructions for 16 lanes that are all finite and inside NumPy's reduction.</summary>
         /// <param name="x">The angles.</param>
         /// <returns>The cosines, the same bits.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector512<float> CosWide(Vector512<float> x)
+        private static Vector512<float> CosWide(Vector512<float> x)
             => Vector512.GreaterThanAny(Vector512.Abs(x).AsInt32(), Vector512.Create(BitConverter.SingleToInt32Bits(MaxCodyCos))) ? Cos(x) : SinCosReduced(x, 1);
 
         // With |x| below the Cody-Waite limit, the biased float has

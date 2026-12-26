@@ -217,7 +217,7 @@ namespace NumSharp.Backends
         ///     A strided input whose axes are in C memory order (a stepped slice) still gets a C result — NpyIter sorts by
         ///     |stride|, and those strides are already descending.
         /// </remarks>
-        internal static Shape LogicalReductionShape(long[] reducedDims, Shape input, int axis)
+        private static Shape LogicalReductionShape(long[] reducedDims, Shape input, int axis)
         {
             if (reducedDims.Length == 0)
                 return Shape.Scalar;
@@ -383,7 +383,7 @@ namespace NumSharp.Backends
         // Cast every element to bool (truthy = non-zero), preserving the input shape.
         // Used for the np.all(a, axis=()) / np.any(a, axis=()) case where NumPy
         // returns the array reinterpreted as bool without performing any reduction.
-        internal static NDArray<bool> CastToBoolPreservingShape(NDArray nd)
+        private static NDArray<bool> CastToBoolPreservingShape(NDArray nd)
         {
             if (nd.GetTypeCode == NPTypeCode.Boolean)
             {
@@ -409,7 +409,7 @@ namespace NumSharp.Backends
         ///     then PyUFunc_Reduce's flag array rejects a repeat — so <c>(0, 0, 5)</c> reports the axis 5. A per-entry
         ///     check-then-repeat loop (this method's old form) reported the repeat.
         /// </remarks>
-        internal static int[] NormalizeAndValidateAxes(int[] axes, int ndim)
+        private static int[] NormalizeAndValidateAxes(int[] axes, int ndim)
         {
             var result = new int[axes.Length];
             for (int i = 0; i < axes.Length; i++)

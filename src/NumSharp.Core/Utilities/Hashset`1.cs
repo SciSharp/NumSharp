@@ -1076,7 +1076,7 @@ namespace NumSharp.Utilities
         /// Equality comparer for hashsets of hashsets
         /// </summary>
         /// <typeparam name="T"></typeparam>
-        internal class HashSetEqualityComparer<T> : IEqualityComparer<Hashset<T>>
+        private class HashSetEqualityComparer<T> : IEqualityComparer<Hashset<T>>
         {
             private IEqualityComparer<T> m_comparer;
 
@@ -1674,7 +1674,7 @@ namespace NumSharp.Utilities
         /// Copies this to an array. Used for DebugView
         /// </summary>
         /// <returns></returns>
-        internal T[] ToArray()
+        private T[] ToArray()
         {
             T[] newArray = new T[m_count];
             CopyTo(newArray);
@@ -1692,7 +1692,7 @@ namespace NumSharp.Utilities
         /// <param name="set2"></param>
         /// <param name="comparer"></param>
         /// <returns></returns>
-        internal static bool HashSetEquals(Hashset<T> set1, Hashset<T> set2, IEqualityComparer<T> comparer)
+        private static bool HashSetEquals(Hashset<T> set1, Hashset<T> set2, IEqualityComparer<T> comparer)
         {
             // handle null cases first
             if (set1 == null)
@@ -1780,13 +1780,13 @@ namespace NumSharp.Utilities
         #endregion
 
         // used for set checking operations (using enumerables) that rely on counting
-        internal struct ElementCount
+        private struct ElementCount
         {
             internal long uniqueCount;
             internal long unfoundCount;
         }
 
-        internal struct Slot
+        private struct Slot
         {
             internal int hashCode;      // Lower 31 bits of hash code, -1 if unused
             internal long next;         // Index of next entry, -1 if last

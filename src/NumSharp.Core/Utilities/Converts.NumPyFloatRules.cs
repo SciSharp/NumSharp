@@ -41,7 +41,7 @@ namespace NumSharp.Utilities
         /// <param name="bits">A float16 NaN's encoding (<see cref="IsHalfNaNBits"/> is true).</param>
         /// <returns>The float32 NaN NumPy produces.</returns>
         [MethodImpl(OptimizeAndInline)]
-        internal static float HalfNaNBitsToSingle(ushort bits)
+        private static float HalfNaNBitsToSingle(ushort bits)
             => BitConverter.UInt32BitsToSingle(((uint)(bits & 0x8000) << 16) | 0x7F80_0000u | ((uint)(bits & 0x03FF) << 13));
 
         /// <summary>
@@ -51,7 +51,7 @@ namespace NumSharp.Utilities
         /// <param name="bits">A float16 NaN's encoding (<see cref="IsHalfNaNBits"/> is true).</param>
         /// <returns>The float64 NaN NumPy produces.</returns>
         [MethodImpl(OptimizeAndInline)]
-        internal static double HalfNaNBitsToDouble(ushort bits)
+        private static double HalfNaNBitsToDouble(ushort bits)
             => BitConverter.UInt64BitsToDouble(((ulong)(bits & 0x8000) << 48) | 0x7FF0_0000_0000_0000UL | ((ulong)(bits & 0x03FF) << 42));
 
         /// <summary>
@@ -62,7 +62,7 @@ namespace NumSharp.Utilities
         /// <param name="bits">A float32 NaN's encoding.</param>
         /// <returns>The float16 NaN NumPy produces.</returns>
         [MethodImpl(OptimizeAndInline)]
-        internal static Half SingleNaNBitsToHalf(uint bits)
+        private static Half SingleNaNBitsToHalf(uint bits)
         {
             uint ret = 0x7C00u + ((bits & 0x007F_FFFFu) >> 13);
             // A payload only in the 13 dropped bits: add one so the result is not +/-inf.
@@ -78,7 +78,7 @@ namespace NumSharp.Utilities
         /// <param name="bits">A float64 NaN's encoding.</param>
         /// <returns>The float16 NaN NumPy produces.</returns>
         [MethodImpl(OptimizeAndInline)]
-        internal static Half DoubleNaNBitsToHalf(ulong bits)
+        private static Half DoubleNaNBitsToHalf(ulong bits)
         {
             uint ret = 0x7C00u + (uint)((bits & 0x000F_FFFF_FFFF_FFFFUL) >> 42);
             // A payload only in the 42 dropped bits: add one so the result is not +/-inf.
@@ -100,7 +100,7 @@ namespace NumSharp.Utilities
         ///     converts as signed and adds 2⁶⁴ — two roundings.
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        internal static double UInt64ToDoubleRoundOnce(ulong value)
+        private static double UInt64ToDoubleRoundOnce(ulong value)
         {
             if ((long)value >= 0)
                 return (long)value;
@@ -119,7 +119,7 @@ namespace NumSharp.Utilities
         ///     is exact (the largest result, 2⁶⁴, is a float32).
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        internal static float UInt64ToSingleRoundOnce(ulong value)
+        private static float UInt64ToSingleRoundOnce(ulong value)
         {
             if ((long)value >= 0)
                 return (long)value;

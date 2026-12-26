@@ -388,7 +388,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Scalar axis reduction helper with type promotion.
         /// </summary>
-        internal static unsafe void AxisReductionScalarHelper<TInput, TAccum>(
+        private static unsafe void AxisReductionScalarHelper<TInput, TAccum>(
             TInput* input, TAccum* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,

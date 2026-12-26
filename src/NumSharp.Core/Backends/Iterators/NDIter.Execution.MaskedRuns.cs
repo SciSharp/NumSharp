@@ -46,7 +46,7 @@ namespace NumSharp.Backends.Iteration
         ///     Whether <see cref="ForEachSelected"/> can take an iteration in blocks: one <see cref="CanRun"/> would take but for its
         ///     mask, which is the last operand, of bools, right behind the output it is for.
         /// </summary>
-        internal bool CanRunMasked
+        private bool CanRunMasked
         {
             get
             {

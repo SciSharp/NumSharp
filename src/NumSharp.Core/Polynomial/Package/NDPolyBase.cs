@@ -152,7 +152,7 @@ namespace NumSharp
         public NDPolyClass __class__ => _kind;
 
         /// <summary>The basis of the class's module functions.</summary>
-        internal PolyBasis Basis => _kind.Basis;
+        private PolyBasis Basis => _kind.Basis;
 
         // ---------------------------------------------------------------------------------------------
         //  Construction: NumPy's __init__

@@ -41,19 +41,19 @@ namespace NumSharp.Backends
             internal readonly long[] Extents;
 
             /// <summary>The kernel's operands, the result behind them.</summary>
-            internal readonly int Count;
+            private readonly int Count;
 
             /// <summary>Which of them is the element before.</summary>
-            internal readonly int Carried;
+            private readonly int Carried;
 
             /// <summary>The bytes of an element of the result.</summary>
             internal readonly int Size;
 
             /// <summary>Whether the rows of memory are one row of the scan.</summary>
-            internal readonly bool IsFlat;
+            private readonly bool IsFlat;
 
             /// <summary>Per operand its first element; of <see cref="Carried"/> init's.</summary>
-            internal readonly byte*[] First;
+            private readonly byte*[] First;
 
             /// <summary>Per axis and operand the bytes from an element to the next, <see cref="Count"/> of them for each axis; of
             ///     <see cref="Carried"/> init's.</summary>
@@ -126,7 +126,7 @@ namespace NumSharp.Backends
             /// <param name="axis">The axis.</param>
             /// <param name="operand">The operand.</param>
             /// <returns>The bytes, negative for a reversed axis.</returns>
-            internal long Step(int axis, int operand) => _steps[axis * Count + operand];
+            private long Step(int axis, int operand) => _steps[axis * Count + operand];
 
             /// <summary>
             /// Calls a kernel along one axis at every place of the others.

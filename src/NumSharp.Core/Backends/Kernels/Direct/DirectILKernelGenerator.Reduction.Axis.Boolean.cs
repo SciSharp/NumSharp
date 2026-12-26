@@ -100,7 +100,7 @@ namespace NumSharp.Backends.Kernels
         ///     base offset of the reduction row, then delegates to the contig (stride==1) or
         ///     strided SIMD/scalar inner reducer.
         /// </summary>
-        internal static unsafe void BoolAxisReductionHelper<T>(
+        private static unsafe void BoolAxisReductionHelper<T>(
             T* input, bool* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,

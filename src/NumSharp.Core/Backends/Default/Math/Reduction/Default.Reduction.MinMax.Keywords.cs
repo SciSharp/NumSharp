@@ -51,7 +51,7 @@ namespace NumSharp.Backends
     ///     <c>HALF_maximum</c>: keep the running value when it is NaN or <c>&gt;=</c> the next element (a ±0 tie keeps the
     ///     earlier zero), else take the next element — so the first NaN of the sequence wins, verbatim.
     /// </summary>
-    internal readonly struct HalfMaxRule : ISequentialNanRule<Half>
+    file readonly struct HalfMaxRule : ISequentialNanRule<Half>
     {
         /// <inheritdoc />
         /// <remarks>Compares through <c>float</c> — every <see cref="Half"/> converts exactly, and IEEE order is preserved.</remarks>
@@ -61,7 +61,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary><c>HALF_minimum</c>: the mirror of <see cref="HalfMaxRule"/> with <c>&lt;=</c>.</summary>
-    internal readonly struct HalfMinRule : ISequentialNanRule<Half>
+    file readonly struct HalfMinRule : ISequentialNanRule<Half>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -74,7 +74,7 @@ namespace NumSharp.Backends
     ///     <c>&gt;=</c> the next element (<c>CGE</c>); otherwise take the next element. A NaN element therefore always
     ///     replaces a non-NaN running value (every <c>CGE</c> against it is false), and a tie keeps the earlier element.
     /// </summary>
-    internal readonly struct ComplexMaxRule : ISequentialNanRule<Complex>
+    file readonly struct ComplexMaxRule : ISequentialNanRule<Complex>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -89,7 +89,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary><c>CDOUBLE_minimum</c>: the mirror of <see cref="ComplexMaxRule"/> with <c>CLE</c>.</summary>
-    internal readonly struct ComplexMinRule : ISequentialNanRule<Complex>
+    file readonly struct ComplexMinRule : ISequentialNanRule<Complex>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -104,7 +104,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The maximum of NumSharp's char (NumPy's uint16 analog): an unsigned compare, a tie keeping the running value.</summary>
-    internal readonly struct CharMaxRule : ISequentialNanRule<char>
+    file readonly struct CharMaxRule : ISequentialNanRule<char>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -112,7 +112,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The minimum of NumSharp's char: the mirror of <see cref="CharMaxRule"/>.</summary>
-    internal readonly struct CharMinRule : ISequentialNanRule<char>
+    file readonly struct CharMinRule : ISequentialNanRule<char>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -123,7 +123,7 @@ namespace NumSharp.Backends
     ///     The maximum of NumSharp's decimal (no NumPy analog): a tie keeps the running value — two equal decimals may differ
     ///     in scale (<c>1.0m</c> and <c>1.00m</c>), and the earlier one survives, as a sequential NumPy loop would keep it.
     /// </summary>
-    internal readonly struct DecimalMaxRule : ISequentialNanRule<decimal>
+    file readonly struct DecimalMaxRule : ISequentialNanRule<decimal>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -131,7 +131,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The minimum of NumSharp's decimal: the mirror of <see cref="DecimalMaxRule"/>.</summary>
-    internal readonly struct DecimalMinRule : ISequentialNanRule<decimal>
+    file readonly struct DecimalMinRule : ISequentialNanRule<decimal>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -157,7 +157,7 @@ namespace NumSharp.Backends
         /// <param name="xs">The input's element stride (1 = contiguous).</param>
         /// <param name="n">The element count (&gt;= 1).</param>
         /// <returns>The out's value after the call.</returns>
-        internal static T LaneReduce<T, TLane>(T acc, T* x, long xs, long n)
+        private static T LaneReduce<T, TLane>(T acc, T* x, long xs, long n)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
             => xs == 1
                 ? NumPyMinMaxReduce.ChainContiguous<T, TLane>(acc, x, n)
@@ -186,7 +186,7 @@ namespace NumSharp.Backends
         /// <param name="x">The call's first input element.</param>
         /// <param name="xs">The input's element stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void LaneBinary<T, TLane>(T* o, long os, T* x, long xs, long n)
+        private static void LaneBinary<T, TLane>(T* o, long os, T* x, long xs, long n)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
         {
             bool isFloat = typeof(T) == typeof(double) || typeof(T) == typeof(float);
@@ -216,7 +216,7 @@ namespace NumSharp.Backends
         /// <param name="xs">The input's element stride.</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static T SeqReduce<T, TRule>(T acc, T* x, long xs, long n)
+        private static T SeqReduce<T, TRule>(T acc, T* x, long xs, long n)
             where T : unmanaged where TRule : struct, ISequentialNanRule<T>
         {
             for (long i = 0; i < n; i++, x += xs)
@@ -232,7 +232,7 @@ namespace NumSharp.Backends
         /// <param name="x">The call's first input element.</param>
         /// <param name="xs">The input's element stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void SeqBinary<T, TRule>(T* o, long os, T* x, long xs, long n)
+        private static void SeqBinary<T, TRule>(T* o, long os, T* x, long xs, long n)
             where T : unmanaged where TRule : struct, ISequentialNanRule<T>
         {
             for (long i = 0; i < n; i++, o += os, x += xs)
@@ -407,7 +407,7 @@ namespace NumSharp.Backends
         /// <param name="rs">The input's row stride.</param>
         /// <param name="rows">The row count.</param>
         /// <param name="n">The elements per row.</param>
-        internal static void BoolOrBinaryRows(bool* o, long os, bool* x, long xs, long rs, long rows, long n)
+        private static void BoolOrBinaryRows(bool* o, long os, bool* x, long xs, long rs, long rows, long n)
             => BoolBinaryRows(o, os, x, xs, rs, rows, n, isOr: true);
 
         /// <summary>The AND several-rows form — <see cref="BoolBinaryRows"/>.</summary>
@@ -418,7 +418,7 @@ namespace NumSharp.Backends
         /// <param name="rs">The input's row stride.</param>
         /// <param name="rows">The row count.</param>
         /// <param name="n">The elements per row.</param>
-        internal static void BoolAndBinaryRows(bool* o, long os, bool* x, long xs, long rs, long rows, long n)
+        private static void BoolAndBinaryRows(bool* o, long os, bool* x, long xs, long rs, long rows, long n)
             => BoolBinaryRows(o, os, x, xs, rs, rows, n, isOr: false);
 
         /// <summary>
@@ -451,7 +451,7 @@ namespace NumSharp.Backends
         /// <param name="rs">The input's row stride (elements).</param>
         /// <param name="rows">The row count (&gt;= 1).</param>
         /// <param name="n">The elements per row.</param>
-        internal static void LaneBinaryRows<T, TLane>(T* o, long os, T* x, long xs, long rs, long rows, long n)
+        private static void LaneBinaryRows<T, TLane>(T* o, long os, T* x, long xs, long rs, long rows, long n)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
         {
             if (rs == 0)
@@ -523,7 +523,7 @@ namespace NumSharp.Backends
         /// <param name="xs">The input stride.</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static bool BoolOrReduce(bool acc, bool* x, long xs, long n) => BoolReduce(acc, x, xs, n, isOr: true);
+        private static bool BoolOrReduce(bool acc, bool* x, long xs, long n) => BoolReduce(acc, x, xs, n, isOr: true);
 
         /// <summary>The AND reduce form (bool minimum / fmin) — <see cref="BoolReduce"/>.</summary>
         /// <param name="acc">The out's value before the call.</param>
@@ -531,7 +531,7 @@ namespace NumSharp.Backends
         /// <param name="xs">The input stride.</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static bool BoolAndReduce(bool acc, bool* x, long xs, long n) => BoolReduce(acc, x, xs, n, isOr: false);
+        private static bool BoolAndReduce(bool acc, bool* x, long xs, long n) => BoolReduce(acc, x, xs, n, isOr: false);
 
         /// <summary>The OR elementwise form — <see cref="BoolBinary"/>.</summary>
         /// <param name="o">The first out element.</param>
@@ -539,7 +539,7 @@ namespace NumSharp.Backends
         /// <param name="x">The first input element.</param>
         /// <param name="xs">The input stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void BoolOrBinary(bool* o, long os, bool* x, long xs, long n) => BoolBinary(o, os, x, xs, n, isOr: true);
+        private static void BoolOrBinary(bool* o, long os, bool* x, long xs, long n) => BoolBinary(o, os, x, xs, n, isOr: true);
 
         /// <summary>The AND elementwise form — <see cref="BoolBinary"/>.</summary>
         /// <param name="o">The first out element.</param>
@@ -547,7 +547,7 @@ namespace NumSharp.Backends
         /// <param name="x">The first input element.</param>
         /// <param name="xs">The input stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void BoolAndBinary(bool* o, long os, bool* x, long xs, long n) => BoolBinary(o, os, x, xs, n, isOr: false);
+        private static void BoolAndBinary(bool* o, long os, bool* x, long xs, long n) => BoolBinary(o, os, x, xs, n, isOr: false);
 
         /// <summary>The bool loop forms: NumPy's <c>BOOL_logical_or</c> (maximum / fmax) or <c>BOOL_logical_and</c>.</summary>
         /// <param name="isMax">True for maximum / fmax (OR), false for minimum / fmin (AND).</param>
@@ -645,7 +645,7 @@ namespace NumSharp.Backends
         /// <param name="ms">The mask stride.</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static bool BoolOrMaskedReduce(bool acc, bool* x, long xs, byte* m, long ms, long n)
+        private static bool BoolOrMaskedReduce(bool acc, bool* x, long xs, byte* m, long ms, long n)
             => BoolMaskedReduce(acc, x, xs, m, ms, n, isOr: true);
 
         /// <summary>The masked AND reduce form — <see cref="BoolMaskedReduce"/>.</summary>
@@ -656,7 +656,7 @@ namespace NumSharp.Backends
         /// <param name="ms">The mask stride.</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static bool BoolAndMaskedReduce(bool acc, bool* x, long xs, byte* m, long ms, long n)
+        private static bool BoolAndMaskedReduce(bool acc, bool* x, long xs, byte* m, long ms, long n)
             => BoolMaskedReduce(acc, x, xs, m, ms, n, isOr: false);
 
         /// <summary>The masked OR elementwise form — <see cref="BoolMaskedBinary"/>.</summary>
@@ -667,7 +667,7 @@ namespace NumSharp.Backends
         /// <param name="m">The first mask byte.</param>
         /// <param name="ms">The mask stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void BoolOrMaskedBinary(bool* o, long os, bool* x, long xs, byte* m, long ms, long n)
+        private static void BoolOrMaskedBinary(bool* o, long os, bool* x, long xs, byte* m, long ms, long n)
             => BoolMaskedBinary(o, os, x, xs, m, ms, n, isOr: true);
 
         /// <summary>The masked AND elementwise form — <see cref="BoolMaskedBinary"/>.</summary>
@@ -678,7 +678,7 @@ namespace NumSharp.Backends
         /// <param name="m">The first mask byte.</param>
         /// <param name="ms">The mask stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void BoolAndMaskedBinary(bool* o, long os, bool* x, long xs, byte* m, long ms, long n)
+        private static void BoolAndMaskedBinary(bool* o, long os, bool* x, long xs, byte* m, long ms, long n)
             => BoolMaskedBinary(o, os, x, xs, m, ms, n, isOr: false);
 
         /// <summary>
@@ -716,7 +716,7 @@ namespace NumSharp.Backends
         /// <param name="ms">The mask stride (bytes).</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static T IntMaskedReduce<T, TLane>(T acc, T* x, long xs, byte* m, long ms, long n)
+        private static T IntMaskedReduce<T, TLane>(T acc, T* x, long xs, byte* m, long ms, long n)
             where T : unmanaged, INumber<T>, IMinMaxValue<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
         {
             long i = 0;
@@ -760,7 +760,7 @@ namespace NumSharp.Backends
         /// <param name="m">The first mask byte.</param>
         /// <param name="ms">The mask stride (bytes).</param>
         /// <param name="n">The element count.</param>
-        internal static void IntMaskedBinary<T, TLane>(T* o, long os, T* x, long xs, byte* m, long ms, long n)
+        private static void IntMaskedBinary<T, TLane>(T* o, long os, T* x, long xs, byte* m, long ms, long n)
             where T : unmanaged, INumber<T>, IMinMaxValue<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
         {
             long i = 0;
@@ -873,7 +873,7 @@ namespace NumSharp.Backends
         /// <param name="ms">The mask's byte stride (nonzero: a stride-0 mask never reaches the masked forms).</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static T LaneMaskedReduce<T, TLane>(T acc, T* x, long xs, byte* m, long ms, long n)
+        private static T LaneMaskedReduce<T, TLane>(T acc, T* x, long xs, byte* m, long ms, long n)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
         {
             if (xs != 1)
@@ -1076,7 +1076,7 @@ namespace NumSharp.Backends
         /// <param name="m">The first mask byte.</param>
         /// <param name="ms">The mask's byte stride (nonzero).</param>
         /// <param name="n">The element count.</param>
-        internal static void LaneMaskedBinary<T, TLane>(T* o, long os, T* x, long xs, byte* m, long ms, long n)
+        private static void LaneMaskedBinary<T, TLane>(T* o, long os, T* x, long xs, byte* m, long ms, long n)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
         {
             if (TLane.PropagatesNaN)
@@ -1116,7 +1116,7 @@ namespace NumSharp.Backends
         /// <param name="ms">The mask stride (bytes).</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static T SeqMaskedReduce<T, TRule>(T acc, T* x, long xs, byte* m, long ms, long n)
+        private static T SeqMaskedReduce<T, TRule>(T acc, T* x, long xs, byte* m, long ms, long n)
             where T : unmanaged where TRule : struct, ISequentialNanRule<T>
         {
             for (long i = 0; i < n; i++, x += xs, m += ms)
@@ -1136,7 +1136,7 @@ namespace NumSharp.Backends
         /// <param name="m">The first mask byte.</param>
         /// <param name="ms">The mask stride (bytes).</param>
         /// <param name="n">The element count.</param>
-        internal static void SeqMaskedBinary<T, TRule>(T* o, long os, T* x, long xs, byte* m, long ms, long n)
+        private static void SeqMaskedBinary<T, TRule>(T* o, long os, T* x, long xs, byte* m, long ms, long n)
             where T : unmanaged where TRule : struct, ISequentialNanRule<T>
         {
             for (long i = 0; i < n; i++, o += os, x += xs, m += ms)
@@ -1220,7 +1220,7 @@ namespace NumSharp.Backends
         /// <param name="xs">The input's element stride.</param>
         /// <param name="n">The element count.</param>
         /// <returns>The out's value after the call.</returns>
-        internal static Complex ComplexReduce<TRule>(Complex acc, Complex* x, long xs, long n) where TRule : struct, ISequentialNanRule<Complex>
+        private static Complex ComplexReduce<TRule>(Complex acc, Complex* x, long xs, long n) where TRule : struct, ISequentialNanRule<Complex>
         {
             if (xs != 1 || !Avx.IsSupported)
                 return SeqReduce<Complex, TRule>(acc, x, xs, n);
@@ -1396,7 +1396,7 @@ namespace NumSharp.Backends
         /// <param name="x">The call's first input element.</param>
         /// <param name="xs">The input's element stride.</param>
         /// <param name="n">The element count.</param>
-        internal static void ComplexBinary<TRule>(Complex* o, long os, Complex* x, long xs, long n) where TRule : struct, ISequentialNanRule<Complex>
+        private static void ComplexBinary<TRule>(Complex* o, long os, Complex* x, long xs, long n) where TRule : struct, ISequentialNanRule<Complex>
         {
             bool isMax = ComplexIsMax<TRule>();
             bool propagate = ComplexPropagates<TRule>();
@@ -1469,7 +1469,7 @@ namespace NumSharp.Backends
         ///     <paramref name="out"/>, <paramref name="initial"/> and <paramref name="where"/> until it returns, so a
         ///     caller's temporary operand or mask cannot be collected under the kernel.</remarks>
         [NDAnchored]
-        internal unsafe NDArray MaxMinNumPy(NDArray a, NDAxis? axis, NDArray @out, bool keepdims, object initial, NDArray @where,
+        private unsafe NDArray MaxMinNumPy(NDArray a, NDAxis? axis, NDArray @out, bool keepdims, object initial, NDArray @where,
             MinMaxOp op)
         {
             if (a is null)
@@ -1791,7 +1791,7 @@ namespace NumSharp.Backends
         /// <param name="shape">The input's shape.</param>
         /// <param name="axis">The reduced axis (negative counts from the end).</param>
         /// <returns>True for the innermost axis.</returns>
-        internal static bool ReducedAxisIsInnermost(Shape shape, int axis)
+        private static bool ReducedAxisIsInnermost(Shape shape, int axis)
         {
             int nd = shape.NDim;
             if (axis < -nd || axis >= nd)

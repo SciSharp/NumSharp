@@ -114,7 +114,7 @@ namespace NumSharp.Backends.Kernels
         /// Same-width mode: the uniform rules with "W" read as "a SIMD dtype of W's size" for the
         /// inputs, and an output of W or Boolean.
         /// </returns>
-        internal static bool FusedSimdViable(NPTypeCode[] operandTypes, NPTypeCode laneType, bool mixedWidth = false, bool sameWidth = false)
+        private static bool FusedSimdViable(NPTypeCode[] operandTypes, NPTypeCode laneType, bool mixedWidth = false, bool sameWidth = false)
         {
             if (sameWidth)
             {
@@ -398,7 +398,7 @@ namespace NumSharp.Backends.Kernels
         /// all-ones / zero lane mask of W's width (the np.where kernels' expansion), reinterpreted
         /// as W's CLR lane type so it composes with W-typed vectors in ConditionalSelect / And.
         /// </summary>
-        internal static void EmitBoolBytesToLaneMask(ILGenerator il, NPTypeCode laneType)
+        private static void EmitBoolBytesToLaneMask(ILGenerator il, NPTypeCode laneType)
         {
             int size = GetTypeSize(laneType);
             EmitInlineMaskCreation(il, VectorBits, size);
@@ -447,7 +447,7 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         /// <param name="il">The kernel's IL generator.</param>
         /// <param name="laneType">The lane dtype W; every lane of the mask is all-ones or zero.</param>
-        internal static unsafe void EmitStoreMaskAsBool(ILGenerator il, NPTypeCode laneType)
+        private static unsafe void EmitStoreMaskAsBool(ILGenerator il, NPTypeCode laneType)
         {
             var clr = GetClrType(laneType);
             int size = GetTypeSize(laneType);

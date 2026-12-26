@@ -153,7 +153,7 @@ namespace NumSharp
         /// <param name="closed">Whether the interval is closed (<c>endpoint=True</c>).</param>
         /// <param name="low">The low bound.</param>
         /// <returns>The message text.</returns>
-        internal static string FormatBoundsError(bool closed, Int128 low)
+        private static string FormatBoundsError(bool closed, Int128 low)
         {
             if (low == 0)
                 return closed ? "high < 0" : "high <= 0";

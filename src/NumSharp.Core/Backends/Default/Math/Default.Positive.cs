@@ -106,7 +106,7 @@ namespace NumSharp.Backends
         /// <exception cref="TypeError">A <paramref name="dtype"/> request the input cannot reach by a same_kind cast:
         /// "Cannot cast ufunc 'positive' input from dtype('X') to dtype('Y') with casting rule 'same_kind'" (no input index,
         /// because positive is unary).</exception>
-        internal static void ValidatePositiveLoop(NPTypeCode inputType, NPTypeCode? dtype)
+        private static void ValidatePositiveLoop(NPTypeCode inputType, NPTypeCode? dtype)
         {
             // NumPy: positive has identity loops for every numeric dtype EXCEPT
             // bool ('b->b'..'G->G' in ufunc.types, no '?->?'). The guard keys

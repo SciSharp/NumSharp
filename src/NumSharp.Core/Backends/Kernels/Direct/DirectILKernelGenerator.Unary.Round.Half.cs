@@ -42,13 +42,13 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
-        internal static unsafe void HalfFloorContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe void HalfFloorContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             => HalfRoundCore((ushort*)input, (ushort*)output, totalSize, UnaryOp.Floor);
-        internal static unsafe void HalfCeilContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe void HalfCeilContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             => HalfRoundCore((ushort*)input, (ushort*)output, totalSize, UnaryOp.Ceil);
-        internal static unsafe void HalfTruncContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe void HalfTruncContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             => HalfRoundCore((ushort*)input, (ushort*)output, totalSize, UnaryOp.Truncate);
-        internal static unsafe void HalfRintContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe void HalfRintContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             => HalfRoundCore((ushort*)input, (ushort*)output, totalSize, UnaryOp.Round);
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

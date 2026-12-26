@@ -246,7 +246,7 @@ namespace NumSharp
         ///     the C# value arrives typed or boxed. The <c>object</c> overloads used to convert through <c>np.asanyarray</c>,
         ///     which is NumPy's <c>np.asanyarray(0.1)</c>: a strong 0-d float64 array, compared in float64.
         /// </remarks>
-        internal static NDArray OperatorOperand(object value)
+        private static NDArray OperatorOperand(object value)
             // None keeps np.asanyarray's refusal (NoneWithoutDtype), the error these operators always raised for it: the
             // array object's own asanyarray body, which the facade calls (no up-call from this layer to np).
             => value is null ? asanyarray(value, null, 'K') : FromPythonOperand(value);
@@ -269,7 +269,7 @@ namespace NumSharp
         ///     ravel, a copy or an operation result is unmarked anyway. A bool, a string, a <see cref="Half"/> /
         ///     <c>char</c> and a <c>decimal</c> already hold the dtype NumPy's array of them has.
         /// </remarks>
-        internal static NDArray PythonScalarAsArray(NDArray a)
+        private static NDArray PythonScalarAsArray(NDArray a)
         {
             if (!a.WasPythonLiteral)
                 return a;
@@ -331,7 +331,7 @@ namespace NumSharp
         /// <param name="value">The value.</param>
         /// <returns>A new 0-d array of <typeparamref name="T"/>'s dtype holding <paramref name="value"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static NDArray NumPyScalarLiteral<T>(T value) where T : unmanaged
+        private static NDArray NumPyScalarLiteral<T>(T value) where T : unmanaged
         {
             // Writeable like every literal's array (see PythonBoolLiteral).
             var nd = WritableScalar(value);
@@ -550,7 +550,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="function">The NumPy function, as the message names it (<c>"np.full"</c>).</param>
         /// <returns>The exception to throw.</returns>
-        internal static NotSupportedException NoneWithoutDtype(string function)
+        private static NotSupportedException NoneWithoutDtype(string function)
             => new NotSupportedException(
                 $"{function} with None and no dtype builds an object array in NumPy, a dtype NumSharp does not have. Pass a " +
                 "dtype: a float or complex dtype stores NaN, bool stores False, a text dtype stores 'None'.");

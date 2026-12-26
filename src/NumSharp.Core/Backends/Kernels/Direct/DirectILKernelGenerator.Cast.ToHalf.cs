@@ -133,14 +133,14 @@ namespace NumSharp.Backends.Kernels
         }
         // Scalar ports (the < 16 tail + strided scalar conv); finite |v| < 2^24 so (float) is exact.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static ushort Int64ToHalfBits(long v)
+        private static ushort Int64ToHalfBits(long v)
         {
             if (v >= 65520) return 0x7C00;            // +inf
             if (v <= -65520) return 0xFC00;           // -inf
             return SingleToHalfBits((float)v);
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static ushort UInt64ToHalfBits(ulong v)
+        private static ushort UInt64ToHalfBits(ulong v)
         {
             if (v >= 65520) return 0x7C00;            // +inf (u64 has no -inf)
             return SingleToHalfBits((float)v);
@@ -155,7 +155,7 @@ namespace NumSharp.Backends.Kernels
 
         // round 4 doubles to f32 with round-to-odd (chunk is finite — NaN handled by the caller).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static Vector128<float> RoundToOdd4(Vector256<double> d)
+        private static Vector128<float> RoundToOdd4(Vector256<double> d)
         {
             var f = Avx.ConvertToVector128Single(d);           // RTNE f64->f32
             var bf = Avx.ConvertToVector256Double(f);          // back to f64
@@ -173,7 +173,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static bool AnyNaN(Vector256<double> d)
+        private static bool AnyNaN(Vector256<double> d)
             => Avx.MoveMask(Avx.Compare(d, d, FloatComparisonMode.UnorderedNonSignaling)) != 0;
 
         // Scalar double -> f16 bits, NumPy-faithful (round-to-odd + direct sNaN payload).
@@ -414,7 +414,7 @@ namespace NumSharp.Backends.Kernels
         /// Contiguous <see cref="CastKernel"/> for numeric sources other than Boolean to Half,
         /// or null. Bit-exact with NumPy 2.4.2 (Giesen RTNE, sNaN-preserving).
         /// </summary>
-        internal static unsafe CastKernel TryGetXToHalfKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetXToHalfKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Half) return null;
             if (!Avx2.IsSupported)
@@ -457,7 +457,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Strided <see cref="StridedCastKernel"/> for numeric sources other than Boolean to Half, or null.
         /// </summary>
-        internal static unsafe StridedCastKernel TryGetXToHalfStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetXToHalfStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Half || !Avx2.IsSupported) return null;
             switch (srcType)

@@ -522,7 +522,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="InvalidOperationException">A fixed-width text operand of a function <see cref="ReduceError"/>
         ///     does not name, or a <c>StringDType</c> operand whose reduction computes: a wiring error inside NumSharp (every
         ///     computing reduction answers before this guard).</exception>
-        internal static void ThrowIfReduce(string op, NDArray a)
+        private static void ThrowIfReduce(string op, NDArray a)
         {
             if (IsVString(a))
                 throw VStringReduceAnswer(op, a, null, null) ?? ComputingLoopMisrouted(op);
@@ -542,7 +542,7 @@ namespace NumSharp.Backends.Strings
         /// <returns>The exception to throw (never null): NumPy's refusal, or an <see cref="InvalidOperationException"/> for a
         ///     function this table does not name (a computing reduction answers before the guard, so reaching here is a
         ///     wiring error).</returns>
-        internal static Exception ReduceError(string op, NDArray a)
+        private static Exception ReduceError(string op, NDArray a)
         {
             var d = a.dtype;
             switch (op)
@@ -645,7 +645,7 @@ namespace NumSharp.Backends.Strings
         ///     matching types (dtype('float64'), dtype('&lt;U2')) -&gt; None</c> (probed against 2.4.2).
         ///     </para>
         /// </remarks>
-        internal static Exception ReduceOutError(string ufunc, NDArray a, NDArray @out, bool accumulate)
+        private static Exception ReduceOutError(string ufunc, NDArray a, NDArray @out, bool accumulate)
             => ReduceOutError(ufunc, a.dtype, @out.dtype, accumulate);
 
         /// <summary>
@@ -697,7 +697,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="d">The descriptor.</param>
         /// <returns>True for an integer count.</returns>
-        internal static bool IsRepeatCount(DType d) => d.typecode is NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16
+        private static bool IsRepeatCount(DType d) => d.typecode is NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16
             or NPTypeCode.UInt16 or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64;
 
         /// <summary>
@@ -731,7 +731,7 @@ namespace NumSharp.Backends.Strings
         /// <returns>The exception (not thrown).</returns>
         /// <remarks>NumPy 2.4 failed one step earlier with <c>data type must provide an itemsize</c>: it allocated the
         ///     result from a bare string type NUMBER, which has no width.</remarks>
-        internal static ValueError DotNotAvailable() => new ValueError("dot not available for this type");
+        private static ValueError DotNotAvailable() => new ValueError("dot not available for this type");
 
         /// <summary>
         ///     NumPy's refusal of text in <c>_pyarray_correlate</c> (<c>np.correlate</c>, <c>np.convolve</c>,
@@ -913,7 +913,7 @@ namespace NumSharp.Backends.Strings
         ///     <see cref="QuantileAnswer"/>; this is its last step. <paramref name="op"/> and <paramref name="method"/> are kept
         ///     in the signature for the callers' symmetry with the other refusals; the text depends only on the result's rank.
         /// </remarks>
-        internal static Exception QuantileError(string op, NDArray a, string method, bool scalarResult = true)
+        private static Exception QuantileError(string op, NDArray a, string method, bool scalarResult = true)
         {
             if (!scalarResult)
                 return NoLoop("subtract", a.dtype, a.dtype);
@@ -964,7 +964,7 @@ namespace NumSharp.Backends.Strings
         /// <returns>The exception to throw (never null).</returns>
         /// <exception cref="DTypePromotionError">No common dtype for the operands and the out (raised, not
         ///     returned).</exception>
-        internal static Exception EinsumError(NDArray[] operands, DType dtype, string casting, NDArray @out = null)
+        private static Exception EinsumError(NDArray[] operands, DType dtype, string casting, NDArray @out = null)
         {
             var rule = DTypeCasting.ParseCasting(casting);
             bool unsized = IsStringRequest(dtype) && dtype.itemsize == 0;

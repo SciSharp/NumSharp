@@ -50,7 +50,7 @@ namespace NumSharp.Backends.Kernels
         /// (powf decides the NaN), so each contiguous kernel hands it to <see cref="HalfPower"/> at entry — vector widen
         /// and narrow around a block loop of MathF.Pow — and the strided route reaches it through the same kernels.
         /// </remarks>
-        internal static unsafe MixedTypeKernel TryGetHalfArithKernel(BinaryOp op, ExecutionPath path)
+        private static unsafe MixedTypeKernel TryGetHalfArithKernel(BinaryOp op, ExecutionPath path)
         {
             if (op != BinaryOp.Add && op != BinaryOp.Subtract && op != BinaryOp.Multiply && op != BinaryOp.Divide
                 && op != BinaryOp.Power)
@@ -522,7 +522,7 @@ namespace NumSharp.Backends.Kernels
         /// "quieted" (identity on qNaN, sign kept).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ushort HalfArithBits(ushort a, ushort b, BinaryOp op)
+        private static ushort HalfArithBits(ushort a, ushort b, BinaryOp op)
         {
             // Power: NumPy's HALF_power, powf on the exactly widened halves (no NaN priority of its own).
             if (op == BinaryOp.Power)
@@ -564,7 +564,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="op">Add, Subtract, Multiply or Divide (any other op is a caller bug).</param>
         /// <returns>The f16 result, float32-computed and RTNE-narrowed, NaN-priority-exact.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Half HalfArithScalarStruct(Half a, Half b, BinaryOp op)
+        private static Half HalfArithScalarStruct(Half a, Half b, BinaryOp op)
             => BitConverter.UInt16BitsToHalf(
                 HalfArithBits(BitConverter.HalfToUInt16Bits(a), BitConverter.HalfToUInt16Bits(b), op));
 

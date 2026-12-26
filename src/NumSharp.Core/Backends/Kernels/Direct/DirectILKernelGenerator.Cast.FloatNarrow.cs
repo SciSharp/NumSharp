@@ -52,7 +52,7 @@ namespace NumSharp.Backends.Kernels
         /// float|double -&gt; {i8,u8,i16,u16,char}, or null if the pair isn't a
         /// float-&gt;narrow-int cast. Bit-exact with <see cref="Converts"/>.
         /// </summary>
-        internal static unsafe CastKernel TryGetFloatToNarrowIntKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetFloatToNarrowIntKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType == NPTypeCode.Single)
             {
@@ -529,7 +529,7 @@ namespace NumSharp.Backends.Kernels
         /// Returns the strided <see cref="StridedCastKernel"/> for float|double -&gt;
         /// {i8,u8,i16,u16,char}, or null. Bit-exact with the contiguous kernels.
         /// </summary>
-        internal static unsafe StridedCastKernel TryGetFloatToNarrowIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetFloatToNarrowIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType == NPTypeCode.Single)
             {

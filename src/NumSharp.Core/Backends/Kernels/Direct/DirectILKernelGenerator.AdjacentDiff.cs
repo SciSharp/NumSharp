@@ -40,7 +40,7 @@ namespace NumSharp.Backends.Kernels
         public unsafe delegate void AdjacentDiffKernel(void* src, void* dst, long rows, long inLen);
 
         /// <summary>Cache of adjacent-difference kernels keyed by element dtype.</summary>
-        internal static readonly ConcurrentDictionary<NPTypeCode, AdjacentDiffKernel> _adjacentDiffCache = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, AdjacentDiffKernel> _adjacentDiffCache = new();
 
         /// <summary>
         ///     Get or generate the adjacent-difference (subtract) stencil kernel for

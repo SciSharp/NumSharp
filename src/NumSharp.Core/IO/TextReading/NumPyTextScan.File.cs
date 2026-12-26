@@ -30,7 +30,7 @@ namespace NumSharp.IO
         private int _pushed = -1;
 
         /// <summary>The bytes handed out so far, net of the pushed-back one (C's <c>ftell</c>, relative to the start).</summary>
-        internal long Consumed { get; private set; }
+        private long Consumed { get; set; }
 
         /// <summary>Wraps a stream at its current position.</summary>
         /// <param name="stream">The stream; it stays open.</param>
@@ -142,7 +142,7 @@ namespace NumSharp.IO
         /// <param name="value">The 64-bit result's bits (a <see cref="long"/> or a <see cref="ulong"/>).</param>
         /// <returns>1 when a number was read, 0 on a matching failure (the sign, if any, stays consumed), -1 when the file
         ///     ended before anything but whitespace.</returns>
-        internal static int ScanInteger(CFileReader fp, bool unsignedConversion, out ulong value)
+        private static int ScanInteger(CFileReader fp, bool unsignedConversion, out ulong value)
         {
             value = 0;
             int c = fp.Getc();
@@ -331,7 +331,7 @@ namespace NumSharp.IO
         /// <param name="value">The number (only meaningful when 1 is returned).</param>
         /// <returns>1 when a number was read, 0 when none (the bytes the match stored stay consumed), -1 at the end of the
         ///     file.</returns>
-        internal static int Ftolf(CFileReader fp, out double value)
+        private static int Ftolf(CFileReader fp, out double value)
         {
             Span<byte> buffer = stackalloc byte[FloatFormatBufLen];
             int r = ReadNumberlikeString(fp, buffer, out int n);
@@ -352,7 +352,7 @@ namespace NumSharp.IO
         /// <param name="fp">The file.</param>
         /// <param name="value">The value (only meaningful when 1 is returned).</param>
         /// <returns>1, 0 or -1 as <see cref="Ftolf"/>.</returns>
-        internal static int ScanDecimal(CFileReader fp, out decimal value)
+        private static int ScanDecimal(CFileReader fp, out decimal value)
         {
             Span<byte> buffer = stackalloc byte[FloatFormatBufLen];
             int r = ReadNumberlikeString(fp, buffer, out int n);
@@ -372,7 +372,7 @@ namespace NumSharp.IO
         /// <param name="fp">The file.</param>
         /// <param name="value">The value (only meaningful when 1 is returned).</param>
         /// <returns>The REAL part's result: 1, 0 or -1 as <see cref="Ftolf"/>.</returns>
-        internal static int ScanComplex(CFileReader fp, out Complex value)
+        private static int ScanComplex(CFileReader fp, out Complex value)
         {
             int retReal = Ftolf(fp, out double result);
             int next = fp.Getc();
@@ -414,7 +414,7 @@ namespace NumSharp.IO
         /// <param name="fp">The file.</param>
         /// <param name="sep">The swabbed separator (<see cref="SwabSeparator"/>).</param>
         /// <returns>0 when matched, -1 when the file ended first, -2 when it does not match.</returns>
-        internal static int FromfileSkipSeparator(CFileReader fp, ReadOnlySpan<byte> sep)
+        private static int FromfileSkipSeparator(CFileReader fp, ReadOnlySpan<byte> sep)
         {
             int si = 0, sepStart = 0;
             while (true)

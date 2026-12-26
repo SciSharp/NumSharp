@@ -460,7 +460,7 @@ namespace NumSharp.Backends.Kernels
         // Log-base-2 conversion constant: 1 / ln(2) = log2(e). Loaded via Ldsfld in the
         // inline IL for UnaryOp.Log2 (Complex branch). Kept at file scope (not inside
         // CachedMethods) because it's a runtime-computed double, not a reflection lookup.
-        internal static readonly double LogE_Inv_Ln2 = 1.0 / System.Math.Log(2.0);
+        private static readonly double LogE_Inv_Ln2 = 1.0 / System.Math.Log(2.0);
 
         #endregion
 
@@ -478,7 +478,7 @@ namespace NumSharp.Backends.Kernels
         /// npy_half negate across normals, ±0, ±inf, and NaN (sign flips, payload preserved).
         /// </summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static Half NegateHalf(Half value)
+        private static Half NegateHalf(Half value)
         {
             ushort bits = BitConverter.HalfToUInt16Bits(value);
             return BitConverter.UInt16BitsToHalf((ushort)(bits ^ 0x8000));
@@ -491,7 +491,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="value">The value.</param>
         /// <returns>Its bits without the sign.</returns>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static Half AbsHalf(Half value)
+        private static Half AbsHalf(Half value)
             => BitConverter.UInt16BitsToHalf((ushort)(BitConverter.HalfToUInt16Bits(value) & 0x7FFF));
 
         /// <summary>
@@ -716,7 +716,7 @@ namespace NumSharp.Backends.Kernels
         /// <see cref="HalfSignContiguous"/> fast path.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Half HalfSignHelper(Half value)
+        private static Half HalfSignHelper(Half value)
         {
             ushort bits = BitConverter.HalfToUInt16Bits(value);
             ushort mag = (ushort)(bits & 0x7fff);
@@ -736,7 +736,7 @@ namespace NumSharp.Backends.Kernels
         /// not expose): here there is nothing to convert. Byte-identical to NumPy 2.4.2 over all
         /// 65 536 inputs. Falls back to the scalar helper when SIMD is unavailable.
         /// </summary>
-        internal static unsafe void HalfSignContiguous(
+        private static unsafe void HalfSignContiguous(
             void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
         {
             ushort* pi = (ushort*)input;
@@ -789,7 +789,7 @@ namespace NumSharp.Backends.Kernels
         /// bit-flip (used by the strided path) already produced the right value but ran one managed
         /// call per element — the f16 negate cell's ~0.06× floor. Contiguous fast path only.
         /// </summary>
-        internal static unsafe void HalfNegateContiguous(
+        private static unsafe void HalfNegateContiguous(
             void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
         {
             ushort* pi = (ushort*)input;
@@ -813,7 +813,7 @@ namespace NumSharp.Backends.Kernels
         /// result). Contiguous fast path only.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void HalfAbsContiguous(
+        private static unsafe void HalfAbsContiguous(
             void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
         {
             ushort* pi = (ushort*)input;

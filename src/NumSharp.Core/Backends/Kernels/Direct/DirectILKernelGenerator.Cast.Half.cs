@@ -48,7 +48,7 @@ namespace NumSharp.Backends.Kernels
         /// {i32,u32,i64,u64,i8,u8,i16,u16,char,f32,f64}, or null. Bit-exact with <see cref="Converts"/> for the
         /// integers and with NumPy's widen (NaN payload and sNaN included) for the two float targets.
         /// </summary>
-        internal static unsafe CastKernel TryGetHalfToXKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetHalfToXKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Half || !Avx2.IsSupported) return null;
             switch (dstType)
@@ -278,7 +278,7 @@ namespace NumSharp.Backends.Kernels
 
         // Giesen branchless half->float over 8 widened half-bit-patterns (Vector256<int>).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static Vector256<float> HalfBitsToFloat(Vector256<int> h)
+        private static Vector256<float> HalfBitsToFloat(Vector256<int> h)
         {
             var maskNoSign = Vector256.Create(0x7fff);
             var magic = Vector256.Create((254 - 15) << 23).AsSingle();
@@ -398,7 +398,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void ConvHalfToUInt16(void* s, void* d) => *(ushort*)d = Converts.ToUInt16(*(Half*)s);
         private static unsafe void ConvHalfToChar(void* s, void* d)   => *(char*)d   = Converts.ToChar(*(Half*)s);
 
-        internal static unsafe StridedCastKernel TryGetHalfToXStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetHalfToXStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Half || !Avx2.IsSupported) return null;
             switch (dstType)

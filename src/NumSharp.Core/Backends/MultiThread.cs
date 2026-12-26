@@ -53,10 +53,10 @@ namespace NumSharp.Backends
         /// Below this many elements a reduction is never parallelized — fan-out overhead
         /// would outweigh any gain (see the 32-thread regression at n=100k in the POC).
         /// </summary>
-        internal const long MinTotalWork = 50_000;
+        private const long MinTotalWork = 50_000;
 
         /// <summary>Each worker thread is given at least this many elements of work.</summary>
-        internal const long MinWorkPerThread = 32_000;
+        private const long MinWorkPerThread = 32_000;
 
         /// <summary>
         /// Effective number of threads for a contiguous element-wise reduction over

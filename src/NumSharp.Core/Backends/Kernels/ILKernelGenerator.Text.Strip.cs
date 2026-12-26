@@ -705,7 +705,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="c">The unit (a byte of <c>S</c> or a UCS-4 unit of <c>U</c>, as an unsigned value).</param>
         /// <returns>True for the seven strip units.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool IsTextStripUnit(uint c) => c == 0 || c == 0x20 || c - 0x09 <= 4;
+        private static bool IsTextStripUnit(uint c) => c == 0 || c == 0x20 || c - 0x09 <= 4;
 
         /// <summary>The strip-unit lanes of 32 bytes: bit i set when byte i is NUL, a space or <c>'\t'</c> .. <c>'\r'</c>.</summary>
         /// <param name="v">The bytes.</param>

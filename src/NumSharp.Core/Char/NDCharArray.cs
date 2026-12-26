@@ -138,14 +138,14 @@ namespace NumSharp
         protected internal override void __array_finalize__(DType dtype) => Finalize(dtype);
 
         /// <summary>NumPy's <c>__array_finalize__</c> error text, verbatim.</summary>
-        internal const string FinalizeText = "Can only create a chararray from string data.";
+        private const string FinalizeText = "Can only create a chararray from string data.";
 
         /// <summary>
         ///     NumPy's error text when a function calls <c>a.partition(kth, axis=...)</c> on a chararray (<c>np.partition</c>,
         ///     <c>np.median</c>, the unweighted <c>np.quantile</c> / <c>np.percentile</c>): the subclass's <c>partition</c> is the
         ///     STRING partition, whose only parameter is the separator.
         /// </summary>
-        internal const string PartitionKeywordText = "chararray.partition() got an unexpected keyword argument 'axis'";
+        private const string PartitionKeywordText = "chararray.partition() got an unexpected keyword argument 'axis'";
 
         /// <summary>NumPy's finalize error, for a result created as the subclass that is never string data
         ///     (<c>np.argmax(c)</c>'s int64 index).</summary>
@@ -226,7 +226,7 @@ namespace NumSharp
         ///     access returns in NumPy, not a real 0-d chararray. It prints as a plain 0-d array, and the comparison operators
         ///     read it as the scalar it stands for (a Python <c>str</c> compares without stripping).
         /// </summary>
-        internal bool IsScalarStandIn { get; private set; }
+        public bool IsScalarStandIn { get; private set; }
 
         /// <inheritdoc/>
         /// <remarks>NumPy prints a chararray as <c>chararray(['a', 'bb'], dtype='&lt;U2')</c>: the class name, with the
@@ -243,7 +243,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="dtype">The descriptor of the array being created.</param>
         /// <returns>True when the rule accepts it.</returns>
-        internal static bool AcceptsDType(DType dtype)
+        private static bool AcceptsDType(DType dtype)
         {
             char code = dtype.@char;
             return code == 'S' || code == 'U' || code == 'b' || code == 'c' || code == 'V';
@@ -307,7 +307,7 @@ namespace NumSharp
         /// <returns>The chararray.</returns>
         /// <exception cref="ValueError">The result's dtype is not string data (<c>Can only create a chararray from string
         ///     data.</c>).</exception>
-        internal static NDCharArray FromCreated(NDArray result)
+        private static NDCharArray FromCreated(NDArray result)
         {
             Finalize(result.dtype);
             var storage = result.Storage;
@@ -330,7 +330,7 @@ namespace NumSharp
         ///     <c>astype(copy=False)</c>, <c>real</c>, <c>squeeze</c>, <c>to_device</c>); the result itself when it already
         ///     is a chararray; otherwise a new chararray over the result's storage.</returns>
         /// <exception cref="ValueError">The result's dtype is not string data.</exception>
-        internal static NDCharArray From(NDArray result, NDCharArray self)
+        private static NDCharArray From(NDArray result, NDCharArray self)
         {
             if (result is null)
                 return null;
@@ -373,7 +373,7 @@ namespace NumSharp
         /// <returns>The chararray.</returns>
         /// <exception cref="ValueError">The indexed chararray holds data that is not string data (a <c>view(np.uint32)</c>).</exception>
         [NDScopedCovered]
-        internal static NDCharArray FromIndexing(NDArray result, NDCharArray self, bool scalarArrayCopy)
+        private static NDCharArray FromIndexing(NDArray result, NDCharArray self, bool scalarArrayCopy)
         {
             Finalize(result.dtype);
             UnmanagedStorage storage = result.Storage;
@@ -405,7 +405,7 @@ namespace NumSharp
         /// <returns>The stand-in (<see cref="IsScalarStandIn"/>); its width is the kept length, at least one character.</returns>
         /// <exception cref="SystemError">A <c>U</c> code unit above <c>U+10FFFF</c> in the kept text: NumPy cannot create
         ///     the <c>str</c> (<c>invalid maximum character passed to PyUnicode_New</c>).</exception>
-        internal static unsafe NDCharArray ScalarOf(UnmanagedStorage element, bool strip)
+        private static unsafe NDCharArray ScalarOf(UnmanagedStorage element, bool strip)
         {
             if (element.IsFixedString)
             {

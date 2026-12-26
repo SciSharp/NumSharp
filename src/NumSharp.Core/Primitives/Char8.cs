@@ -199,7 +199,7 @@ namespace NumSharp
             return Parse(s.AsSpan());
         }
 
-        internal static Char8 Parse(ReadOnlySpan<char> s)
+        private static Char8 Parse(ReadOnlySpan<char> s)
         {
             if (s.Length != 1) throw new FormatException("String must be exactly one character.");
             char c = s[0];
@@ -213,7 +213,7 @@ namespace NumSharp
             return TryParse(s.AsSpan(), out result);
         }
 
-        internal static bool TryParse(ReadOnlySpan<char> s, out Char8 result)
+        private static bool TryParse(ReadOnlySpan<char> s, out Char8 result)
         {
             if (s.Length != 1 || (uint)s[0] > 0xFF) { result = default; return false; }
             result = new Char8((byte)s[0]);

@@ -137,7 +137,7 @@ namespace NumSharp
         ///     first write that NumSharp does not model), while <see cref="Shape.Broadcast(Shape[])"/> marks every stretched
         ///     layout read-only by itself, so the flag is set or cleared explicitly either way.
         /// </remarks>
-        internal static NDArray BroadcastArraysMember(NDArray operand, Shape broadcast)
+        private static NDArray BroadcastArraysMember(NDArray operand, Shape broadcast)
         {
             // `args = [np.array(_m, copy=None, subok=False) for _m in args]`: a plain array is itself, a numpy.matrix or a
             // numpy.char.chararray becomes a new plain view of its memory (owned by the caller like any view).

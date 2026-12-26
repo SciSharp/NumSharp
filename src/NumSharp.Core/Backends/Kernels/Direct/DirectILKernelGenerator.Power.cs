@@ -275,7 +275,7 @@ namespace NumSharp.Backends.Kernels
         /// one per lane, and compiled optimized at once, as the kernels that call it are: until it was promoted, every pow
         /// cost half as much again.</remarks>
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Vector128<T> PowerLanes128<T>(Vector128<T> x, Vector128<T> e)
+        private static Vector128<T> PowerLanes128<T>(Vector128<T> x, Vector128<T> e)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
             Unsafe.SkipInit(out Vector128<T> r);
@@ -290,7 +290,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="e">The exponents.</param>
         /// <returns>The powers.</returns>
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Vector256<T> PowerLanes256<T>(Vector256<T> x, Vector256<T> e)
+        private static Vector256<T> PowerLanes256<T>(Vector256<T> x, Vector256<T> e)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
             Unsafe.SkipInit(out Vector256<T> r);
@@ -305,7 +305,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="e">The exponents.</param>
         /// <returns>The powers.</returns>
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Vector512<T> PowerLanes512<T>(Vector512<T> x, Vector512<T> e)
+        private static Vector512<T> PowerLanes512<T>(Vector512<T> x, Vector512<T> e)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
             Unsafe.SkipInit(out Vector512<T> r);
@@ -329,7 +329,7 @@ namespace NumSharp.Backends.Kernels
         /// result rounded once from double instead of from powf's float.
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        internal static Half PowerHalfNumPy(Half a, Half b)
+        private static Half PowerHalfNumPy(Half a, Half b)
             => BitConverter.UInt16BitsToHalf(SingleToHalfBits(MathF.Pow(
                 HalfToFloatScalarExact(BitConverter.HalfToUInt16Bits(a)),
                 HalfToFloatScalarExact(BitConverter.HalfToUInt16Bits(b)))));

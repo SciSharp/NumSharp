@@ -17,7 +17,7 @@ namespace NumSharp.Backends.Kernels
     internal static unsafe class RowGather
     {
         /// <summary>The rows from which resolving the indices beforehand pays.</summary>
-        internal const long FewestRows = 4;
+        private const long FewestRows = 4;
 
         /// <summary>The indices whose places find room on the stack, 4 KB of it: making an array for them costs as much as taking hundreds of
         ///     elements.</summary>

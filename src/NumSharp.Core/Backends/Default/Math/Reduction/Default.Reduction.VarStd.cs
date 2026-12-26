@@ -72,7 +72,7 @@ namespace NumSharp.Backends
         ///     real part of the mean; <c>np.std(x, axis, dtype=np.int32)</c> raises while the flat form truncates.
         ///     </para>
         /// </remarks>
-        internal NDArray VarStdNumPy(NDArray arr, int? axis_, bool keepdims, int ddof, DType dtype, bool takeSqrt,
+        private NDArray VarStdNumPy(NDArray arr, int? axis_, bool keepdims, int ddof, DType dtype, bool takeSqrt,
             NDArray @out = null)
         {
             // StringDType: _var computes the keepdims sum and then meets NumPy's division (or, for a 0-d input, Python's
@@ -342,13 +342,13 @@ namespace NumSharp.Backends
         ///     main-memory traffic (and, beyond the pool's 64 MiB, fresh-page faults: 6.5 of the 21.5 ms of a 10M float64
         ///     axis variance).
         /// </summary>
-        internal const long VarStdChunkMinBytes = 8L << 20;
+        private const long VarStdChunkMinBytes = 8L << 20;
 
         /// <summary>
         ///     The target size of one chunk of squared deviations: 256 KB, which stays in L2 between its write and the
         ///     sum that reads it back.
         /// </summary>
-        internal const long VarStdChunkBytes = 256L << 10;
+        private const long VarStdChunkBytes = 256L << 10;
 
         /// <summary>
         ///     Test hook: when positive (on the current thread), both the chunking threshold and the chunk size of

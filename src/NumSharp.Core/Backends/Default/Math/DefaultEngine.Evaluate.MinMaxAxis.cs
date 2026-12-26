@@ -343,7 +343,7 @@ namespace NumSharp.Backends
         /// <param name="ops">The operands (each broadcastable to <paramref name="iter"/>).</param>
         /// <param name="iter">The iteration (broadcast) shape.</param>
         /// <returns>The logical axes in memory order, OUTERMOST first (<c>[0, 1, …]</c> is C order).</returns>
-        internal static int[] NumPyIteratorAxisOrder(NDArray[] ops, Shape iter)
+        private static int[] NumPyIteratorAxisOrder(NDArray[] ops, Shape iter)
         {
             int nd = iter.NDim;
             int nop = ops.Length;

@@ -161,7 +161,7 @@ namespace NumSharp.Backends
         /// <param name="keepdims">Whether the reduced axis is kept.</param>
         /// <exception cref="AxisError">The axis is out of range.</exception>
         /// <exception cref="IndexError">keepdims' index of an out of too few dimensions, or of a reduced axis of length 0.</exception>
-        internal static void UReduceChecks(NDArray a, int? axis, NDArray @out, bool keepdims)
+        private static void UReduceChecks(NDArray a, int? axis, NDArray @out, bool keepdims)
             => UReduceChecks(a, axis.HasValue ? new[] { axis.Value } : null, @out, keepdims);
 
         /// <summary>

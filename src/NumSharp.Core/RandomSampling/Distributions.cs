@@ -49,7 +49,7 @@ namespace NumSharp
         ///     subtracted). Fixed at construction: a memoized Step52 bound (<see cref="Step52Stirling"/>) is only ever valid
         ///     for the formula that computed it.
         /// </summary>
-        internal readonly bool LegacyBtpe;
+        private readonly bool LegacyBtpe;
 
         /// <summary>
         ///     How far from the mode Step50's <c>F(y)</c> is memoized (<c>|y - m| &lt;= FWindow</c>). Step50 runs for
@@ -122,10 +122,10 @@ namespace NumSharp
         ///     Inversion memo: <c>px[X]</c> is the <c>px</c> the C walk holds at index <c>X</c> — <c>px[0] = q^n</c> and
         ///     <c>px[X] = ((n - X + 1) * p * px[X - 1]) / (X * q)</c> — valid for <c>X &lt; pxCount</c>, extended on demand.
         /// </summary>
-        internal double[] px;
+        private double[] px;
 
         /// <summary>The number of valid <see cref="px"/> entries (0 after a repopulation).</summary>
-        internal int pxCount;
+        private int pxCount;
 
         /// <summary>BTPE memo: <c>F(y)</c> at <c>[y - m + FWindow]</c>, NaN until computed; valid while <see cref="fValid"/>.</summary>
         private double[] _f;
@@ -475,7 +475,7 @@ namespace NumSharp
         ///     The owner's sampler family: true for <c>RandomState</c> (<c>legacy_random_binomial_btpe</c>'s bound), false for
         ///     <c>Generator</c> (<c>random_binomial_btpe</c>'s). Every setup created here carries it.
         /// </summary>
-        internal readonly bool LegacyBtpe;
+        private readonly bool LegacyBtpe;
 
         /// <summary>The setup NumPy's single <c>binomial_t</c> holds right now.</summary>
         internal BinomialSetup Current;
@@ -635,7 +635,7 @@ namespace NumSharp
         internal readonly double Enlam;
 
         /// <summary>PTRS: <c>sqrt(lam)</c>.</summary>
-        internal readonly double Slam;
+        private readonly double Slam;
 
         /// <summary>PTRS: <c>log(lam)</c>.</summary>
         internal readonly double Loglam;
@@ -830,7 +830,7 @@ namespace NumSharp
         /// <param name="src">The draw source — per-draw, or a read-ahead whose no-overdraw accounting the caller keeps.</param>
         /// <param name="enlam">The setup's <c>exp(-lam)</c> (NaN yields 0 after one draw, since no product exceeds it).</param>
         /// <returns>The count.</returns>
-        internal static long RandomPoissonMult(ref DrawBufferDouble src, double enlam)
+        private static long RandomPoissonMult(ref DrawBufferDouble src, double enlam)
         {
             long X;
             double prod, U;
@@ -889,7 +889,7 @@ namespace NumSharp
         ///     The setup arrives as scalars, not as a <see cref="PoissonSetup"/>, so a caller whose mean changes per value
         ///     pays for no struct — see <see cref="PoissonSetup(double, bool)"/> for why that matters.
         /// </remarks>
-        internal static long RandomPoissonPtrs(ref DrawBufferDouble src, double lam, double loglam, double a, double b,
+        private static long RandomPoissonPtrs(ref DrawBufferDouble src, double lam, double loglam, double a, double b,
                                                double invalpha, double vr, double logInvalpha)
         {
             long k;
@@ -963,7 +963,7 @@ namespace NumSharp
         /// <param name="p">The success probability (every NumPy caller passes <c>p &lt;= 0.5</c>).</param>
         /// <param name="binomial">The cache (see <see cref="BinomialState"/>).</param>
         /// <returns>The key's setup, installed as the cache's current one.</returns>
-        internal static BinomialSetup BtpeSetup(long n, double p, BinomialState binomial)
+        private static BinomialSetup BtpeSetup(long n, double p, BinomialState binomial)
         {
             double r, q, fm, p1, xm, xl, xr, c, laml, lamr, p2, p3, a;
             long m;
@@ -1196,7 +1196,7 @@ namespace NumSharp
         ///     (<c>NumPyRandom.LegacyBinomialInversion</c>); since NumPy 2.5 the two never share a cache (each generator runs
         ///     one family, see <see cref="BinomialState"/>), only the walk itself (<see cref="BinomialSetup.InversionWalk"/>).
         /// </remarks>
-        internal static long RandomBinomialInversion(ref DrawBufferDouble src, long n, double p, BinomialState binomial)
+        private static long RandomBinomialInversion(ref DrawBufferDouble src, long n, double p, BinomialState binomial)
         {
             BinomialSetup e = binomial.Current;
             if (!e.has_binomial || (e.nsave != n) || (e.psave != p))

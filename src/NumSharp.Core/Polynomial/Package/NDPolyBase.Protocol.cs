@@ -137,7 +137,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="o">The value.</param>
         /// <returns>The operand.</returns>
-        internal static PyOperand Operand(object o)
+        private static PyOperand Operand(object o)
         {
             switch (o)
             {
@@ -236,7 +236,7 @@ namespace NumSharp
         ///     NumSharp's char (the house map), <c>numpy.complex64</c> for an emulated complex64, <c>numsharp.decimal</c>.</summary>
         /// <param name="p">The scalar.</param>
         /// <returns>The name.</returns>
-        internal static string NumPyScalarTypeName(in PolyNumber p)
+        private static string NumPyScalarTypeName(in PolyNumber p)
         {
             if (p.IsComplex64)
                 return "numpy.complex64";
@@ -308,7 +308,7 @@ namespace NumSharp
         /// <exception cref="ValueError"><c>Polynomial symbols differ</c>; the constructor's errors for a result.</exception>
         /// <exception cref="ZeroDivisionError">A zero divisor in <c>/ // % divmod</c> (NumPy's bare ZeroDivisionError).</exception>
         /// <exception cref="NotSupportedException">An operand NumPy computes with as Python objects (see the file header).</exception>
-        internal static object PyBinary(PyBinOp op, in PyOperand a, in PyOperand b)
+        private static object PyBinary(PyBinOp op, in PyOperand a, in PyOperand b)
         {
             if (a.Kind == PyOperandKind.Series)
             {

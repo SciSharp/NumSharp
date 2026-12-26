@@ -219,7 +219,8 @@ namespace NumSharp
             private readonly NDArray _arr;
             private readonly bool _writeable;
 
-            internal NDEnumerateRef(NDArray arr, bool writeable)
+            /// <summary>Enumerate coordinates and element references in C order.</summary>
+            public NDEnumerateRef(NDArray arr, bool writeable = false)
             {
                 TypedIterHelpers.Validate<T>(arr, writeable, nameof(arr));
                 _arr = arr;

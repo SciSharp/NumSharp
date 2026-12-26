@@ -292,7 +292,7 @@ namespace NumSharp.Backends
         /// the earlier index (<c>-0.0 == +0.0</c>).
         /// </summary>
         /// <typeparam name="T">Single or Double. Half uses only the row methods in the flat view walk.</typeparam>
-        internal readonly unsafe struct ArgMaxFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
+        private readonly unsafe struct ArgMaxFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
         {
             /// <inheritdoc />
             /// <remarks>
@@ -338,7 +338,7 @@ namespace NumSharp.Backends
         /// the earlier index (<c>-0.0 == +0.0</c>).
         /// </summary>
         /// <typeparam name="T">Single or Double. Half uses only the row methods in the flat view walk.</typeparam>
-        internal readonly unsafe struct ArgMinFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
+        private readonly unsafe struct ArgMinFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
         {
             /// <inheritdoc />
             /// <remarks>Mirror of <see cref="ArgMaxFloatRule{T}.Better"/>, including the NaN-freezing guard.</remarks>
@@ -376,7 +376,7 @@ namespace NumSharp.Backends
 
         /// <summary>Integer argmax (every signed/unsigned width, Char as UInt16): strict <c>&gt;</c>, so the first maximum wins.</summary>
         /// <typeparam name="T">The integer lane type.</typeparam>
-        internal readonly unsafe struct ArgMaxIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        private readonly unsafe struct ArgMaxIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -408,7 +408,7 @@ namespace NumSharp.Backends
 
         /// <summary>Integer argmin (every signed/unsigned width, Char as UInt16): strict <c>&lt;</c>, so the first minimum wins.</summary>
         /// <typeparam name="T">The integer lane type.</typeparam>
-        internal readonly unsafe struct ArgMinIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        private readonly unsafe struct ArgMinIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -442,7 +442,7 @@ namespace NumSharp.Backends
         /// Boolean argmax over the raw bytes: the FIRST nonzero byte wins (any nonzero byte is True, as in NumPy — a
         /// <c>frombuffer</c> 0x80 counts), and an all-False lane answers 0.
         /// </summary>
-        internal readonly unsafe struct ArgMaxBoolRule : IArgRule<byte>
+        private readonly unsafe struct ArgMaxBoolRule : IArgRule<byte>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -479,7 +479,7 @@ namespace NumSharp.Backends
         /// Boolean argmin over the raw bytes: the FIRST zero byte wins (NumPy's <c>BOOL_argmin</c> is a <c>memchr</c> for
         /// 0), and an all-True lane answers 0.
         /// </summary>
-        internal readonly unsafe struct ArgMinBoolRule : IArgRule<byte>
+        private readonly unsafe struct ArgMinBoolRule : IArgRule<byte>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -533,7 +533,7 @@ namespace NumSharp.Backends
         /// axis of length 1 — so here the axis length is at least 2 and the operand has at least one element.
         /// </remarks>
         [SkipLocalsInit]
-        internal unsafe NDArray TryExecuteAxisArgFast(NDArray arr, int axis, Shape axisedShape, ReductionOp op)
+        private unsafe NDArray TryExecuteAxisArgFast(NDArray arr, int axis, Shape axisedShape, ReductionOp op)
         {
             var shape = arr.Shape;
             int nd = shape.NDim;

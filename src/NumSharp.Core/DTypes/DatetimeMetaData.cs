@@ -71,7 +71,7 @@ namespace NumSharp
         public const int NumUnits = (int)NPY_DATETIMEUNIT.NPY_FR_GENERIC + 1;
 
         /// <summary>NumPy's <c>_datetime_strings</c>, indexed by <see cref="NPY_DATETIMEUNIT"/>.</summary>
-        internal static readonly string[] UnitStrings =
+        private static readonly string[] UnitStrings =
         {
             "Y", "M", "W", "<invalid>", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as", "generic",
         };
@@ -224,7 +224,7 @@ namespace NumSharp
         ///     <paramref name="s"/>[<paramref name="start"/>, <paramref name="end"/>); <paramref name="metastr"/> is
         ///     the whole bracketed string (positions in error messages index into it).
         /// </summary>
-        internal static DatetimeMetaData ParseExtendedUnit(string s, int start, int end, string metastr)
+        private static DatetimeMetaData ParseExtendedUnit(string s, int start, int end, string metastr)
         {
             int substr = start;
 
@@ -291,7 +291,7 @@ namespace NumSharp
         }
 
         /// <summary>Port of <c>parse_datetime_unit_from_string</c> over <paramref name="s"/>[<paramref name="start"/>, +<paramref name="len"/>).</summary>
-        internal static NPY_DATETIMEUNIT ParseUnit(string s, int start, int len, string metastr)
+        private static NPY_DATETIMEUNIT ParseUnit(string s, int start, int len, string metastr)
         {
             /* Use switch statements so the compiler can make it fast */
             if (len == 1)
@@ -367,7 +367,7 @@ namespace NumSharp
         /// <exception cref="ValueError"><c>Can't use 'den' divisor with generic units</c> /
         /// <c>divisor (N) is not a multiple of a lower-unit in datetime metadata "…"</c>.</exception>
         /// <exception cref="TypeError">A zero divisor — where NumPy divides by zero and crashes.</exception>
-        internal static DatetimeMetaData ConvertDivisorToMultiple(DatetimeMetaData meta, int den, string metastr)
+        private static DatetimeMetaData ConvertDivisorToMultiple(DatetimeMetaData meta, int den, string metastr)
         {
             if (meta.@base == NPY_DATETIMEUNIT.NPY_FR_GENERIC)
                 throw new ValueError("Can't use 'den' divisor with generic units");
@@ -484,7 +484,7 @@ namespace NumSharp
         ///     <paramref name="bigbase"/> is the coarser unit and neither is generic). Returns 0 on overflow — NumPy
         ///     disallows the top 16 bits, a margin far larger than any single factor.
         /// </summary>
-        internal static ulong UnitsFactor(NPY_DATETIMEUNIT bigbase, NPY_DATETIMEUNIT littlebase)
+        private static ulong UnitsFactor(NPY_DATETIMEUNIT bigbase, NPY_DATETIMEUNIT littlebase)
         {
             ulong factor = 1;
             var unit = bigbase;
@@ -519,7 +519,7 @@ namespace NumSharp
         /// </summary>
         /// <exception cref="ValueError">Converting specific units to generic units.</exception>
         /// <exception cref="OverflowError">The factor overflows (NumPy's <c>OverflowError</c>).</exception>
-        internal static (long num, long denom) ConversionFactor(in DatetimeMetaData src, in DatetimeMetaData dst)
+        private static (long num, long denom) ConversionFactor(in DatetimeMetaData src, in DatetimeMetaData dst)
         {
             /* Generic units change to the destination with no conversion factor */
             if (src.@base == NPY_DATETIMEUNIT.NPY_FR_GENERIC)

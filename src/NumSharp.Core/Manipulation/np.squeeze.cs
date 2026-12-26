@@ -256,7 +256,7 @@ namespace NumSharp
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.squeeze.html</remarks>
         /// <exception cref="IncorrectShapeException">If axis is not None, and an axis being squeezed is not of length 1</exception>
         [MethodImpl(Inline)]
-        internal static NDArray squeeze_fast(NDArray a, int axis)
+        private static NDArray squeeze_fast(NDArray a, int axis)
         {
             return a.reshape(squeeze_fast(a.Shape, axis));
         }
@@ -270,7 +270,7 @@ namespace NumSharp
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.squeeze.html</remarks>
         /// <exception cref="IncorrectShapeException">If axis is not None, and an axis being squeezed is not of length 1</exception>
         [MethodImpl(Inline)]
-        internal static Shape squeeze_fast(Shape a, int axis)
+        private static Shape squeeze_fast(Shape a, int axis)
         {
             var r = a.dimensions.RemoveAt(axis);
             // NumPy squeeze(axis) removes ONLY the named axis. Only collapse to 0-D when that was the

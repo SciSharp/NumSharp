@@ -18,12 +18,12 @@ paths:
 public readonly partial struct Shape
 {
     internal readonly int _flags;         // cached ArrayFlags bitmask
-    internal readonly int _hashCode;      // precomputed hash code
-    internal readonly long size;          // total element count
-    internal readonly long[] dimensions;  // dimension sizes
-    internal readonly long[] strides;     // stride values (0 = broadcast dimension)
-    internal readonly long bufferSize;    // size of the underlying buffer
-    internal readonly long offset;        // base offset into storage
+    private readonly int _hashCode;       // read through GetHashCode()
+    public readonly long size;            // total element count
+    public readonly long[] dimensions;    // dimension sizes
+    public readonly long[] strides;       // stride values (0 = broadcast dimension)
+    public readonly long bufferSize;      // size of the underlying buffer
+    public readonly long offset;          // base offset into storage
 }
 ```
 
@@ -49,7 +49,7 @@ and method that takes a caller's `long[]` copies it (NumPy's `PyArray_IntpConver
 `Shape(dims, order = 'C', copy = true)` and `Shape(dims, strides, copy = true)` constructors keep the array itself under
 `copy: false`, for an array nothing will write into again (a later write changes the dimensions of every array built on
 the shape but not its size or buffer). Inside Core:
-- read the internal fields `x.Shape.dimensions` / `x.Shape.strides`, never `x.shape`, `x.Shape.Dimensions` or
+- read the shared fields `x.Shape.dimensions` / `x.Shape.strides`, never `x.shape`, `x.Shape.Dimensions` or
   `x.Shape.Strides`, each of which allocates on every read;
 - build a shape over an array Core created with `new Shape(arr, copy: false)` (also `new Shape(arr, order, copy: false)`,
   `new Shape(dims, strides, copy: false)`, and `x.reshape(new Shape(arr, copy: false))`), never `new Shape(arr)` or

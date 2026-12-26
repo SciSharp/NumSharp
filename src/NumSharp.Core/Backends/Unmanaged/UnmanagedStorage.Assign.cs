@@ -51,7 +51,7 @@ namespace NumSharp.Backends
         ///     one-element integer destination under a false mask, a <c>StringDType(coerce=False)</c> under an all-false
         ///     mask, and every empty destination are no-ops.</para>
         /// </remarks>
-        internal static void CopytoNone(NDArray dst, NDArray @where, NPY_CASTING casting)
+        private static void CopytoNone(NDArray dst, NDArray @where, NPY_CASTING casting)
         {
             NumSharpException.ThrowIfNotWriteable(dst.Shape);
 
@@ -727,7 +727,7 @@ namespace NumSharp.Backends
         ///     stride innermost) even where another inner axis would keep more operands contiguous. The bits are the same
         ///     either way (only non-overlapping operands are reordered); only the speed differs.
         /// </summary>
-        internal static bool CopytoNumPyOrderOnly;
+        private static bool CopytoNumPyOrderOnly;
 
         /// <summary>
         ///     How many operands a run along one prepared axis would read or write with a stride: the destination and the

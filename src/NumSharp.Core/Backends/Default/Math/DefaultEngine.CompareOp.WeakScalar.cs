@@ -87,7 +87,7 @@ namespace NumSharp.Backends
         ///     call, not per element.
         ///     </para>
         /// </remarks>
-        internal NDArray AdoptWeakComparisonScalar(NDArray lhs, NDArray rhs, out bool scalarIsLhs)
+        private NDArray AdoptWeakComparisonScalar(NDArray lhs, NDArray rhs, out bool scalarIsLhs)
         {
             scalarIsLhs = false;
             var (lhsWeak, rhsWeak) = NDArray.WeakOperands(lhs, rhs);
@@ -223,7 +223,7 @@ namespace NumSharp.Backends
         ///     the common path allocates nothing. A float operand needs no repack: the cast from a double rounds once, like
         ///     the pack. A strong 0-d integer (a NumPy scalar) is CAST into the loop like any array, so it is left alone.
         /// </remarks>
-        internal NDArray RepackWeakIntForFloatLoop(NDArray operand, NPTypeCode loop)
+        private NDArray RepackWeakIntForFloatLoop(NDArray operand, NPTypeCode loop)
         {
             if ((loop != NPTypeCode.Half && loop != NPTypeCode.Single) || operand is null || operand.ndim != 0)
                 return null;
@@ -269,7 +269,7 @@ namespace NumSharp.Backends
         ///     below 2^63; at and past it NumPy's int64 pack fails ("Python int too large to convert to C long").
         ///     </para>
         /// </remarks>
-        internal static void CheckWeakPyIntOperand(NDArray lhs, NDArray rhs, NPTypeCode loop, bool loopFromPromotion)
+        private static void CheckWeakPyIntOperand(NDArray lhs, NDArray rhs, NPTypeCode loop, bool loopFromPromotion)
         {
             // Exactly one weak operand: two of Python's numbers meet at its default dtype (nothing to pack), and two strong
             // operands are cast into the loop.
@@ -317,7 +317,7 @@ namespace NumSharp.Backends
         /// <remarks>The other operand may be an array or a strong 0-d array (<c>np.float32(0) + (2**60 + 2**36 + 1)</c>
         ///     packs the int as NumPy does), or a C# number that is not Python's own (<c>np.add(0f, 1L &lt;&lt; 60)</c>). Two of
         ///     Python's numbers meet at its default dtype and are cast.</remarks>
-        internal NDArray AdoptWeakIntOperand(ref NDArray lhs, ref NDArray rhs, NPTypeCode loop)
+        private NDArray AdoptWeakIntOperand(ref NDArray lhs, ref NDArray rhs, NPTypeCode loop)
         {
             // Exactly one weak operand: two of Python's numbers are cast into its default dtype, two strong ones too.
             var (lhsWeak, rhsWeak) = NDArray.WeakOperands(lhs, rhs);

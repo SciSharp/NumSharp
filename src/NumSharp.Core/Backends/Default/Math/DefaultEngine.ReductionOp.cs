@@ -24,7 +24,7 @@ namespace NumSharp.Backends
         /// <param name="accumulatorType">Optional accumulator type (defaults to input type)</param>
         /// <returns>Scalar result</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal unsafe TResult ExecuteElementReduction<TResult>(NDArray arr, ReductionOp op, NPTypeCode? accumulatorType = null)
+        private unsafe TResult ExecuteElementReduction<TResult>(NDArray arr, ReductionOp op, NPTypeCode? accumulatorType = null)
             where TResult : unmanaged, INumberBase<TResult>
         {
             if (arr.size == 0)

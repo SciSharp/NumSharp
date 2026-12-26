@@ -171,7 +171,7 @@ namespace NumSharp.Backends.Sorting
         /// come back through the monotonic key's inverse transform with NO gather (the sorted key
         /// column is already in memory-order), while the sorted index column supplies the permutation.
         /// </summary>
-        internal static long* ArgSortU32(uint* keys, uint* keyTmp, long* idx, long* idxTmp,
+        private static long* ArgSortU32(uint* keys, uint* keyTmp, long* idx, long* idxTmp,
                                          long n, int nbytes, long* hist, out uint* sortedKeys)
         {
             if (n <= 1) { sortedKeys = keys; return idx; }
@@ -651,7 +651,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="sortedKeys">Receives the buffer that holds the sorted keys.</param>
         /// <returns>The buffer that holds the index column in sorted order (stable).</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static long* ArgSortU64Radix(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
+        private static long* ArgSortU64Radix(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
                                               long n, long* hist, ulong varyingBits, out ulong* sortedKeys)
         {
             // The varying bytes, lowest first (the LSD order).

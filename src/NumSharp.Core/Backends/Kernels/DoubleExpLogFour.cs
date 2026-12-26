@@ -23,7 +23,7 @@ internal static unsafe partial class DoubleExpLogFour
     internal const double ExpLimit = 656;
 
     internal static bool SupportsExp => Compatible && Host.Exp;
-    internal static bool SupportsLog => Compatible && Host.Log;
+    private static bool SupportsLog => Compatible && Host.Log;
 
     // Different CRTs can round the same polynomial differently. Retain the
     // established fallback unless this host agrees on the diagnostic inputs.

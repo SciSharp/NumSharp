@@ -37,7 +37,7 @@ namespace NumSharp.Backends
         ///     each distinct).</returns>
         /// <remarks>NumPy returns its hash set's iteration order for the integer and complex dtypes; this returns them
         ///     sorted (the same set: the documented divergence of <c>np.unique_values</c>).</remarks>
-        internal NDArray uniqueValuesFast(NDArray a)
+        private NDArray uniqueValuesFast(NDArray a)
         {
             switch (a.typecode)
             {
@@ -66,7 +66,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="a">The numeric operand (any layout; only read).</param>
         /// <returns>[values, counts]: the sorted distinct values and their int64 occurrence counts.</returns>
-        internal NDArray[] uniqueCountsFast(NDArray a)
+        private NDArray[] uniqueCountsFast(NDArray a)
         {
             switch (a.typecode)
             {

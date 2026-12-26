@@ -35,7 +35,7 @@ namespace NumSharp.Backends
         ///     <c>"ortho"</c> for <c>"ortho"</c>, <c>"backward"</c> for <c>"forward"</c>.</returns>
         /// <exception cref="ValueError">Any other value: <c>Invalid norm value {norm}; should be "backward", "ortho" or
         ///     "forward".</c></exception>
-        internal static string SwapDirection(string norm)
+        private static string SwapDirection(string norm)
         {
             if (norm == null || norm == "backward") return "forward";
             if (norm == "ortho") return "ortho";
@@ -56,7 +56,7 @@ namespace NumSharp.Backends
         /// <returns>The axis in <c>[0, ndim)</c>.</returns>
         /// <exception cref="AxisError"><paramref name="axis"/> outside <c>[-ndim, ndim)</c> (a 0-d operand has no
         ///     axis).</exception>
-        internal static int NormalizeAxisIndex(int axis, int ndim)
+        private static int NormalizeAxisIndex(int axis, int ndim)
         {
             int ax = axis;
             if (ax < 0) ax += ndim;
@@ -77,7 +77,7 @@ namespace NumSharp.Backends
         /// <exception cref="IndexError"><paramref name="axis"/> out of range: <c>tuple index out of range</c>.</exception>
         /// <exception cref="NullReferenceException"><paramref name="a"/> is null (as before the move: the facades pass it
         ///     on unchecked).</exception>
-        internal static int ShapeAt(NDArray a, int axis)
+        private static int ShapeAt(NDArray a, int axis)
         {
             int nd = a.ndim;
             int ax = axis;
@@ -98,7 +98,7 @@ namespace NumSharp.Backends
         /// <returns>The operand's length along the axis.</returns>
         /// <exception cref="IndexError">A 0-d operand (<c>cannot do a non-empty take from an empty axes.</c>), or an axis
         ///     out of range (take's text, naming the original axis).</exception>
-        internal static int TakeShape(NDArray a, int axis)
+        private static int TakeShape(NDArray a, int axis)
         {
             int nd = a.ndim;
             if (nd == 0)
@@ -157,7 +157,7 @@ namespace NumSharp.Backends
         ///     NumPy's IndexError first when <c>n</c> was omitted).</exception>
         /// <exception cref="TypeError">An <paramref name="out"/> whose dtype the kernel's result cannot be cast to
         ///     under same_kind (the kernel's refusal, NumPy's UFuncTypeError text).</exception>
-        internal NDArray RawFft(NDArray a, int n, int axis, bool isReal, bool isForward, string norm, NDArray @out, string name, bool floatPrec = false,
+        private NDArray RawFft(NDArray a, int n, int axis, bool isReal, bool isForward, string norm, NDArray @out, string name, bool floatPrec = false,
             bool operandIsIntermediate = false)
         {
             if (n < 1)
@@ -283,7 +283,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="a">The operand of the public call.</param>
         /// <returns>True for a float32 or float16 operand.</returns>
-        internal static bool IsSinglePrecision(NDArray a)
+        private static bool IsSinglePrecision(NDArray a)
             => a.typecode == NPTypeCode.Single || a.typecode == NPTypeCode.Half;
 
         /// <summary>
@@ -304,7 +304,7 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths.</exception>
         /// <exception cref="IndexError">An axis out of range (take's or the tuple index's text), or no axis for the
         ///     inverse real transform's default (<c>tuple</c> / <c>list index out of range</c>).</exception>
-        internal static (int[] s, int[] axes) CookNdArgs(NDArray a, int[] s, int[] axes, bool invreal)
+        private static (int[] s, int[] axes) CookNdArgs(NDArray a, int[] s, int[] axes, bool invreal)
         {
             bool shapeless;
             int[] sList;
@@ -389,7 +389,7 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError"><see cref="CookNdArgs"/>'s length mismatch, or the 1-D transforms'
         ///     refusals.</exception>
         /// <exception cref="IndexError">An axis out of range in <see cref="CookNdArgs"/>.</exception>
-        internal static NDArray RawFftNd(NDArray a, int[] s, int[] axes,
+        private static NDArray RawFftNd(NDArray a, int[] s, int[] axes,
             Func<NDArray, int, int, string, NDArray, bool, NDArray> function, string norm, NDArray @out)
         {
             var (ss, aa) = CookNdArgs(a, s, axes, invreal: false);

@@ -1225,7 +1225,7 @@ namespace NumSharp.Fourier
         ///     <paramref name="ch"/>; see the bool overload.</param>
         /// <returns>The buffer holding the result: <paramref name="c"/>, or <paramref name="ch"/> when allowed.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static C* PassAll<D>(ICfftpData<TS> plan, C* c, C* ch, TS fct, bool resultMayStayInScratch = false)
+        private static C* PassAll<D>(ICfftpData<TS> plan, C* c, C* ch, TS fct, bool resultMayStayInScratch = false)
             where D : struct, IFftDirection
         {
             long length = plan.Length;

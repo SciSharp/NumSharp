@@ -396,7 +396,7 @@ namespace NumSharp.Backends
         /// <param name="n">Row length (&gt;= 1).</param>
         /// <returns>The row's reduction, NumPy's bits.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe T ReduceStridedRow<T, TLane>(T* x, long stride, long n)
+        private static unsafe T ReduceStridedRow<T, TLane>(T* x, long stride, long n)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
             => ChainStrided<T, TLane>(x[0], x + stride, stride, n - 1);   // element 1 on: the copied first element seeds
 
@@ -807,7 +807,7 @@ namespace NumSharp.Backends
         /// <param name="sK">Element distance between consecutive slabs' runs (any sign).</param>
         /// <param name="n">Run length (&lt;= 0 does nothing).</param>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void CombineRun8Step<T, TStep>(T* o, T* x, long sK, long n)
+        private static unsafe void CombineRun8Step<T, TStep>(T* o, T* x, long sK, long n)
             where T : unmanaged, INumber<T> where TStep : struct, IFoldStep<T>
         {
             long i = 0;
@@ -1284,7 +1284,7 @@ namespace NumSharp.Backends
         /// through <see cref="NumPyReduceIterator"/>, which reproduces the cuts (a seeded P-rule SLAB is not tiled here).
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void ReduceAxis<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, T* o,
+        private static unsafe void ReduceAxis<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, T* o,
             ReadOnlySpan<long> os, int axis, long maximumSize, bool hasSeed = false, T seed = default)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1701,7 +1701,7 @@ namespace NumSharp.Backends
         /// <c>initial=</c>). The calls themselves are the same: the iterator does not depend on the initial value.</param>
         /// <param name="seed">The initial value (ignored without <paramref name="hasSeed"/>).</param>
         /// <returns>The reduction, NumPy's bits.</returns>
-        internal static unsafe T ReduceFlat<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, long maximumSize,
+        private static unsafe T ReduceFlat<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, long maximumSize,
             bool hasSeed = false, T seed = default)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1967,7 +1967,7 @@ namespace NumSharp.Backends
         /// <param name="axis">The already-normalized reduction axis.</param>
         /// <param name="op">The reduction op.</param>
         /// <returns>The fresh reduced array, or null when the exact schedule declines.</returns>
-        internal unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op) => TryExactAxisMinMax(arr, axis, op, null);
+        private unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op) => TryExactAxisMinMax(arr, axis, op, null);
 
         /// <summary>
         /// Axis <c>Min</c> / <c>Max</c> of an existing array with NumPy's exact per-element schedule
@@ -1992,7 +1992,7 @@ namespace NumSharp.Backends
         /// With a seed, an empty input along the axis is served too (every output is the seed), and the reduced axis may
         /// have any extent; the P rules must not be seeded here (see <see cref="NumPyMinMaxReduce.ReduceAxis{T,TLane}"/>).</param>
         /// <returns>The fresh reduced array (the reduced axis removed; a 0-d result for a 1-D input), or null.</returns>
-        internal unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op, byte* seed)
+        private unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op, byte* seed)
         {
             if (NDExpr.DisableExactMinMax)
                 return null;
@@ -2061,7 +2061,7 @@ namespace NumSharp.Backends
         /// <param name="seed">The initial value packed into the array's dtype, or <c>null</c> (NumPy's no-identity path).
         /// With a seed an empty array is served (the result is the seed).</param>
         /// <returns>True when the reduction was computed here.</returns>
-        internal unsafe bool TryExactFlatMinMaxArray(NDArray arr, MinMaxOp op, byte* slot, byte* seed = null)
+        private unsafe bool TryExactFlatMinMaxArray(NDArray arr, MinMaxOp op, byte* slot, byte* seed = null)
         {
             if (NDExpr.DisableExactMinMax)
                 return false;
@@ -2107,7 +2107,7 @@ namespace NumSharp.Backends
         /// <param name="arr">The array to reduce.</param>
         /// <param name="op">The reduction op.</param>
         /// <returns>The 0-d result, or null when the exact schedule declined (nothing allocated).</returns>
-        internal unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op) => TryExactFlatMinMaxScalar(arr, op, null);
+        private unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op) => TryExactFlatMinMaxScalar(arr, op, null);
 
         /// <summary>
         /// <see cref="TryExactFlatMinMaxArray(NDArray, MinMaxOp, byte*, byte*)"/> as a fresh 0-d array of the input's dtype — the
@@ -2117,7 +2117,7 @@ namespace NumSharp.Backends
         /// <param name="op">The reduction op.</param>
         /// <param name="seed">The initial value packed into the array's dtype, or <c>null</c> (NumPy's no-identity path).</param>
         /// <returns>The 0-d result, or null when the exact schedule declined (nothing allocated).</returns>
-        internal unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op, byte* seed)
+        private unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op, byte* seed)
         {
             ulong slot = 0;   // 8 bytes: the widest served dtype
             if (!TryExactFlatMinMaxArray(arr, op, (byte*)&slot, seed))

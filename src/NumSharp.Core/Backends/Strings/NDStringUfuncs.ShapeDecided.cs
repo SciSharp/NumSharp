@@ -33,7 +33,7 @@ namespace NumSharp.Backends.Strings
         ///     <c>arr[nonzero(cond)]</c> hint; the numeric 0-d path raises through
         ///     <see cref="DefaultEngine.NonZero0dMessage"/>, which picks the text by dtype.)
         /// </summary>
-        internal const string NonZero0dMessage =
+        private const string NonZero0dMessage =
             "Calling nonzero on 0d arrays is not allowed. Use np.atleast_1d(scalar).nonzero() instead.";
 
         /// <summary>
@@ -104,7 +104,7 @@ namespace NumSharp.Backends.Strings
         ///     wiring error inside NumSharp.</exception>
         /// <remarks>Use it where the numeric path that follows handles the shape-decided text itself (a sort whose copy moves
         ///     the strings and whose line kernel returns for a line of one element); otherwise take <see cref="ReduceStandIn(string, NDArray, int?)"/>.</remarks>
-        internal static void ThrowIfComputes(string op, NDArray a, int? axis = null)
+        private static void ThrowIfComputes(string op, NDArray a, int? axis = null)
         {
             if (IsVString(a))
             {
@@ -176,7 +176,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="op">The NumPy function name.</param>
         /// <returns>The route, or null.</returns>
-        internal static NDStringTruth.Flavor? TruthFlavorOf(string op) => op switch
+        private static NDStringTruth.Flavor? TruthFlavorOf(string op) => op switch
         {
             "any" or "all" => NDStringTruth.Flavor.Cast,
             "nonzero" or "count_nonzero" or "argwhere" or "flatnonzero" => NDStringTruth.Flavor.Nonzero,
@@ -231,7 +231,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="a">The first operand.</param>
         /// <param name="b">The second operand.</param>
         /// <returns>True when non-ASCII <c>S</c> text meets <c>U</c> text.</returns>
-        internal static bool ConcatMayFailDecoding(NDArray a, NDArray b)
+        private static bool ConcatMayFailDecoding(NDArray a, NDArray b)
         {
             static bool IsKind(NDArray x, char kind) => IsString(x) && x.dtype.kind == kind;
             static bool MayFail(NDArray bytes) => bytes.size != 0 && !NDStringArrays.AllAscii(bytes);

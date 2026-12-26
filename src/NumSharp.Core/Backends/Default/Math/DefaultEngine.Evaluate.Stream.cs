@@ -52,7 +52,7 @@ namespace NumSharp.Backends
         /// Measured on the fusion probe: 8 KB beat 4 KB at 4M and 16/32 KB at 100K–1M (the scratch then
         /// starts evicting the input streams).
         /// </summary>
-        internal const int EvaluateStreamScratchBytes = 8192;
+        private const int EvaluateStreamScratchBytes = 8192;
 
         /// <summary>
         /// The first cache line inside a stack block. The stack is 16-byte aligned, and a scratch block that starts at 16 mod
@@ -87,7 +87,7 @@ namespace NumSharp.Backends
         /// </remarks>
         /// <param name="ops">The operand set (at least one array).</param>
         /// <returns>Whether the set is one shared dense block in memory order.</returns>
-        internal static bool IsSharedDensePermutation(NDArray[] ops)
+        private static bool IsSharedDensePermutation(NDArray[] ops)
         {
             var s0 = ops[0].Shape;
             if (s0.IsBroadcasted)

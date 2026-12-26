@@ -196,7 +196,7 @@ namespace NumSharp.Generic
         /// <exception cref="ValueError">A dimension is negative, or the byte count overflows.</exception>
         /// <remarks>Footgun: <paramref name="fillZeros"/> <c>false</c> hands out whatever bytes the buffer pool held - the
         ///     caller must overwrite every element before anything reads the array.</remarks>
-        internal NDArray(DType dtype, Shape shape, bool fillZeros) : base(CheckedDescr(dtype), shape, fillZeros) { }
+        public NDArray(DType dtype, Shape shape, bool fillZeros) : base(CheckedDescr(dtype), shape, fillZeros) { }
 
         /// <summary>
         ///     The guard of the descriptor constructor: a typed array must store exactly <typeparamref name="TDType"/>.

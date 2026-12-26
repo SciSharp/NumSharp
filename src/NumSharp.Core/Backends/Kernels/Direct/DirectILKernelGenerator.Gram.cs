@@ -42,7 +42,7 @@ namespace NumSharp.Backends.Kernels
         public unsafe delegate void GramKernel(void* a, void* b, void* g, int m, long k);
 
         /// <summary>Cache of Gram kernels keyed by element dtype (Single / Double only).</summary>
-        internal static readonly ConcurrentDictionary<NPTypeCode, GramKernel> _gramCache = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, GramKernel> _gramCache = new();
 
         /// <summary>
         ///     Get the symmetric-Gram kernel for <paramref name="dt"/>, or <c>null</c> when
@@ -82,7 +82,7 @@ namespace NumSharp.Backends.Kernels
         ///     one delegate type serves every instantiation.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void GramHelperSameType<T>(void* ap, void* bp, void* gp, int m, long k)
+        private static unsafe void GramHelperSameType<T>(void* ap, void* bp, void* gp, int m, long k)
             where T : unmanaged, INumber<T>
         {
             T* a = (T*)ap;
@@ -121,7 +121,7 @@ namespace NumSharp.Backends.Kernels
         public unsafe delegate void GemvKernel(void* a, long aRowStride, void* x, void* y, long m, long k);
 
         /// <summary>Cache of gemv kernels keyed by element dtype (Single / Double only).</summary>
-        internal static readonly ConcurrentDictionary<NPTypeCode, GemvKernel> _gemvCache = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, GemvKernel> _gemvCache = new();
 
         /// <summary>
         ///     Get the matrix·vector (gemv) kernel for <paramref name="dt"/>, or <c>null</c>

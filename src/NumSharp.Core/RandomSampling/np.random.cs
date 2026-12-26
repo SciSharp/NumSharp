@@ -45,7 +45,7 @@ namespace NumSharp
         ///     platform for all of them — the LP64 one, whose values never truncate — rather than a mix no NumPy build
         ///     produces. The values themselves do not depend on the width wherever both builds accept the input.
         /// </remarks>
-        internal static readonly DType LegacyLong = DType.Int64;
+        private static readonly DType LegacyLong = DType.Int64;
 
         /// <summary>
         ///     The bit generator every draw comes from (NumPy's <c>RandomState._bit_generator</c>) — MT19937 unless the

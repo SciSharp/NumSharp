@@ -75,7 +75,7 @@ namespace NumSharp.Backends.Strings
         ///     The sum reaches the out before the divide refuses, as in NumPy, so a caller that catches the error finds the
         ///     concatenated text in its out.
         /// </remarks>
-        internal static NDArray MeanNumPy(string op, NDArray a, int[] axes, NDArray @out, bool keepdims)
+        private static NDArray MeanNumPy(string op, NDArray a, int[] axes, NDArray @out, bool keepdims)
         {
             if (@out is null)
                 return Mean(op, a, axes, keepdims, null);

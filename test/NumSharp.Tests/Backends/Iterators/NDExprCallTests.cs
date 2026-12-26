@@ -401,7 +401,7 @@ namespace NumSharp.Tests.Backends.Iterators
         [DoNotParallelize] // counts the process-wide inner-loop kernel cache, which other tests' work grows
         public void Call_SameStaticMethodReusesKernel()
         {
-            GeneratedDelegates.ClearInnerLoop();
+            CoreTestAccess.ClearInnerLoop();
 
             var a = np.arange(10).astype(np.float64);
             var r = np.empty_like(a);
@@ -425,7 +425,7 @@ namespace NumSharp.Tests.Backends.Iterators
         [DoNotParallelize] // counts the process-wide inner-loop kernel cache, which other tests' work grows
         public void Call_DifferentMethodsProduceDistinctKernels()
         {
-            GeneratedDelegates.ClearInnerLoop();
+            CoreTestAccess.ClearInnerLoop();
 
             var a = np.arange(10).astype(np.float64);
             var r = np.empty_like(a);

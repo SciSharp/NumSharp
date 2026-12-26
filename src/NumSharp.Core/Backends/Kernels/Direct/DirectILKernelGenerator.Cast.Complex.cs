@@ -37,7 +37,7 @@ namespace NumSharp.Backends.Kernels
         /// Returns the contiguous <see cref="CastKernel"/> for Complex -&gt;
         /// {i32,i8,u8,i16,u16,char}, or null. Bit-exact with <see cref="Converts"/>.
         /// </summary>
-        internal static unsafe CastKernel TryGetComplexToIntKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetComplexToIntKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Complex) return null;
             switch (dstType)
@@ -178,13 +178,13 @@ namespace NumSharp.Backends.Kernels
         { var c = *(Complex*)s; *(byte*)d = (byte)((c.Real != 0.0 || c.Imaginary != 0.0) ? 1 : 0); }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void CastComplexToBoolContig(void* s, void* d, long n)
+        private static unsafe void CastComplexToBoolContig(void* s, void* d, long n)
         {
             double* p = (double*)s; byte* dst = (byte*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToBool(p, dst, n);
             for (; i < n; i++) { var z = c[i]; dst[i] = (byte)((z.Real != 0.0 || z.Imaginary != 0.0) ? 1 : 0); }
         }
-        internal static unsafe void StridedComplexToBool(void* s, void* d, long* ss, long* ds, long* sh, int nd)
+        private static unsafe void StridedComplexToBool(void* s, void* d, long* ss, long* ds, long* sh, int nd)
         { if (UseFusedGather(ss, ds, nd)) FusedComplexToBool(s, d, ss, ds, sh, nd); else StridedComplexDriver(s, d, ss, ds, sh, nd, 1, &BulkComplexToBoolV, &ConvComplexToBool); }
 
         // Inner-strided: gather reals (idx) and imags (idx, base+1 double) per 4 logical complex.
@@ -375,7 +375,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe long BulkComplexToShortV(void* s, void* d, long n) => BulkComplexToShort((double*)s, (short*)d, n);
         private static unsafe long BulkComplexToByteV(void* s, void* d, long n)  => BulkComplexToByte((double*)s, (byte*)d, n);
 
-        internal static unsafe StridedCastKernel TryGetComplexToIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetComplexToIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Complex) return null;
             switch (dstType)

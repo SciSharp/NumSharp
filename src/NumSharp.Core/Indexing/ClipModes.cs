@@ -82,7 +82,7 @@ namespace NumSharp
         /// <returns>The <paramref name="n"/> parsed modes.</returns>
         /// <exception cref="ValueError">A sequence of another length (<c>list of clipmodes has wrong length (1 instead of
         ///     2)</c>), or a mode <see cref="ClipmodeConverter"/> refuses (the first bad one, in order).</exception>
-        internal static int[] ConvertClipmodeSequence(string[] modes, int n)
+        private static int[] ConvertClipmodeSequence(string[] modes, int n)
         {
             var result = new int[n];
             if (modes is null)

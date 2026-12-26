@@ -70,7 +70,7 @@ namespace NumSharp.Backends.Kernels
         /// Helper for axis ArgMax/ArgMin reduction.
         /// Tracks both value (for comparison) and index (for output).
         /// </summary>
-        internal static unsafe void AxisArgReductionHelper<T>(
+        private static unsafe void AxisArgReductionHelper<T>(
             T* input, long* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,

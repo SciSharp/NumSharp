@@ -349,7 +349,7 @@ namespace NumSharp.Backends.Iteration
         ///     uint16). A set of three or more types goes through <see cref="FindCommonDtype"/> (order-independent), never a
         ///     fold of this.
         /// </remarks>
-        internal static NPTypeCode PromoteTypes(NPTypeCode a, NPTypeCode b)
+        public static NPTypeCode PromoteTypes(NPTypeCode a, NPTypeCode b)
         {
             if (a == b)
                 return a;

@@ -57,7 +57,7 @@ namespace NumSharp.Backends
         /// <param name="arrays">The operands, checked in order; the first failing one is reported.</param>
         /// <exception cref="LinAlgError">An operand of fewer than two axes: <c>{ndim}-dimensional array given. Array must
         ///     be at least two-dimensional</c>.</exception>
-        internal static void AssertStacked2d(params NDArray[] arrays)
+        private static void AssertStacked2d(params NDArray[] arrays)
         {
             foreach (var a in arrays)
             {
@@ -73,7 +73,7 @@ namespace NumSharp.Backends
         /// <param name="arrays">The operands, checked in order; the first failing one is reported.</param>
         /// <exception cref="LinAlgError">An operand that is not two-dimensional: <c>{ndim}-dimensional array given. Array
         ///     must be two-dimensional</c>.</exception>
-        internal static void Assert2d(params NDArray[] arrays)
+        private static void Assert2d(params NDArray[] arrays)
         {
             foreach (var a in arrays)
             {
@@ -129,7 +129,7 @@ namespace NumSharp.Backends
         ///     the operand's size — for fixed-width strings the legacy resolver's <c>ufunc 'isfinite' not supported for the
         ///     input types, ...</c>, for <c>StringDType</c> the dispatcher's <c>ufunc 'isfinite' did not contain a loop with
         ///     signature matching types &lt;class 'numpy.dtypes.StringDType'&gt; -&gt; None</c>.</exception>
-        internal static void AssertFinite(params NDArray[] arrays)
+        private static void AssertFinite(params NDArray[] arrays)
         {
             foreach (var a in arrays)
             {
@@ -164,7 +164,7 @@ namespace NumSharp.Backends
         ///     char comes first, as NumPy's <c>_commonType</c> runs before the gufunc) and before any core-dimension
         ///     check, which NumPy's gufunc makes after it resolves the loop.
         /// </remarks>
-        internal static void ThrowIfTextGufunc(string gufunc, params NDArray[] operands)
+        private static void ThrowIfTextGufunc(string gufunc, params NDArray[] operands)
         {
             int first = -1;
             bool complex = false;
@@ -259,7 +259,7 @@ namespace NumSharp.Backends
         /// <param name="common">The loop dtype (<see cref="CommonType"/>'s answer).</param>
         /// <returns><paramref name="a"/> itself when it already has the dtype, else a cast copy (a temporary the calling
         ///     <c>[NDScoped]</c> body reclaims).</returns>
-        internal static NDArray ToCommon(NDArray a, NPTypeCode common)
+        private static NDArray ToCommon(NDArray a, NPTypeCode common)
             => a.typecode == common ? a : a.TensorEngine.Cast(a, common.AsType(), copy: false);
 
         /// <summary>
@@ -278,7 +278,7 @@ namespace NumSharp.Backends
         ///     member a subclass may override, and NumPy's numpy.linalg statements call the core matmul, not the Array-API
         ///     wrapper. The operands are plain arrays, so np.matmul's class rule would not fire on this call.
         /// </remarks>
-        internal static NDArray CoreMatmul(NDArray x1, NDArray x2)
+        private static NDArray CoreMatmul(NDArray x1, NDArray x2)
             => x1.TensorEngine.Matmul(x1, x2, null, null, null, null, null, "same_kind", 'K');
 
         /// <summary>
@@ -295,7 +295,7 @@ namespace NumSharp.Backends
         ///     aligned</c> text).</exception>
         /// <exception cref="ValueError">An out array np.dot refuses (shape, dtype or contiguity).</exception>
         /// <remarks>The operands are plain arrays, so np.dot's matrix rule would not fire on this call.</remarks>
-        internal static NDArray CoreDot(NDArray a, NDArray b, NDArray @out)
+        private static NDArray CoreDot(NDArray a, NDArray b, NDArray @out)
             => a.TensorEngine.Dot(a, b, @out);
 
         /// <summary>
@@ -329,7 +329,7 @@ namespace NumSharp.Backends
         ///     </para>
         /// </remarks>
         [NDScopedCovered /* only callers: the norm helpers, themselves covered under the [NDScoped] norm entries */]
-        internal static unsafe NDArray AbsSquared(NDArray x)
+        private static unsafe NDArray AbsSquared(NDArray x)
         {
             // np.multiply(x, x)'s member: a real operand's x.conj() is a copy of it, so NumPy's product is x * x.
             if (x.typecode != NPTypeCode.Complex)

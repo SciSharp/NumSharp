@@ -11,7 +11,7 @@ namespace NumSharp
     internal readonly struct BetaSetup
     {
         /// <summary>NumPy's <c>BETA_TINY_THRESHOLD</c>: below it (both shapes) a single uniform decides 0 or 1.</summary>
-        internal const double TinyThreshold = 3e-103;
+        private const double TinyThreshold = 3e-103;
 
         /// <summary>Alpha.</summary>
         internal readonly double A;
@@ -336,7 +336,7 @@ namespace NumSharp
         ///     <c>double.ExpM1</c> is a plain <c>Exp(x) - 1</c> and loses all precision near 0, so it is not used.
         ///     </para>
         /// </remarks>
-        internal static double Expm1(double x)
+        private static double Expm1(double x)
         {
             if (x < Expm1BandLow || x > Expm1BandHigh)
                 return Math.Exp(x) - 1.0; // ucrtbase's own formula outside the band (NaN falls through: NaN - 1 = NaN)
@@ -410,7 +410,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="g">The shape's setup.</param>
         /// <returns>The draw.</returns>
-        internal static double StandardGamma(ref DrawBuffer64 src, in GammaSetup g)
+        private static double StandardGamma(ref DrawBuffer64 src, in GammaSetup g)
         {
             double b, c;
             double U, V, X, Y;
@@ -476,7 +476,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="s">The setup.</param>
         /// <returns>The draw.</returns>
-        internal static double Beta(ref DrawBuffer64 src, in BetaSetup s)
+        private static double Beta(ref DrawBuffer64 src, in BetaSetup s)
         {
             if (s.Johnk)
             {
@@ -522,7 +522,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="halfDf">The setup of <c>df / 2.0</c>.</param>
         /// <returns>The draw.</returns>
-        internal static double Chisquare(ref DrawBuffer64 src, in GammaSetup halfDf) => 2.0 * StandardGamma(ref src, in halfDf);
+        private static double Chisquare(ref DrawBuffer64 src, in GammaSetup halfDf) => 2.0 * StandardGamma(ref src, in halfDf);
 
         /// <summary>NumPy's modern <c>random_f</c>: <c>(chi2(dfnum) * dfden) / (chi2(dfden) * dfnum)</c>, numerator first.</summary>
         /// <param name="src">The draw source.</param>
@@ -531,7 +531,7 @@ namespace NumSharp
         /// <param name="dfnum">The numerator degrees of freedom.</param>
         /// <param name="dfden">The denominator degrees of freedom.</param>
         /// <returns>The draw.</returns>
-        internal static double F(ref DrawBuffer64 src, in GammaSetup halfNum, in GammaSetup halfDen, double dfnum, double dfden)
+        private static double F(ref DrawBuffer64 src, in GammaSetup halfNum, in GammaSetup halfDen, double dfnum, double dfden)
         {
             double subexpr1 = Chisquare(ref src, in halfNum) * dfden;
             double subexpr2 = Chisquare(ref src, in halfDen) * dfnum;
@@ -541,7 +541,7 @@ namespace NumSharp
         /// <summary>NumPy's modern <c>random_standard_cauchy</c>: the ratio of two ziggurat normals, numerator first.</summary>
         /// <param name="src">The draw source.</param>
         /// <returns>The draw.</returns>
-        internal static double StandardCauchy(ref DrawBuffer64 src)
+        private static double StandardCauchy(ref DrawBuffer64 src)
         {
             double subexpr1 = StandardNormal(ref src);
             double subexpr2 = StandardNormal(ref src);
@@ -553,7 +553,7 @@ namespace NumSharp
         /// <param name="half">The setup of <c>df / 2</c>.</param>
         /// <param name="sqrtHalf"><c>sqrt(df / 2)</c>.</param>
         /// <returns>The draw.</returns>
-        internal static double StandardT(ref DrawBuffer64 src, in GammaSetup half, double sqrtHalf)
+        private static double StandardT(ref DrawBuffer64 src, in GammaSetup half, double sqrtHalf)
         {
             double num = StandardNormal(ref src);
             double denom = StandardGamma(ref src, in half);
@@ -568,7 +568,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="s">The setup.</param>
         /// <returns>The draw.</returns>
-        internal static double NoncentralChisquare(ref DrawBuffer64 src, in NoncentralChisquareSetup s)
+        private static double NoncentralChisquare(ref DrawBuffer64 src, in NoncentralChisquareSetup s)
         {
             if (double.IsNaN(s.Nonc))
                 return Distributions.NPY_NAN;
@@ -592,7 +592,7 @@ namespace NumSharp
         /// <param name="dfnum">The numerator degrees of freedom.</param>
         /// <param name="dfden">The denominator degrees of freedom.</param>
         /// <returns>The draw.</returns>
-        internal static double NoncentralF(ref DrawBuffer64 src, in NoncentralChisquareSetup num, in GammaSetup halfDen,
+        private static double NoncentralF(ref DrawBuffer64 src, in NoncentralChisquareSetup num, in GammaSetup halfDen,
                                            double dfnum, double dfden)
         {
             double t = NoncentralChisquare(ref src, in num) * dfden;
@@ -607,7 +607,7 @@ namespace NumSharp
         /// <param name="mean">The mean.</param>
         /// <param name="scale">The scale.</param>
         /// <returns>The draw.</returns>
-        internal static double Wald(ref DrawBuffer64 src, double mean, double scale)
+        private static double Wald(ref DrawBuffer64 src, double mean, double scale)
         {
             double U, X, Y;
             double d;
@@ -630,7 +630,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="st">The setup.</param>
         /// <returns>The draw.</returns>
-        internal static double Vonmises(ref DrawBuffer64 src, in VonmisesSetup st)
+        private static double Vonmises(ref DrawBuffer64 src, in VonmisesSetup st)
         {
             double s;
             double U, V, W, Y, Z;
@@ -697,7 +697,7 @@ namespace NumSharp
         ///     The twin of <see cref="Distributions.RandomPoisson(ref DrawBufferDouble, in PoissonSetup)"/> for samplers that
         ///     also draw ziggurat words: their stream is 64-bit units, which a <see cref="DrawBufferDouble"/> cannot carry.
         /// </remarks>
-        internal static long Poisson(ref DrawBuffer64 src, in PoissonSetup s)
+        private static long Poisson(ref DrawBuffer64 src, in PoissonSetup s)
         {
             if (s.Lam >= 10)
                 return PoissonPtrs(ref src, s.Lam, s.Loglam, s.A, s.B, s.Invalpha, s.Vr, s.LogInvalpha);
@@ -713,7 +713,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="lam">The mean.</param>
         /// <returns>The count.</returns>
-        internal static long Poisson(ref DrawBuffer64 src, double lam)
+        private static long Poisson(ref DrawBuffer64 src, double lam)
         {
             if (lam >= 10)
             {
@@ -782,7 +782,7 @@ namespace NumSharp
         /// <param name="gamma">The setup of the gamma shape <c>n</c>.</param>
         /// <param name="scale"><c>(1 - p) / p</c>.</param>
         /// <returns>The count of failures.</returns>
-        internal static long NegativeBinomial(ref DrawBuffer64 src, in GammaSetup gamma, double scale)
+        private static long NegativeBinomial(ref DrawBuffer64 src, in GammaSetup gamma, double scale)
         {
             double Y = scale * StandardGamma(ref src, in gamma);
             return Poisson(ref src, Y);
@@ -795,7 +795,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <param name="log1pNegP">The setup's <c>npy_log1p(-p)</c>, which the C code recomputes per value.</param>
         /// <returns>The trial of the first success.</returns>
-        internal static long GeometricInversion(ref DrawBuffer64 src, double log1pNegP)
+        private static long GeometricInversion(ref DrawBuffer64 src, double log1pNegP)
         {
             double z = Math.Ceiling(-StandardExponential(ref src) / log1pNegP);
             /* 9.223372036854776e+18 is the smallest double that is larger than INT64_MAX. */
@@ -817,7 +817,7 @@ namespace NumSharp
         /// <param name="tMemo">A fill's memo of <c>pow(1 + 1/X, am1)</c> for the small candidates (NaN = not yet computed), or
         ///     null to evaluate every one (the scalar path) — bit-neutral, see the legacy <c>LegacyZipf</c>.</param>
         /// <returns>The draw (<c>&gt;= 1</c>).</returns>
-        internal static long Zipf(ref DrawBufferDouble src, in ZipfSetup s, double[] tMemo)
+        private static long Zipf(ref DrawBufferDouble src, in ZipfSetup s, double[] tMemo)
         {
             if (s.Degenerate)
                 return 1;
@@ -860,7 +860,7 @@ namespace NumSharp
         ///     <c>q</c> goes through <see cref="Expm1"/>, so inside <c>r*U in [-ln 2, 0]</c> it can sit one ulp from Windows
         ///     NumPy's (see there); that only moves a count when <c>V</c> lands within that ulp of a boundary.
         /// </remarks>
-        internal static long Logseries(ref DrawBufferDouble src, double p, double r)
+        private static long Logseries(ref DrawBufferDouble src, double p, double r)
         {
             while (true)
             {
@@ -895,7 +895,7 @@ namespace NumSharp
         /// <param name="max">The inclusive upper bound, <c>0 &lt;= max &lt;= 0xFFFFFFFF</c> (the caller guarantees it).</param>
         /// <returns>A value in <c>[0, max]</c>; 0 without drawing when <paramref name="max"/> is 0.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ulong RandomInterval(ref DrawBuffer32 src, ulong max)
+        private static ulong RandomInterval(ref DrawBuffer32 src, ulong max)
         {
             if (max == 0)
                 return 0;
@@ -920,7 +920,7 @@ namespace NumSharp
         ///     draws. A value therefore draws at least one word exactly when <c>sample &gt; 0</c>, <c>good &gt; 0</c> and
         ///     <c>bad &gt; 0</c> (after NumPy's complement), which is what makes a whole fill all-or-nothing.
         /// </remarks>
-        internal static long HypergeometricSample(ref DrawBuffer32 src, long good, long bad, long sample)
+        private static long HypergeometricSample(ref DrawBuffer32 src, long good, long bad, long sample)
         {
             long remaining_total, remaining_good, result, computed_sample;
             long total = good + bad;
@@ -986,7 +986,7 @@ namespace NumSharp
         ///     subtraction of the comparison — the comparison is a coin flip, so as a branch it mispredicts half the time.
         ///     </para>
         /// </remarks>
-        internal static unsafe void HypergeometricSampleFill(BitGenerator bg, long* dst, long count, long good, long bad, long sample)
+        private static unsafe void HypergeometricSampleFill(BitGenerator bg, long* dst, long count, long good, long bad, long sample)
         {
             long total = good + bad;
             bool complement = sample > total / 2;
@@ -1043,7 +1043,7 @@ namespace NumSharp
         /// <param name="bad">Bad items.</param>
         /// <param name="sample">Items drawn.</param>
         /// <returns>Good items drawn.</returns>
-        internal static long HypergeometricSample(BitGenerator bg, long good, long bad, long sample)
+        private static long HypergeometricSample(BitGenerator bg, long good, long bad, long sample)
         {
             long remaining_total, remaining_good, result, computed_sample;
             long total = good + bad;
@@ -1091,7 +1091,7 @@ namespace NumSharp
         /// <param name="bad">Bad items.</param>
         /// <param name="sample">Items drawn.</param>
         /// <returns>Good items drawn.</returns>
-        internal static long HypergeometricHrua(ref DrawBufferDouble src, long good, long bad, long sample)
+        private static long HypergeometricHrua(ref DrawBufferDouble src, long good, long bad, long sample)
         {
             var setup = new HruaSetup(good, bad, sample);
             return HypergeometricHrua(ref src, in setup, null);
@@ -1112,7 +1112,7 @@ namespace NumSharp
         ///     Stirling <c>log</c>s past 125) once instead of on every visit. A NaN slot means "not yet": <c>gp</c> itself is a
         ///     sum of finite <c>logfactorial</c>s (every argument is non-negative for <c>0 &lt;= K &lt; B</c>), never NaN.
         /// </remarks>
-        internal static long HypergeometricHrua(ref DrawBufferDouble src, in HruaSetup s, double[] gpMemo)
+        private static long HypergeometricHrua(ref DrawBufferDouble src, in HruaSetup s, double[] gpMemo)
         {
             long computed_sample = s.ComputedSample, mingoodbad = s.MinGoodBad, maxgoodbad = s.MaxGoodBad;
             double a = s.A, h = s.H, g = s.G, b = s.B;
@@ -1177,7 +1177,7 @@ namespace NumSharp
         /// <param name="bad">Bad items.</param>
         /// <param name="sample">Items drawn.</param>
         /// <returns>Good items drawn.</returns>
-        internal static long Hypergeometric(ref DrawBufferDouble src, BitGenerator bg, long good, long bad, long sample)
+        private static long Hypergeometric(ref DrawBufferDouble src, BitGenerator bg, long good, long bad, long sample)
         {
             if ((sample >= 10) && (sample <= good + bad - 10))
                 return HypergeometricHrua(ref src, good, bad, sample);

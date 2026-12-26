@@ -39,10 +39,10 @@ namespace NumSharp.Backends.Strings
         ///     Test switch: forces every call through NDIter's 1-D route (no trivial loop, no rows kernel), so the tests can
         ///     compare the routes. Process-wide; set it only from a test that restores it.
         /// </summary>
-        internal static bool ForceIterator;
+        private static bool ForceIterator;
 
         /// <summary>Test counter: the calls that took the rows kernel.</summary>
-        internal static long RowsRuns;
+        private static long RowsRuns;
 
         /// <summary>
         ///     The broadcast dimensions of the operands (null entries skipped), raising NumPy's ufunc text when they do not
@@ -85,7 +85,7 @@ namespace NumSharp.Backends.Strings
         /// <summary>NumPy's ufunc broadcast error naming every operand's shape (each followed by a space).</summary>
         /// <param name="operands">The operands (null entries skipped).</param>
         /// <returns>The exception (not thrown).</returns>
-        internal static IncorrectShapeException BroadcastError(NDArray[] operands)
+        private static IncorrectShapeException BroadcastError(NDArray[] operands)
         {
             var sb = new StringBuilder("operands could not be broadcast together with shapes ");
             foreach (var op in operands)
@@ -527,7 +527,7 @@ namespace NumSharp.Backends.Strings
         /// <summary>The number of kernel operands of an operation (its inputs and outputs).</summary>
         /// <param name="op">The operation.</param>
         /// <returns>The operand count.</returns>
-        internal static int OperandCount(TextMethodOp op) => op switch
+        private static int OperandCount(TextMethodOp op) => op switch
         {
             TextMethodOp.Length or TextMethodOp.StripWhitespace or TextMethodOp.PadSize or TextMethodOp.ExpandTabsSize
                 or TextMethodOp.PartitionSize or TextMethodOp.IsKind or TextMethodOp.CaseMap or TextMethodOp.Translate

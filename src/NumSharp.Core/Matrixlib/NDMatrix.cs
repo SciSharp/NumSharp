@@ -269,7 +269,7 @@ namespace NumSharp
         ///     owns its data. Every other advanced index gives a matrix that views the gathered array.</param>
         /// <returns>The matrix; 0-d for a scalar result.</returns>
         [NDScopedCovered]
-        internal static NDMatrix FromIndexing(NDArray result, NDMatrix self, bool column, bool scalarArrayCopy = false)
+        private static NDMatrix FromIndexing(NDArray result, NDMatrix self, bool column, bool scalarArrayCopy = false)
         {
             if (ReferenceEquals(result, self))
                 return self;
@@ -305,7 +305,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="storage">A storage object that only the result being built wraps.</param>
         /// <param name="column">Column <c>(N, 1)</c> instead of row <c>(1, N)</c> for a 1-d shape.</param>
-        internal static void ApplyIndexingRule(UnmanagedStorage storage, bool column)
+        private static void ApplyIndexingRule(UnmanagedStorage storage, bool column)
         {
             Shape shape = storage.Shape;
             if (shape.NDim != 1)

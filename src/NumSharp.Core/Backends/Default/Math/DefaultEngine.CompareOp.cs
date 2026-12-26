@@ -47,7 +47,7 @@ namespace NumSharp.Backends
         /// <exception cref="InvalidOperationException">The relabelled result is not a bool array (a kernel-dtype contract
         /// break; never expected).</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal unsafe NDArray<bool> ExecuteComparisonOp(NDArray lhs, NDArray rhs, ComparisonOp op, bool kOrderResolved = false)
+        private unsafe NDArray<bool> ExecuteComparisonOp(NDArray lhs, NDArray rhs, ComparisonOp op, bool kOrderResolved = false)
         {
             // Two strings of one class compare their text (the guard runs NDStringComparison and returns its result; an
             // empty result compares nothing); any other pair with a string operand has no comparison loop (NumPy's

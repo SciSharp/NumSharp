@@ -611,7 +611,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="num">The requested number of samples.</param>
         /// <exception cref="ValueError">If <paramref name="num"/> is negative (NumPy's <c>ValueError</c>, verbatim message).</exception>
-        internal static void ValidateSampleCount(long num)
+        private static void ValidateSampleCount(long num)
         {
             // No paramName: NumPy's ValueError message has no ".NET (Parameter 'num')" suffix, so keep it verbatim.
             if (num < 0)
@@ -625,7 +625,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="axis">The requested destination axis.</param>
         /// <exception cref="AxisError">If <paramref name="axis"/> is neither 0 nor -1.</exception>
-        internal static void ValidateSpacingAxis(int axis)
+        private static void ValidateSpacingAxis(int axis)
         {
             if (axis != 0 && axis != -1)
                 throw new AxisError(string.Create(CultureInfo.InvariantCulture, $"destination: axis {axis} is out of bounds for array of dimension 1"));

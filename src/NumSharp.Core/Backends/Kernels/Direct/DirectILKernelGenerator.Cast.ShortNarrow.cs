@@ -54,7 +54,7 @@ namespace NumSharp.Backends.Kernels
         /// Contig <see cref="CastKernel"/> for Char -&gt; {i8,u8} (the generic emitter's
         /// char gap), or null. i16/u16 contig keep the already-fast generic path.
         /// </summary>
-        internal static unsafe CastKernel TryGetCharToByteContigKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetCharToByteContigKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Avx2.IsSupported) return null;
             if (srcType == NPTypeCode.Char && (dstType == NPTypeCode.SByte || dstType == NPTypeCode.Byte))

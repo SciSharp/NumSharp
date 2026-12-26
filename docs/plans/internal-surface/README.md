@@ -1,5 +1,7 @@
 # NumSharp.dll internal surface map
 
+See the [December 2026 Core visibility review](core-visibility.md) for later changes. The tables below preserve the November snapshot.
+
 Every internal class and member of `NumSharp.dll` (`src/NumSharp.Core`), and which of them stop a consumer from
 extending or inheriting NumSharp. The tables describe `journey5` after the owner's decisions of 2026-11-10 (on
 `d19616c1`): 0.80.0 with the access changes of `687fb94f` (2026-11-07, see [Decisions](#decisions-2026-11-07)) and the

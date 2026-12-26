@@ -281,7 +281,7 @@ namespace NumSharp.Backends
     /// <summary>
     ///     Shape and dtype plumbing shared by the linear-algebra entry points.
     /// </summary>
-    internal static class LinAlgHelper
+    file static class LinAlgHelper
     {
         /// <summary>
         ///     The complex conjugate, and the identity at every other dtype — which is exactly

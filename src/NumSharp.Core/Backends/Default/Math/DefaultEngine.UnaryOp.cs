@@ -75,7 +75,7 @@ namespace NumSharp.Backends
         /// <returns>Result array with specified or promoted type (or <paramref name="@out"/>); a fresh result is laid out in
         /// NumPy's ufunc output order (the operand's K order: a permuted or flipped-F input keeps its memory order).</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal unsafe NDArray ExecuteUnaryOp(NDArray nd, UnaryOp op, NPTypeCode? typeCode = null,
+        private unsafe NDArray ExecuteUnaryOp(NDArray nd, UnaryOp op, NPTypeCode? typeCode = null,
             NDArray @out = null, NDArray where = null, bool kOrderResolved = false)
         {
             // No unary numeric ufunc has a string loop: NumPy refuses before it looks at the size, so an empty or 0-d

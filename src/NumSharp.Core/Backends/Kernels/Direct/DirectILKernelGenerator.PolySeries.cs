@@ -208,7 +208,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="b">Right operand.</param>
         /// <returns>NumPy's <c>a &gt; b</c>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool PolyComplexGreater(Complex a, Complex b)
+        private static bool PolyComplexGreater(Complex a, Complex b)
             => (a.Real > b.Real && !double.IsNaN(a.Imaginary) && !double.IsNaN(b.Imaginary))
                || (a.Real == b.Real && a.Imaginary > b.Imaginary);
 
@@ -220,7 +220,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">The scalar.</param>
         /// <returns>NumPy's <c>a &lt; 0</c>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool PolyComplexScalarLessZero(Complex a) => a.Real < 0 || (a.Real == 0 && a.Imaginary < 0);
+        private static bool PolyComplexScalarLessZero(Complex a) => a.Real < 0 || (a.Real == 0 && a.Imaginary < 0);
 
         // ---------------------------------------------------------------------------------------------
         //  complex64 SCALAR arithmetic (NumPy's np.complex64, carried in a Complex)
@@ -253,14 +253,14 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand (float32-exact components).</param><param name="b">Right operand.</param>
         /// <returns>The complex64 sum.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex PolyComplex64Add(Complex a, Complex b)
+        private static Complex PolyComplex64Add(Complex a, Complex b)
             => new Complex((float)((float)a.Real + (float)b.Real), (float)((float)a.Imaginary + (float)b.Imaginary));
 
         /// <summary><c>np.complex64 - np.complex64</c>: component-wise float32 subtraction.</summary>
         /// <param name="a">Left operand (float32-exact components).</param><param name="b">Right operand.</param>
         /// <returns>The complex64 difference.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex PolyComplex64Subtract(Complex a, Complex b)
+        private static Complex PolyComplex64Subtract(Complex a, Complex b)
             => new Complex((float)((float)a.Real - (float)b.Real), (float)((float)a.Imaginary - (float)b.Imaginary));
 
         /// <summary>
@@ -271,7 +271,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand (float32-exact components).</param><param name="b">Right operand.</param>
         /// <returns>The naive complex64 product.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex PolyComplex64MultiplyNaive(Complex a, Complex b)
+        private static Complex PolyComplex64MultiplyNaive(Complex a, Complex b)
         {
             float ar = (float)a.Real, ai = (float)a.Imaginary, br = (float)b.Real, bi = (float)b.Imaginary;
             return new Complex((float)((float)(ar * br) - (float)(ai * bi)), (float)((float)(ar * bi) + (float)(ai * br)));
@@ -285,7 +285,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand (float32-exact components).</param><param name="b">Right operand.</param>
         /// <returns>The fused complex64 product.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex PolyComplex64MultiplySimd(Complex a, Complex b)
+        private static Complex PolyComplex64MultiplySimd(Complex a, Complex b)
         {
             float ar = (float)a.Real, ai = (float)a.Imaginary, br = (float)b.Real, bi = (float)b.Imaginary;
             return new Complex(MathF.FusedMultiplyAdd(ar, br, -(float)(ai * bi)), MathF.FusedMultiplyAdd(ar, bi, (float)(ai * br)));
@@ -299,7 +299,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand (float32-exact components).</param><param name="b">Right operand.</param>
         /// <returns>The contracted complex64 product.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex PolyComplex64MultiplyLoopScalar(Complex a, Complex b)
+        private static Complex PolyComplex64MultiplyLoopScalar(Complex a, Complex b)
         {
             float ar = (float)a.Real, ai = (float)a.Imaginary, br = (float)b.Real, bi = (float)b.Imaginary;
             return new Complex(MathF.FusedMultiplyAdd(ar, br, -(float)(ai * bi)), MathF.FusedMultiplyAdd(ai, br, (float)(ar * bi)));
@@ -313,7 +313,7 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         /// <param name="a">Dividend (float32-exact components).</param><param name="b">Divisor.</param>
         /// <returns>The complex64 quotient; a zero divisor gives the component-wise IEEE inf/nan.</returns>
-        internal static Complex PolyComplex64Divide(Complex a, Complex b)
+        private static Complex PolyComplex64Divide(Complex a, Complex b)
         {
             float in1r = (float)a.Real, in1i = (float)a.Imaginary, in2r = (float)b.Real, in2i = (float)b.Imaginary;
             float in2rAbs = MathF.Abs(in2r), in2iAbs = MathF.Abs(in2i);

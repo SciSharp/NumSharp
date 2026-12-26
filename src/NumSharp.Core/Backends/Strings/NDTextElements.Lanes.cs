@@ -35,7 +35,7 @@ namespace NumSharp.Backends.Strings
     internal static unsafe partial class NDTextElements
     {
         /// <summary>The widest element (bytes) the load / select / store helpers hold: two <see cref="Vector256{T}"/>.</summary>
-        internal const int LaneBytes = 64;
+        private const int LaneBytes = 64;
 
         /// <summary>The most units a lane mask describes (one bit each in a <see cref="ulong"/>).</summary>
         internal const int LaneUnits = 64;
@@ -74,7 +74,7 @@ namespace NumSharp.Backends.Strings
         /// <remarks>BMI2's <c>bzhi</c> where the host has it (every AVX2 host the lane paths run on): one instruction with
         ///     no branch — it keeps the low n bits and keeps all of them from n = 64 on.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ulong LowLanes(long n)
+        private static ulong LowLanes(long n)
         {
             if (Bmi2.X64.IsSupported)
                 return Bmi2.X64.ZeroHighBits(ulong.MaxValue, (ulong)n);
@@ -99,7 +99,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="code">The code value (truncated to a byte for <c>S</c>).</param>
         /// <returns>Bit i set when unit i equals <paramref name="code"/>; no bit at or past the element's unit count.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ulong EqualLanes<TUnit>(byte* p, int width, uint code) where TUnit : unmanaged
+        private static ulong EqualLanes<TUnit>(byte* p, int width, uint code) where TUnit : unmanaged
             => LaneMask<TUnit>(p, width, MaskEqual, code);
 
         /// <summary>The lanes whose unit is whitespace of the element's class (<see cref="IsSpace{TUnit}"/>).</summary>
@@ -108,7 +108,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="width">The element width in bytes (<see cref="MasksFit{TUnit}"/> holds).</param>
         /// <returns>Bit i set when unit i is whitespace; no bit at or past the element's unit count.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ulong SpaceLanes<TUnit>(byte* p, int width) where TUnit : unmanaged
+        private static ulong SpaceLanes<TUnit>(byte* p, int width) where TUnit : unmanaged
             => LaneMask<TUnit>(p, width, MaskSpace, 0);
 
         /// <summary>
@@ -340,7 +340,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="lo">Bytes 0–31.</param>
         /// <param name="hi">Bytes 32–63.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void LoadElement(byte* p, int width, out Vector256<byte> lo, out Vector256<byte> hi)
+        private static void LoadElement(byte* p, int width, out Vector256<byte> lo, out Vector256<byte> hi)
         {
             if (width > 32)
             {
@@ -399,7 +399,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="lo">Bytes 0–31.</param>
         /// <param name="hi">Bytes 32–63.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void StoreElement(byte* dst, int width, Vector256<byte> lo, Vector256<byte> hi)
+        private static void StoreElement(byte* dst, int width, Vector256<byte> lo, Vector256<byte> hi)
         {
             if (width > 32)
             {
@@ -494,7 +494,7 @@ namespace NumSharp.Backends.Strings
         ///     sets bit 7, which makes <c>vpshufb</c> write 0, so the quarters' results OR together.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void SelectUnits<TUnit>(Vector256<byte> lo, Vector256<byte> hi, int srcWidth, int outWidth,
+        private static void SelectUnits<TUnit>(Vector256<byte> lo, Vector256<byte> hi, int srcWidth, int outWidth,
                                                 int first, int step, int count, out Vector256<byte> rlo, out Vector256<byte> rhi)
             where TUnit : unmanaged
         {
@@ -598,7 +598,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="rlo">Output bytes 0–31.</param>
         /// <param name="rhi">Output bytes 32–63.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void PadUnits<TUnit>(Vector256<byte> lo, Vector256<byte> hi, int srcWidth, int outWidth, int left, int len,
+        private static void PadUnits<TUnit>(Vector256<byte> lo, Vector256<byte> hi, int srcWidth, int outWidth, int left, int len,
                                              int final, uint fillUnit, out Vector256<byte> rlo, out Vector256<byte> rhi)
             where TUnit : unmanaged
         {
@@ -668,7 +668,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="lo">Result bytes 0–31.</param>
         /// <param name="hi">Result bytes 32–63 (zero past the result).</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void StoreElementZeroTail(byte* dst, int width, Vector256<byte> lo, Vector256<byte> hi)
+        private static void StoreElementZeroTail(byte* dst, int width, Vector256<byte> lo, Vector256<byte> hi)
         {
             if (width <= LaneBytes)
             {
@@ -698,7 +698,7 @@ namespace NumSharp.Backends.Strings
         /// <remarks>Without a line break the column of a tab is its output position, so each tab's run is
         ///     <c>tabsize - pos % tabsize</c> spaces at that position (a power-of-two tab size takes a mask, not a division).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool ExpandTabsUnits<TUnit>(Vector256<byte> lo, Vector256<byte> hi, int srcWidth, ulong tabs, int len,
+        private static bool ExpandTabsUnits<TUnit>(Vector256<byte> lo, Vector256<byte> hi, int srcWidth, ulong tabs, int len,
                                                     long tabsize, out Vector256<byte> rlo, out Vector256<byte> rhi)
             where TUnit : unmanaged
         {
@@ -778,7 +778,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="tabsize">The tab size.</param>
         /// <returns>The run length.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static long TabRun(long col, long tabsize)
+        private static long TabRun(long col, long tabsize)
         {
             if (tabsize <= 0)
                 return 0;

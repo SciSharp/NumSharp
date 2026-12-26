@@ -23,7 +23,7 @@ namespace NumSharp.Backends
         ///     a separate method so the common path stays small enough to inline.
         /// </remarks>
         [MethodImpl(Inline)]
-        internal unsafe T ReadAs<T>(long offset) where T : unmanaged
+        private unsafe T ReadAs<T>(long offset) where T : unmanaged
         {
             if (typeof(T) == _dtype)
                 return *((T*)Address + offset);
@@ -46,7 +46,7 @@ namespace NumSharp.Backends
         ///     bool, the real part of a complex value). A text storage stores the value's <c>str()</c> through its setitem.
         /// </remarks>
         [MethodImpl(Inline)]
-        internal unsafe void WriteAs<T>(T value, long offset) where T : unmanaged
+        private unsafe void WriteAs<T>(T value, long offset) where T : unmanaged
         {
             if (typeof(T) == _dtype)
             {

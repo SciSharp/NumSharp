@@ -54,46 +54,46 @@ namespace NumSharp.Backends
         internal const int OpOut = 0;
 
         /// <summary>Operand index of the input being reduced.</summary>
-        internal const int OpIn = 1;
+        private const int OpIn = 1;
 
         /// <summary>Operand index of the <c>where=</c> mask (present only when <see cref="NOp"/> is 3).</summary>
-        internal const int OpMask = 2;
+        private const int OpMask = 2;
 
         /// <summary>Operand count: 2 without a mask, 3 with one.</summary>
-        internal int NOp;
+        private int NOp;
 
         /// <summary>Iteration rank after coalescing (at least 1 — NumPy keeps one axis even for a 0-d operand).</summary>
-        internal int NDim;
+        private int NDim;
 
         /// <summary>Iteration extents after coalescing, innermost first (<see cref="NDim"/> entries are valid).</summary>
-        internal long[] Shape;
+        private long[] Shape;
 
         /// <summary>
         ///     Per operand, the element stride along each coalesced iteration axis (innermost first), into the operand's ARRAY
         ///     (for the out: the given out, or the allocated result laid out by <see cref="ResultStrides"/>).
         /// </summary>
-        internal long[][] Strides;
+        private long[][] Strides;
 
         /// <summary>Total iteration size (the product of <see cref="Shape"/>; 0 for an empty iteration).</summary>
         internal long IterSize;
 
         /// <summary>Elements of one core: the product of the extents below <see cref="OuterDim"/>.</summary>
-        internal long CoreSize;
+        private long CoreSize;
 
         /// <summary>The buffering setup's outer dimension (NumPy's <c>outerdim</c>).</summary>
-        internal int OuterDim;
+        private int OuterDim;
 
         /// <summary>Elements one fill may cover (NumPy's <c>buffersize</c> after the setup: a multiple of <see cref="CoreSize"/>).</summary>
-        internal long BufferSize;
+        private long BufferSize;
 
         /// <summary>True when the reduce double loop runs: each fill is cut into one call per core.</summary>
-        internal bool UsingReduce;
+        private bool UsingReduce;
 
         /// <summary>Per operand: copied into a buffer (cast, or not single-strided over the core).</summary>
-        internal bool[] Buffered;
+        private bool[] Buffered;
 
         /// <summary>Per operand: iterated as a reduce operand in reduce mode (its pointer repeats or steps per core).</summary>
-        internal bool[] IsReduceOp;
+        private bool[] IsReduceOp;
 
         /// <summary>
         ///     Per operand, the stride a call sees: the array's innermost stride when unbuffered, 1 or 0 (in buffer elements)
@@ -102,7 +102,7 @@ namespace NumSharp.Backends
         internal long[] InnerStride;
 
         /// <summary>Per operand, the advance from one core's call to the next in reduce mode (array or buffer elements).</summary>
-        internal long[] ReduceOuterStride;
+        private long[] ReduceOuterStride;
 
         /// <summary>The result's dims in result-axis order (the keepdims shape when keepdims is set).</summary>
         internal long[] ResultDims;

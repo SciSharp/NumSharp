@@ -95,7 +95,7 @@ namespace NumSharp.Backends
         ///     where NumPy's sort compares an NA (<see cref="UniqueVString"/>).</exception>
         /// <exception cref="NotSupportedException">A dtype no route serves (none of the 15 numeric dtypes or the three
         ///     text dtypes reaches it).</exception>
-        internal NDArray[] UniqueCompute(
+        private NDArray[] UniqueCompute(
             NDArray a,
             bool return_index,
             bool return_inverse = false,
@@ -165,7 +165,7 @@ namespace NumSharp.Backends
         ///     bounds for array of dimension 1</c>; a 0-d array refuses every axis).</exception>
         /// <exception cref="TypeError">A <c>StringDType</c> array of two or more dimensions with an axis (see
         ///     <see cref="ThrowIfVStringUnique"/>).</exception>
-        internal static void ThrowIfTextUnique(NDArray a, int? axis)
+        private static void ThrowIfTextUnique(NDArray a, int? axis)
         {
             // StringDType first: IsString refuses it loudly (its callers are fixed-width routes).
             if (Backends.Strings.NDStringUfuncs.IsVString(a))

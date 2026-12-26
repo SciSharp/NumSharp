@@ -133,7 +133,7 @@ namespace NumSharp.Statistics
         ///     same choice as NumSharp's other C-undefined conversions.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static long ToIntp(double x)
+        private static long ToIntp(double x)
             => x >= IntpMinAsDouble && x < IntpLimitAsDouble ? (long)x : long.MinValue;
 
         /// <summary>
@@ -211,7 +211,7 @@ namespace NumSharp.Statistics
         ///     <c>n - 1</c> overflows it).</returns>
         /// <exception cref="ArgumentOutOfRangeException">A selection method (those take an index, see
         ///     <see cref="TakeIndex{TQ}"/>).</exception>
-        internal static double VirtualIndex<TQ>(QuantileMethod method, long n, double q) where TQ : unmanaged
+        private static double VirtualIndex<TQ>(QuantileMethod method, long n, double q) where TQ : unmanaged
         {
             switch (method)
             {
@@ -300,7 +300,7 @@ namespace NumSharp.Statistics
         /// <param name="next">The next index.</param>
         /// <param name="t">The interpolation weight.</param>
         /// <param name="oneMinusT"><c>1 - t</c>.</param>
-        internal static void NeighboursFrom<TQ>(QuantileMethod method, long n, double virtualIndex, bool inexact,
+        private static void NeighboursFrom<TQ>(QuantileMethod method, long n, double virtualIndex, bool inexact,
             out long previous, out long next, out double t, out double oneMinusT) where TQ : unmanaged
         {
             // _get_indexes: floor(vi) and floor(vi) + 1 (in q's dtype), then the three overrides in NumPy's order — the

@@ -1383,7 +1383,7 @@ namespace NumSharp
         ///     scalars</c>).</exception>
         /// <exception cref="ValueError">An array with dimensions written into a stored 0-d fill (<c>setting an array element
         ///     with a sequence.</c>; text: without the period), or one a stored N-d fill cannot broadcast.</exception>
-        internal NDArray ResolveFillAssignment(object value)
+        private NDArray ResolveFillAssignment(object value)
         {
             // `target = _check_fill_value(value, self.dtype)`: a value converted to the data dtype; for None, the default at
             // its OWN dtype (int64 999999 for int8 data, `np.array('N/A')` at <U3 for <U2 data).
@@ -2085,7 +2085,7 @@ namespace NumSharp
         /// <remarks>The new mask is a FIELD store, so it is detached from every ambient scope
         /// (<see cref="MaskedArrayModule.Own"/>): it must live as long as this array, not as long as whichever
         /// scope happened to be open when the first masking write arrived.</remarks>
-        internal void EnsureMask()
+        private void EnsureMask()
         {
             if (_mask is null)
                 // DIMENSIONS only, never _data.Shape: a strided/offset _data view carries strides + a
@@ -5283,7 +5283,7 @@ namespace NumSharp
         /// <param name="scope">The method's open scope.</param>
         /// <param name="results">The masked arrays being returned.</param>
         /// <returns><paramref name="results"/>, unchanged.</returns>
-        internal static NDMaskedArray[] Yield(NDScope scope, NDMaskedArray[] results)
+        private static NDMaskedArray[] Yield(NDScope scope, NDMaskedArray[] results)
         {
             if (results is not null)
                 for (int i = 0; i < results.Length; i++)

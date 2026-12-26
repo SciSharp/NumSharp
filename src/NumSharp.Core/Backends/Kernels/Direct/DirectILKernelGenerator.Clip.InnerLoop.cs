@@ -278,7 +278,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="hi">The upper bound of this element's inner-loop call.</param>
         /// <returns>The clipped element; a tie with a bound keeps the element (its signed zero).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatClipConst(float x, float lo, float hi)
+        private static float FloatClipConst(float x, float lo, float hi)
         {
             if (float.IsNaN(lo)) return lo;
             if (float.IsNaN(hi)) return hi;
@@ -293,7 +293,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="hi">The upper bound of this element's inner-loop call.</param>
         /// <returns>The clipped element; a tie with a bound keeps the element (its signed zero).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleClipConst(double x, double lo, double hi)
+        private static double DoubleClipConst(double x, double lo, double hi)
         {
             if (double.IsNaN(lo)) return lo;
             if (double.IsNaN(hi)) return hi;

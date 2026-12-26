@@ -178,7 +178,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="name">The name, or null (strict).</param>
         /// <returns>The inline class.</returns>
-        internal static NDErrorHandler Classify(string name) => name switch
+        private static NDErrorHandler Classify(string name) => name switch
         {
             null or "strict" => NDErrorHandler.Strict,
             "surrogateescape" => NDErrorHandler.SurrogateEscape,
@@ -242,16 +242,16 @@ namespace NumSharp.Backends.Strings
         internal static readonly NDCodec Utf8 = new NDCodec(PythonCodecKind.Utf8, null);
 
         /// <summary>The Latin-1 codec (the <c>latin1</c> fast path, the <c>latin_1</c> module).</summary>
-        internal static readonly NDCodec Latin1 = new NDCodec(PythonCodecKind.Latin1, null);
+        private static readonly NDCodec Latin1 = new NDCodec(PythonCodecKind.Latin1, null);
 
         /// <summary>The ASCII codec (the <c>ascii</c> fast path, the <c>ascii</c> module).</summary>
-        internal static readonly NDCodec Ascii = new NDCodec(PythonCodecKind.Ascii, null);
+        private static readonly NDCodec Ascii = new NDCodec(PythonCodecKind.Ascii, null);
 
         /// <summary>UTF-16 with a BOM (the <c>utf16</c> fast path, the <c>utf_16</c> module).</summary>
-        internal static readonly NDCodec Utf16 = new NDCodec(PythonCodecKind.Utf16, null);
+        private static readonly NDCodec Utf16 = new NDCodec(PythonCodecKind.Utf16, null);
 
         /// <summary>UTF-32 with a BOM (the <c>utf32</c> fast path, the <c>utf_32</c> module).</summary>
-        internal static readonly NDCodec Utf32 = new NDCodec(PythonCodecKind.Utf32, null);
+        private static readonly NDCodec Utf32 = new NDCodec(PythonCodecKind.Utf32, null);
 
         /// <summary>One codec per <c>encodings</c> module, created at its first lookup (a charmap builds its tables once).</summary>
         private static readonly ConcurrentDictionary<string, NDCodec> ByModule = new ConcurrentDictionary<string, NDCodec>(StringComparer.Ordinal)
@@ -362,7 +362,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="cp">The code point.</param>
         /// <returns>The byte, or -1.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal int CharmapByte(uint cp)
+        private int CharmapByte(uint cp)
         {
             if (cp > 0xFFFF)
                 return -1;
@@ -378,7 +378,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="b">The byte.</param>
         /// <returns>The code point.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal uint CharmapPoint(byte b) => _decodeTable[b];
+        private uint CharmapPoint(byte b) => _decodeTable[b];
 
         /// <summary>
         ///     Builds the encode map at the first encode: the inverse of the decoding table, a later byte overwriting an

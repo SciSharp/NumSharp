@@ -39,7 +39,7 @@ namespace NumSharp.Backends.Kernels
         /// when the path is not served (falls to emitted IL). The lambdas close over the
         /// op; the comparison cache stores one delegate per key, so the capture is one-time.
         /// </summary>
-        internal static unsafe ComparisonKernel TryGetHalfComparisonKernel(ComparisonOp op, ExecutionPath path)
+        private static unsafe ComparisonKernel TryGetHalfComparisonKernel(ComparisonOp op, ExecutionPath path)
         {
             switch (path)
             {
@@ -314,7 +314,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>Scalar lane comparison — the exact NumPy npy_half comparator on bits (a is in1).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static byte HalfCompareBits(ushort a, ushort b, ComparisonOp op)
+        private static byte HalfCompareBits(ushort a, ushort b, ComparisonOp op)
         {
             bool anyNaN = (a & 0x7FFF) > 0x7C00 || (b & 0x7FFF) > 0x7C00;
             bool bothZero = ((a | b) & 0x7FFF) == 0;

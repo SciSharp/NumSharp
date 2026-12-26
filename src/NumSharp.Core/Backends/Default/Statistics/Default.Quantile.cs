@@ -245,7 +245,7 @@ namespace NumSharp.Backends
         ///     complex data, a decimal out; never np.median / np.nanmedian): an <paramref name="out"/> of another shape than
         ///     the result.</exception>
         [NDScoped]
-        internal NDArray QuantileCompute(
+        private NDArray QuantileCompute(
             NDArray a, double[] q, int[] axisArr, NDArray @out,
             bool overwrite_input, QuantileMethod method, bool keepdims, bool qIsScalar,
             bool emptyReturnsNaN = false, bool ignoreNaN = false, bool allowBooleanContinuous = false,
@@ -1059,7 +1059,7 @@ namespace NumSharp.Backends
         ///     summary).</param>
         /// <returns>The result's dtype (the lerp's dtype for an interpolating method).</returns>
         /// <exception cref="NotSupportedException">A dtype the engine has no rule for.</exception>
-        internal static NPTypeCode ResolveOutputDtype(NPTypeCode inTc, QuantileMethod method, bool weakQ,
+        private static NPTypeCode ResolveOutputDtype(NPTypeCode inTc, QuantileMethod method, bool weakQ,
             NPTypeCode qType = NPTypeCode.Double, bool integerWeight = false)
         {
             if (IsDiscrete(method))
@@ -1321,7 +1321,7 @@ namespace NumSharp.Backends
         /// <returns>The normalized axes in input order (empty for an empty tuple).</returns>
         /// <exception cref="AxisError">An axis is out of range.</exception>
         /// <exception cref="ValueError">An axis appears twice ("repeated axis" — NumPy passes no argname here).</exception>
-        internal static int[] NormalizeAxes(int[] axes, int ndim)
+        private static int[] NormalizeAxes(int[] axes, int ndim)
         {
             if (axes.Length == 0) return Array.Empty<int>();
             return Shape.normalize_axis_tuple(axes, ndim);
@@ -1338,7 +1338,7 @@ namespace NumSharp.Backends
         /// <param name="qNdim">How many leading axes of <paramref name="result"/> are q's.</param>
         /// <returns>A view of <paramref name="result"/> (its new axes of stride 0, NumPy's newaxis; owndata False), or
         ///     <paramref name="result"/> itself.</returns>
-        internal static NDArray ApplyKeepdims(NDArray result, NDArray source, int[] axisArr, bool keepdims, int qNdim)
+        private static NDArray ApplyKeepdims(NDArray result, NDArray source, int[] axisArr, bool keepdims, int qNdim)
         {
             if (!keepdims) return result;
 
@@ -1396,7 +1396,7 @@ namespace NumSharp.Backends
         /// <returns>The view of <paramref name="out"/>.</returns>
         /// <exception cref="IndexError">An out of fewer dimensions than the data (NumPy's <c>too many indices for array:
         ///     array is 1-dimensional, but 2 were indexed</c>), or an empty axis where a reduced axis is taken at 0.</exception>
-        internal static NDArray KeepdimsOutTarget(NDArray @out, int nd, int[] reduced)
+        private static NDArray KeepdimsOutTarget(NDArray @out, int nd, int[] reduced)
         {
             var index = new Slice[1 + nd];
             index[0] = Slice.Ellipsis;

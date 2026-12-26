@@ -941,7 +941,7 @@ namespace NumSharp.Backends.Kernels
         /// accumulator moves, lowest-index horizontal reduce).
         /// </remarks>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static unsafe long ArgMaxInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
+        private static unsafe long ArgMaxInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
         {
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
@@ -1018,7 +1018,7 @@ namespace NumSharp.Backends.Kernels
         /// <returns>The first index of the minimum; -1 for an empty input, 0 for a single element.</returns>
         /// <remarks>Same tie rule as <see cref="ArgMaxInt64Tournament{T}"/>.</remarks>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static unsafe long ArgMinInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
+        private static unsafe long ArgMinInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
         {
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;

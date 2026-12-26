@@ -85,7 +85,7 @@ namespace NumSharp.Backends.Kernels
         /// first-zero sign). <paramref name="n"/> must be ≥ 1.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe ushort HalfMaxBitsContiguous(ushort* p, long n)
+        private static unsafe ushort HalfMaxBitsContiguous(ushort* p, long n)
             => HalfMinMaxBitsCore(p, n, isMin: false, reverse: false);
 
         /// <summary>
@@ -94,7 +94,7 @@ namespace NumSharp.Backends.Kernels
         /// first-zero sign). <paramref name="n"/> must be ≥ 1.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe ushort HalfMinBitsContiguous(ushort* p, long n)
+        private static unsafe ushort HalfMinBitsContiguous(ushort* p, long n)
             => HalfMinMaxBitsCore(p, n, isMin: true, reverse: false);
 
         /// <summary>
@@ -187,13 +187,13 @@ namespace NumSharp.Backends.Kernels
         /// keyMax ≥ key(-inf) = 0x03ff — keyMax below that ⟺ no finite element existed.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe ushort HalfNanMaxBitsContiguous(ushort* p, long n)
+        private static unsafe ushort HalfNanMaxBitsContiguous(ushort* p, long n)
             => HalfNanMinMaxBitsCore(p, n, isMin: false, reverse: false);
 
         /// <summary>NaN-skipping min twin (<c>nanmin</c> == <c>fmin.reduce</c>): NaN lanes
         /// blend to key 0xFFFF; keyMin above key(+inf) = 0xfc00 ⟺ all-NaN.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe ushort HalfNanMinBitsContiguous(ushort* p, long n)
+        private static unsafe ushort HalfNanMinBitsContiguous(ushort* p, long n)
             => HalfNanMinMaxBitsCore(p, n, isMin: true, reverse: false);
 
         /// <summary>

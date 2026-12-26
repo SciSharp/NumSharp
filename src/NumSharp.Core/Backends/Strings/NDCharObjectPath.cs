@@ -89,7 +89,7 @@ namespace NumSharp.Backends.Strings
         ///     NumPy 2.4.2's TypeError when <c>_to_bytes_or_str_array</c> calls <c>ObjectDType(n)</c> for an object
         ///     <c>seq</c> (a dtype class cannot be instantiated with arguments).
         /// </summary>
-        internal const string ObjectDTypeText = "currently only the no-argument instantiation is supported; use `np.dtype` instead.";
+        private const string ObjectDTypeText = "currently only the no-argument instantiation is supported; use `np.dtype` instead.";
 
         /// <summary>CPython's OverflowError of <c>PyLong_AsSsize_t</c>.</summary>
         private const string SsizeOverflowText = "Python int too large to convert to C ssize_t";
@@ -574,7 +574,7 @@ namespace NumSharp.Backends.Strings
             internal readonly VStringParameters Params;
 
             /// <summary>An object operand's elements.</summary>
-            internal readonly object[] Objects;
+            private readonly object[] Objects;
 
             /// <summary>
             ///     The pool buffer behind <see cref="_points"/> (a NumSharp array, so the scratch comes from and returns to the

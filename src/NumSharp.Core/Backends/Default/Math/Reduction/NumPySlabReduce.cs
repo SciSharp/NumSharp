@@ -191,7 +191,7 @@ namespace NumSharp.Backends
         /// <returns>False when a sum is NaN: which one is for a loop with NumPy's order of operands to say.</returns>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static bool Sum<T>(T* x, long rows, long step, int columns, T* sums) where T : unmanaged, IBinaryFloatingPointIeee754<T>
+        private static bool Sum<T>(T* x, long rows, long step, int columns, T* sums) where T : unmanaged, IBinaryFloatingPointIeee754<T>
         {
             // The widest register that the columns fill; the last one overlaps the one before, so no number outside the row is read.
             if (columns >= Vector256<T>.Count)

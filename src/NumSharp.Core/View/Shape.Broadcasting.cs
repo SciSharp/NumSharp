@@ -386,7 +386,7 @@ namespace NumSharp
         ///     axis of a length other than 1 differs from the target's (<c>operands could not be broadcast together with
         ///     remapped shapes [original-&gt;remapped]: (2,3)  and requested shape (4,3)</c>): NumPy's texts, checked before any
         ///     shape is built (<see cref="ValidateBroadcastTo"/>).</exception>
-        internal static Shape BroadcastTo(Shape from, Shape against)
+        public static Shape BroadcastTo(Shape from, Shape against)
         {
             ValidateBroadcastTo(from, against);
             return Broadcast(from, against).LeftShape;
@@ -592,7 +592,7 @@ namespace NumSharp
         ///     (<c>Mismatch is between arg 0 with shape (4,) and arg 3 with shape (5,).</c> for the 67th operand).
         ///     </para>
         /// </remarks>
-        internal static Shape BroadcastShape(params Shape[] shapes)
+        public static Shape BroadcastShape(params Shape[] shapes)
         {
             // b = np.broadcast(*args[:64])
             int count = shapes?.Length ?? 0;

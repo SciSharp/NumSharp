@@ -109,7 +109,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="inexact">1 when the data is a float array (a NaN virtual index then reads the last element).</param>
         /// <param name="raw">Receives 2 * <paramref name="nQs"/> raw indexes.</param>
         /// <param name="weight">Receives 2 * <paramref name="nQs"/> weights.</param>
-        internal unsafe delegate void QuantilePlanBuilder(int methodInt, long n, double* q, int nQs, int inexact,
+        private unsafe delegate void QuantilePlanBuilder(int methodInt, long n, double* q, int nQs, int inexact,
             long* raw, double* weight);
 
         internal readonly struct QuantileKey : IEquatable<QuantileKey>
@@ -399,7 +399,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="inexact">1 when the data is a float array.</param>
         /// <param name="raw">Receives the raw indexes (2 per quantile).</param>
         /// <param name="weight">Receives the weights (2 per quantile).</param>
-        internal static unsafe void BuildQuantilePlan<TQ>(int methodInt, long n, double* q, int nQs, int inexact,
+        private static unsafe void BuildQuantilePlan<TQ>(int methodInt, long n, double* q, int nQs, int inexact,
             long* raw, double* weight) where TQ : unmanaged
         {
             var method = (QuantileMethod)methodInt;
@@ -484,7 +484,7 @@ namespace NumSharp.Backends.Kernels
         ///     <see cref="Quantile"/>).</exception>
         /// <exception cref="OverflowError">The nan path with an integer q: NumPy refuses the index arithmetic for this
         ///     row's NaN-free length (see <see cref="QuantileIndexes.IntegerPlan{TQ}"/>).</exception>
-        internal static unsafe void ProcessQuantileRow<T, TOut, TM, TQ>(
+        private static unsafe void ProcessQuantileRow<T, TOut, TM, TQ>(
             void* srcRow, void* scratchBase, int n,
             int* kSorted, int nKs, int* cellIndex, double* cellWeight,
             double* q, int nQs,

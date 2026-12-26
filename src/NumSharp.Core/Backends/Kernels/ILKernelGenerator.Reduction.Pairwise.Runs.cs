@@ -59,7 +59,7 @@ namespace NumSharp.Backends.Kernels
         ///     The element step a per-kind pairwise fold walks. The value IS the step in elements, which the IL uses
         ///     directly for its scalar tails and its recursion offsets.
         /// </summary>
-        internal enum PairwiseRunKind
+        private enum PairwiseRunKind
         {
             /// <summary>Stride +1: plain vector loads.</summary>
             Contiguous = 1,
@@ -79,7 +79,7 @@ namespace NumSharp.Backends.Kernels
         ///     self-recursion) stay alive for the life of the process — a DynamicMethod referenced only from another
         ///     DynamicMethod's IL is otherwise collectable.
         /// </summary>
-        internal static readonly ConcurrentDictionary<(NPTypeCode Type, PairwiseRunKind Kind), DynamicMethod> _pwRunFolds = new();
+        private static readonly ConcurrentDictionary<(NPTypeCode Type, PairwiseRunKind Kind), DynamicMethod> _pwRunFolds = new();
 
         /// <summary>
         ///     Whether the reversed / stride-2 real folds can be emitted on this host: they are written against AVX2's

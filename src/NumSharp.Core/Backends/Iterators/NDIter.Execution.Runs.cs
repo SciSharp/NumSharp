@@ -588,7 +588,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <returns>False when it shares no memory with an input, or lies exactly as the input does. True as soon as the ranges the
         ///     two span meet, also where the elements lie between each other.</returns>
-        internal bool OutputSharesMemory()
+        private bool OutputSharesMemory()
         {
             int nop = _state->NOp, ndim = _state->NDim, output = nop - 1;
             void** first = GetDataPtrArray();

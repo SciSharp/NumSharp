@@ -1161,7 +1161,7 @@ namespace NumSharp.Utilities
         /// <c>a + a</c> quiets a signalling NaN exactly as the hardware does.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static double AddKeepFirstNaN(double a, double b)
+        private static double AddKeepFirstNaN(double a, double b)
         {
             double r = a + b;
             if (double.IsNaN(a))
@@ -1178,7 +1178,7 @@ namespace NumSharp.Utilities
         /// <returns><c>a * b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
         /// <remarks>See <see cref="AddKeepFirstNaN"/>; <c>a + a</c> is the quieting operation for a NaN <paramref name="a"/>.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static double MulKeepFirstNaN(double a, double b)
+        private static double MulKeepFirstNaN(double a, double b)
         {
             double r = a * b;
             if (double.IsNaN(a))

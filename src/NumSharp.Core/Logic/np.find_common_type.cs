@@ -167,10 +167,10 @@ namespace NumSharp
 
         #endregion
 
-        internal static readonly FrozenDictionary<(Type, Type), Type> _typemap_arr_arr;
+        private static readonly FrozenDictionary<(Type, Type), Type> _typemap_arr_arr;
         internal static readonly FrozenDictionary<(NPTypeCode, NPTypeCode), NPTypeCode> _nptypemap_arr_arr;
-        internal static readonly FrozenDictionary<(Type, Type), Type> _typemap_arr_scalar;
-        internal static readonly FrozenDictionary<(NPTypeCode, NPTypeCode), NPTypeCode> _nptypemap_arr_scalar;
+        private static readonly FrozenDictionary<(Type, Type), Type> _typemap_arr_scalar;
+        private static readonly FrozenDictionary<(NPTypeCode, NPTypeCode), NPTypeCode> _nptypemap_arr_scalar;
 
         [SuppressMessage("ReSharper", "UseObjectOrCollectionInitializer")]
         static np()

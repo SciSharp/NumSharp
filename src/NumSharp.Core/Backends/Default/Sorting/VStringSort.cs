@@ -98,32 +98,32 @@ namespace NumSharp.Backends.Sorting
         ///     Test hook: lines whose default argsort ran NumPy's introsort port (ties present). A plain counter, not
         ///     synchronized: tests read the difference around calls they make on one thread.
         /// </summary>
-        internal static long PortRuns;
+        private static long PortRuns;
 
         /// <summary>Test hook: lines whose default argsort was answered by the stable order (no tie, or at most 16
         ///     elements). See <see cref="PortRuns"/>.</summary>
-        internal static long ShortcutRuns;
+        private static long ShortcutRuns;
 
         /// <summary>Test hook: lexsort lines that ran NumPy's timsort port (two or more NaN-like NAs). See
         ///     <see cref="PortRuns"/>.</summary>
-        internal static long TimPortRuns;
+        private static long TimPortRuns;
 
         /// <summary>Test hook: block-kernel calls the line driver made (one per run of lines). See <see cref="PortRuns"/>.</summary>
-        internal static long BlockCalls;
+        private static long BlockCalls;
 
         /// <summary>
         ///     Test hook: when true, the default argsort runs NumPy's introsort port even when the stable order is the answer
         ///     (no tie, or a short line); the permutation is the same. Process-wide; set it only from single-threaded test
         ///     code and restore it in a <c>finally</c>.
         /// </summary>
-        internal static bool ShortcutDisabled;
+        private static bool ShortcutDisabled;
 
         /// <summary>
         ///     Test hook: when true, a lexsort line runs NumPy's timsort port whatever its NAs (the stable radix gives the
         ///     same permutation without two NaN-like NAs). Process-wide; set it only from single-threaded test code and
         ///     restore it in a <c>finally</c>.
         /// </summary>
-        internal static bool TimShortcutDisabled;
+        private static bool TimShortcutDisabled;
 
         /// <summary>A static empty text (a non-null pointer to nothing), for the NA of a one-element line, never compared.</summary>
         /// <remarks>The allocator's one shared constant (<see cref="VStringAllocator.EmptyString"/>, NumPy's
@@ -305,7 +305,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="offset">The window's first byte.</param>
         /// <returns>The key (0 when the text ends before the window).</returns>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static ulong KeyAt(byte* buf, long size, long offset)
+        private static ulong KeyAt(byte* buf, long size, long offset)
         {
             long left = size - offset;
             if (left >= 8)
@@ -354,7 +354,7 @@ namespace NumSharp.Backends.Sorting
         ///     (NumPy 2.5's <c>memcmp</c> compares every byte, so no NUL ends the comparison early; NumPy 2.4's <c>strncmp</c>
         ///     needed a comparison prefix cut at the first NUL here).</remarks>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static int CompareFrom(byte* a, long sa, byte* b, long sb, long from)
+        private static int CompareFrom(byte* a, long sa, byte* b, long sb, long from)
         {
             long common = Math.Min(sa, sb) - from;
             if (common > 0)

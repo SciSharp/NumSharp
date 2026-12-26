@@ -168,7 +168,7 @@ namespace NumSharp.Backends.Kernels
         /// SIMD-optimized cumulative sum helper for same-type contiguous arrays.
         /// While scan is inherently sequential, we optimize memory access patterns.
         /// </summary>
-        internal static unsafe void CumSumHelperSameType<T>(void* input, void* output, long totalSize)
+        private static unsafe void CumSumHelperSameType<T>(void* input, void* output, long totalSize)
             where T : unmanaged, IAdditionOperators<T, T, T>
         {
             if (totalSize == 0)
@@ -204,7 +204,7 @@ namespace NumSharp.Backends.Kernels
         /// element zero before starting the loop. Multiplication by one can
         /// change its zero signs and turn an infinite part into a NaN.
         /// </remarks>
-        internal static unsafe void CumProdHelperSameType<T>(void* input, void* output, long totalSize)
+        private static unsafe void CumProdHelperSameType<T>(void* input, void* output, long totalSize)
             where T : unmanaged, IMultiplyOperators<T, T, T>, IMultiplicativeIdentity<T, T>
         {
             if (totalSize == 0)
@@ -584,7 +584,7 @@ namespace NumSharp.Backends.Kernels
         /// Axis cumulative sum helper. Computes cumsum along a specific axis.
         /// Uses optimized iteration pattern based on axis position.
         /// </summary>
-        internal static unsafe void AxisCumSumHelper<TIn, TOut>(
+        private static unsafe void AxisCumSumHelper<TIn, TOut>(
             void* input, void* output, long* inputStrides, long* shape,
             int axis, int ndim, long totalSize)
             where TIn : unmanaged

@@ -328,7 +328,7 @@ namespace NumSharp.IO
         /// <param name="descr">The parsed value of the header's <c>descr</c> key.</param>
         /// <exception cref="FormatException">The descriptor is not a valid NumPy dtype.</exception>
         /// <exception cref="NotSupportedException">A valid NumPy dtype NumSharp cannot represent.</exception>
-        internal static DtypeInfo DescrToDtype(object descr)
+        private static DtypeInfo DescrToDtype(object descr)
         {
             // A list of field tuples is a structured (record) dtype; a tuple is a subarray dtype. Both
             // are valid NumPy and both are out of scope, so report them precisely rather than as
@@ -1198,7 +1198,7 @@ namespace NumSharp.IO
         // shape-less create branch and dies there; only the no-'w' spellings reach memmap and alias cleanly.
         // We match the errors but — unlike NumPy's 'w+', which opens 'w+b' and TRUNCATES the file before
         // failing — decline to reproduce that data loss: the exception is identical, the file is untouched.
-        internal static string ResolveMmapMode(string mode)
+        private static string ResolveMmapMode(string mode)
         {
             if (mode == null) throw new ArgumentNullException(nameof(mode));
 
@@ -1383,7 +1383,7 @@ namespace NumSharp.IO
         /// <param name="what">What is being read, for the EOF text.</param>
         /// <returns>The bytes.</returns>
         /// <exception cref="FormatException">The stream ends first.</exception>
-        internal static byte[] ReadBytes(Stream stream, long count, string what)
+        private static byte[] ReadBytes(Stream stream, long count, string what)
         {
             if (count == 0)
                 return Array.Empty<byte>();

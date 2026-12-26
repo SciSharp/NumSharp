@@ -64,7 +64,7 @@ namespace NumSharp.Backends
         ///     (<c>(0, 1)</c> and <c>(1, 0)</c> are one set). An empty operand gives the identity in every output (the
         ///     iterator makes no call), so a mean over an empty set of elements divides 0 by 0.
         /// </remarks>
-        internal NDArray ReduceAddOverAxes(NDArray arr, int[] axes, bool keepdims, NPTypeCode loop)
+        private NDArray ReduceAddOverAxes(NDArray arr, int[] axes, bool keepdims, NPTypeCode loop)
         {
             // One axis and every axis are add.reduce's forms np.sum already has, with NumPy's schedules (np.sum along an
             // axis, the flat sum); a 0-d operand's only tuple, (), is every axis too.
@@ -96,7 +96,7 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">A text operand (np.average answers text before it reaches here), or a
         ///     set of two axes or more in a loop <see cref="ReduceAddOverAxes"/> has no add loop for.</exception>
         /// <exception cref="OverflowException">A decimal sum leaves decimal's range.</exception>
-        internal NDArray MeanOverAxes(NDArray arr, int[] axes, bool keepdims)
+        private NDArray MeanOverAxes(NDArray arr, int[] axes, bool keepdims)
         {
             // _mean's loop: dtype is None, so float64 for an integer or bool operand and float32 for float16
             // (is_float16_result); every other dtype sums in its own loop.

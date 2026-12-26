@@ -194,7 +194,7 @@ namespace NumSharp.Backends
         /// <remarks>Shared by every 0-d nonzero refusal that can see a bool operand (np.nonzero / ndarray.nonzero /
         ///     single-argument np.where, numpy.ma's nonzero through them); the string stand-in and the object array
         ///     (<c>NDListArray</c>) are never bool and keep the short text.</remarks>
-        internal static string NonZero0dMessage(NPTypeCode dtype)
+        private static string NonZero0dMessage(NPTypeCode dtype)
             => dtype == NPTypeCode.Boolean
                 ? "Calling nonzero on 0d arrays is not allowed. Use np.atleast_1d(scalar).nonzero() instead. "
                   + "If the context of this error is of the form `arr[nonzero(cond)]`, just use `arr[cond]`."

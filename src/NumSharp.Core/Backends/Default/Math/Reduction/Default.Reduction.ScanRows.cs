@@ -42,7 +42,7 @@ namespace NumSharp.Backends
         ///     complex keep their per-position kernels (complex128's product follows NumPy's contracted loop_scalar form,
         ///     which a component-wise vector product would not).</para>
         /// </remarks>
-        internal unsafe bool TryScanRows(NDArray input, int axis, NPTypeCode retType, Shape layout, bool multiply, out NDArray result)
+        private unsafe bool TryScanRows(NDArray input, int axis, NPTypeCode retType, Shape layout, bool multiply, out NDArray result)
         {
             result = null;
             var tc = input.GetTypeCode;

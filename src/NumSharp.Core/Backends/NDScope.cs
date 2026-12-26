@@ -87,7 +87,7 @@ namespace NumSharp
         ///     <see cref="Dispose"/> refused can still sit on top of this thread's chain; it is skipped (and popped, see
         ///     <see cref="SkipRefused"/>), so nothing reads it as open.
         /// </summary>
-        internal static NDScope Current
+        private static NDScope Current
         {
             get
             {

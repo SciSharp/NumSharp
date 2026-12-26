@@ -509,7 +509,7 @@ namespace NumSharp.Backends
         /// <param name="out">The text output.</param>
         /// <exception cref="UFuncOutputCastingError">The cast is not same_kind (NumPy's text; every number → text cast
         ///     NumPy has is same_kind, so this guards the contract rather than a reachable case).</exception>
-        internal static void ThrowIfTextOutCastFails(string ufunc, int nout, int outIndex, NPTypeCode loop, NDArray @out)
+        private static void ThrowIfTextOutCastFails(string ufunc, int nout, int outIndex, NPTypeCode loop, NDArray @out)
         {
             DType loopDescr = loop;
             if (!DTypeCasting.CanCastTypeTo(loopDescr, @out.dtype, NPY_CASTING.NPY_SAME_KIND_CASTING))
@@ -531,7 +531,7 @@ namespace NumSharp.Backends
         /// <remarks>NumPy reads per buffer of <c>np.getbufsize()</c> elements, so an unparsable element past the first
         ///     buffer is reported after the earlier buffers were written; here the whole out is read before anything is
         ///     written (the difference needs an out of more than 8,192 elements with an unparsable one).</remarks>
-        internal static void ReadMaskedTextOut(NDArray @out, NPTypeCode loop, NDArray where)
+        private static void ReadMaskedTextOut(NDArray @out, NPTypeCode loop, NDArray where)
         {
             if (where is null || @out is null || @out.typecode != NPTypeCode.String)
                 return;

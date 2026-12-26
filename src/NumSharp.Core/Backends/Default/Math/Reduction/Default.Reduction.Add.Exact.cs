@@ -875,7 +875,7 @@ namespace NumSharp.Backends
         /// <param name="shape">The operand's shape.</param>
         /// <param name="axis">The normalized reduced axis.</param>
         /// <returns>True when no other axis has extent greater than 1 (always true for a 1-D operand).</returns>
-        internal static bool IsOnlyNonUnitAxis(Shape shape, int axis)
+        private static bool IsOnlyNonUnitAxis(Shape shape, int axis)
         {
             var dims = shape.dimensions;
             for (int d = 0; d < dims.Length; d++)

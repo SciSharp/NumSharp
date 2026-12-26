@@ -51,7 +51,7 @@ namespace NumSharp
         /// <remarks>The caller keeps <paramref name="source"/>'s buffer alive for the duration of the call (it holds the
         ///     indexed array); the stand-in copies the text and keeps no reference on that buffer. The validation runs
         ///     before any memory is taken, so a refused element leaves nothing behind.</remarks>
-        internal static unsafe NDCharArray StandIn(byte* first, StringArraySlice source, bool strip)
+        private static unsafe NDCharArray StandIn(byte* first, StringArraySlice source, bool strip)
         {
             bool unicode = source.IsUnicode;
             int kept = strip ? KeptUnits(first, source.Chars, unicode) : TrimmedUnits(first, source.Chars, unicode);
@@ -124,7 +124,7 @@ namespace NumSharp
         private sealed class StandInArena
         {
             /// <summary>The size of one block: 64 pieces of a <c>U8</c> stand-in, 256 of an <c>S8</c> one.</summary>
-            internal const int BlockBytes = 2048;
+            private const int BlockBytes = 2048;
 
             /// <summary>The widest piece cut from a block (a <c>U64</c> stand-in); a wider stand-in gets a block of its own,
             ///     so a block never wastes more than this at its end.</summary>

@@ -693,7 +693,7 @@ namespace NumSharp.Utilities
         /// overloads reach it through an AVX2 gather, which needs a raw <c>float*</c>, and pinning it
         /// once at startup is what lets them cache that pointer instead of re-pinning per call.</para>
         /// </summary>
-        internal static readonly float[] TanhLutF32 = ReinterpretToSingle(TanhLutF32Bits, pinned: true);
+        private static readonly float[] TanhLutF32 = ReinterpretToSingle(TanhLutF32Bits, pinned: true);
 
         /// <summary>The double view of <see cref="TanhLutF64Bits"/>.</summary>
         private static readonly double[] TanhLutF64 = ReinterpretToDouble(TanhLutF64Bits);

@@ -117,7 +117,7 @@ namespace NumSharp.Backends.Kernels
         // In the unary case x = 1. The reduction, lookup and error
         // bounds are the same. Math.Atan and Math.Atan2 can differ
         // on the last bit, so repair with the corresponding function.
-        internal static bool SupportsWide => Avx512DQ.IsSupported && OperatingSystem.IsLinux() && DoubleAsin.Supported;
+        private static bool SupportsWide => Avx512DQ.IsSupported && OperatingSystem.IsLinux() && DoubleAsin.Supported;
 
         // The Windows CRT atan and atan2 differ even far from a rounding
         // midpoint. Keep unary atan on its established route there.

@@ -509,7 +509,7 @@ namespace NumSharp
         /// <exception cref="ArgumentNullException"><paramref name="value"/> is <c>null</c>.</exception>
         /// <exception cref="ValueError">A ragged sequence.</exception>
         /// <exception cref="NotSupportedException">A sequence of strings or other objects.</exception>
-        internal static NDArray AsOperand(object value)
+        private static NDArray AsOperand(object value)
         {
             switch (value)
             {

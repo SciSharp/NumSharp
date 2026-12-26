@@ -987,7 +987,7 @@ namespace NumSharp.Backends.Kernels
         /// Thin wrapper around <see cref="VectorMethodCache.Container"/> preserved
         /// so the existing call sites in the partial-class files keep their shape.
         /// </summary>
-        internal static Type GetVectorContainerType() => VectorMethodCache.Container(VectorBits);
+        private static Type GetVectorContainerType() => VectorMethodCache.Container(VectorBits);
 
         /// <summary>
         /// Get the Vector{Width}&lt;T&gt; generic type.
@@ -1007,7 +1007,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Same as <see cref="GetHelper"/> but immediately closes a single generic argument.
         /// </summary>
-        internal static MethodInfo GetGenericHelper(string name, Type genericArg)
+        private static MethodInfo GetGenericHelper(string name, Type genericArg)
             => GetHelper(name).MakeGenericMethod(genericArg);
 
         #region NPTypeCode-Based IL Helpers
@@ -1581,7 +1581,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Check if type is unsigned.
         /// </summary>
-        internal static bool IsUnsigned(NPTypeCode type)
+        private static bool IsUnsigned(NPTypeCode type)
         {
             return type == NPTypeCode.Byte || type == NPTypeCode.UInt16 ||
                    type == NPTypeCode.UInt32 || type == NPTypeCode.UInt64 ||
@@ -2676,7 +2676,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="il">The IL generator; stack [T*] → [Vector{bits}&lt;T&gt;].</param>
         /// <param name="bits">The container width in bits (128/256/512).</param>
         /// <param name="clrType">The CLR element type of the vector.</param>
-        internal static void EmitVectorLoadAt(ILGenerator il, int bits, Type clrType)
+        private static void EmitVectorLoadAt(ILGenerator il, int bits, Type clrType)
         {
             // Same x86-preference rationale as EmitVectorLoad: the JIT generates ~1.8x faster code
             // for Avx/Sse loads than for the cross-platform Vector{N}.Load path.
@@ -2897,7 +2897,7 @@ namespace NumSharp.Backends.Kernels
         // (probed 2.4.2: fmax([+0],[-0]) -> -0, like maximum; NumPy's scalar fmax() differs but
         // the array loop does not). Only the NaN lanes need overriding: a NaN -> b, b NaN -> a,
         // both NaN -> b. Integer lanes have no NaN, so the bare hardware op is fmax/fmin too.
-        internal static void EmitVectorFMinOrFMax(ILGenerator il, bool isMax, NPTypeCode type)
+        private static void EmitVectorFMinOrFMax(ILGenerator il, bool isMax, NPTypeCode type)
         {
             string methodName = isMax ? "Max" : "Min";
             var clrType = GetClrType(type);
