@@ -74,6 +74,7 @@ The benchmark suite provides fair, reproducible performance comparisons between 
 | Comparison suites | **18** (the original 14 + fft, random, ndarray, api) |
 | Backend profiles | **2** — Managed C# and OpenBLAS; the complete official LinearAlgebra BDN suite runs in both, then targeted backend-only routes supplement it |
 | Complementary subsystems | **6** appended to every official run (nditer, layout, operand, cast, fusion, strings) |
+| Optional graph comparison | [graph/README.md](graph/README.md) · `python benchmark/run_benchmark.py graph` on its own or `--with-graph` on a matrix run. Shares inputs with eager NumSharp, NumPy and selected CPU peers. Every peer must pass the full output check before timing. |
 | Array Sizes | **3** cache tiers in the official run (1K / 100K / 10M); the C# project also defines Scalar/100 |
 | Convention | **NPY/NS** — ratio = NumPy_ms / NumSharp_ms, **>1 = NumSharp faster** |
 | Timing basis | **best window (min)** — each side's fastest sample per case. Min-based harnesses (NumPy op-matrix, subsystems, backends) run each case to a ~200 ms time budget (a >20 ms/call op runs exactly 100 times); the C# op-matrix keeps BenchmarkDotNet's 50 iterations. Per-case means retained in the JSON as tail diagnostics |

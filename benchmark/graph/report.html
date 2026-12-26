@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NumSharp · Expression benchmarks</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f6;color:#172d41;font:15px/1.48 system-ui,"Segoe UI",sans-serif}main{max-width:1280px;margin:auto;padding:28px 4% 44px}
+header{padding:24px 0;background:#142d43;color:#fff}header>div{max-width:1280px;margin:auto;padding:0 4%}
+h1{font-size:clamp(26px,4vw,42px);font-weight:590;letter-spacing:-.04em;line-height:1.12;margin:12px 0}header p{color:#c4d6e5;margin:6px 0}
+.eyebrow{display:flex;gap:14px;align-items:center;letter-spacing:2px;color:#7ce3ca;font-size:12px;font-weight:750;text-transform:uppercase}
+mark{background:transparent;color:#fff;letter-spacing:.3px;opacity:.84;font:13px ui-monospace,monospace;margin-left:auto}
+form,#summary{display:flex;align-items:flex-end;flex-wrap:wrap;gap:14px;margin:0 0 20px}
+label,article{flex:1 1 155px}label,small,summary{font-size:13px;font-weight:570;color:#435a70}select{display:block;width:100%;background:#fff;color:#162d40;border:1px solid #b5c6d0;border-radius:6px;padding:8px;margin-top:4px;font-size:14px}
+article,.sheet{background:white;border:1px solid #dae3ea;border-radius:10px;overflow:hidden}article{padding:14px 18px}article b{display:block;font-size:29px;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+#caption{font-size:14px;color:#455e71}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:13px;font-variant-numeric:tabular-nums}
+td,th{padding:12px 14px;border-bottom:1px solid #e5ecf1}th{background:#e6edf4;text-align:right;font-size:12px;color:#425b70}td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:white;font-weight:620}th:first-child{background:#e6edf4}tr:hover td{background:#f7faff}
+.up{color:#046652;background:#e6f7f1}.down{color:#91392a;background:#fff0e9}.missing{color:#737e88}.strong{font-weight:750}
+footer{color:#4f6274;font-size:13px;margin-top:18px}details{padding:16px 0;border-bottom:1px solid #d9e0e7}summary{cursor:pointer}
+code{font-size:13px;overflow-wrap:anywhere}small{display:block;color:#688096}a{color:#11635a}
+</style></head>
+<body>
+<header><div><div class="eyebrow">NumSharp &nbsp; / &nbsp; Exploratory CPU timings <mark id="rev"></mark></div>
+<h1>Expression graphs</h1><p id="host"></p></div></header>
+<main>
+<form id="controls">
+<label>Track<select id="track"></select></label>
+<label>Compare NDExpr with<select id="against"><option value="">Fastest of all peers</option></select></label>
+<label>Clock<select id="metric"><option value="best_ms">Best warm window</option><option value="median_ms">Median warm window</option><option value="first">Setup + first call</option></select></label>
+<label>Graph<select id="graph"><option value="">All graphs</option></select></label>
+<label>Type<select id="dtype"><option value="">Both precisions</option></select></label>
+<label>Elements<select id="size"><option value="">All sizes</option></select></label>
+</form>
+<div id="summary" aria-live="polite"></div>
+<p id="caption"></p>
+<div class="sheet scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<footer>
+<details open><summary>How to read these measurements</summary>
+<p>Each colored cell shows peer time divided by NDExpr time. Green means NDExpr was faster. The geometric mean and win count at the top use the selected peer or the fastest peer for each row. In the latter view a row needs every selected runtime. The local warm summaries exclude timings below 1 µs on either side and speedups over 20×. A dash means a missing comparison. NumExpr has no mean primitive in this suite. Only autograd runtimes compete on the gradient and SGD cases. These are local diagnostic results, with no worker1 interference verdict.</p>
+<p>The same three arrays go to every runtime. Each result is checked for shape, dtype and numerical agreement with NumPy before the warm timings. Allocation and evaluation count. File I/O and initial input conversion are outside the timer. The first call includes graph setup and may reuse code from other cases or disk caches. It does not measure a fresh process. Small margins can move on a busy host.</p></details>
+<details><summary>Formulas and software</summary><p>Affine <code>x*y+z</code> · Ratio <code>(x-y)/(x+y)</code> · Activation <code>tanh(x*y-z)</code> · Select <code>where(x&gt;y, x*z, y+z)</code> · Shared <code>p=(x*y-z)², (p+y)/(p+z)</code> · Horner <code>h=y, h=h*x+c</code> with nine alternating coefficients z, y, …, z · MSE <code>mean((x*y-z)²)</code>. The gradient case returns half the sum of squared residuals and its derivative with respect to y. SGD returns the same loss and the updated y using a step of 0.125.</p><p id="versions"></p></details>
+<p id="stamp"></p></footer>
+</main>
+<script type="application/json" id="data">__GRAPH_DATA__</script>
+<script>
+const {metadata:m,rows}=JSON.parse(document.getElementById('data').textContent);
+const get=id=>document.getElementById(id);
+const peers=Object.keys(m.versions).filter(p=>p!=='ndexpr');
+const labels={eager:'NumSharp eager',numpy:'NumPy',numexpr:'NumExpr',numba:'Numba',jax:'JAX jit',torch:'Torch eager','torch-compile':'Torch compile'};
+const number=n=>n.toLocaleString('en-US');
+get('rev').textContent=m.source.slice(0,12)+' / '+m.depth;
+get('host').textContent=m.host+' · '+m.cpu+' · '+m.platform;
+get('stamp').textContent=m.utc+' · '+m.clock+' · CPU mask '+(m.mask?'0x'+m.mask.toString(16):'unbound');
+get('versions').textContent=Object.entries(m.versions).map(([k,v])=>(labels[k]||'NDExpr')+' '+v).join(' · ');
+function choices(id,values,fmt){ for(const v of values)get(id).add(new Option(fmt(v),v)) }
+choices('against',peers,p=>labels[p]);choices('graph',m.cases,v=>v);choices('size',m.sizes,number);choices('dtype',m.dtypes,v=>v);
+const time=(d,key)=>key==='first'?d.build+d.first:d[key];
+const trackOf=r=>['gradient','sgd'].includes(r.case)?r.case:'forward';
+choices('track',[...new Set(rows.map(trackOf))],v=>({forward:'Forward',gradient:'Loss + gradient',sgd:'SGD step'})[v]);
+function trackChanged(){
+ const subset=rows.filter(r=>trackOf(r)===get('track').value);
+ get('graph').options.length=1;
+ choices('graph',[...new Set(subset.map(r=>r.case))],v=>v);
+ const available=peers.filter(p=>subset.some(r=>r.engines[p]));
+ get('against').options.length=1;
+ choices('against',available,p=>labels[p]);
+ get('against').value=available.includes('numpy')?'numpy':available[0]||'';
+}
+trackChanged();
+const duration=ms=>ms<1?(ms*1000).toFixed(2)+' µs':ms.toFixed(3)+' ms';
+function draw(){
+ const key=get('metric').value, filter=get('against').value;
+ const active=filter?[filter]:[...get('against').options].slice(1).map(o=>o.value);
+ const set=rows.filter(r=>trackOf(r)===get("track").value&&[['size',r.n],['graph',r.case],['dtype',r.dtype]].every(([id,v])=>!get(id).value||get(id).value===String(v)));
+ let ratios=[];
+ get('head').innerHTML='<tr><th>Graph</th><th>Type</th><th>Elements</th><th>NDExpr</th>'+active.map(p=>'<th>'+labels[p]+'</th>').join('')+'</tr>';
+ get('body').innerHTML=set.map(r=>{
+    const ns=time(r.engines.ndexpr,key);
+    const vals=active.map(p=>r.engines[p]?time(r.engines[p],key)/ns:null);
+    const best=vals.every(v=>v!==null)?Math.min(...vals):null;
+    if(best!==null && (key==="first" || (ns>=0.001 && best*ns>=0.001 && best<=20))) ratios.push(best);
+    return '<tr><td>'+r.case+'</td><td>'+r.dtype+'</td><td>'+number(r.n)+'</td><td class="strong">'+duration(ns)+'</td>'+
+      vals.map(v=>v===null?'<td class="missing">—</td>':'<td class="'+(v>1?'up':v<1?'down':'')+(v===best?' strong':'')+'" title="'+duration(ns*v)+'">'+v.toPrecision(3)+'×</td>').join('')+'</tr>';
+ }).join('');
+ const avg=ratios.length?Math.exp(ratios.reduce((s,r)=>s+Math.log(r),0)/ratios.length):0;
+ const info=[['Comparable graphs',ratios.length+' / '+set.length],['NDExpr wins',ratios.filter(r=>r>1).length],['Geometric mean',avg?avg.toPrecision(3)+'×':'—'],['Peer at least 2× faster',ratios.filter(r=>r<=.5).length]];
+ get('summary').innerHTML=info.map(([tag,v])=>'<article><small>'+tag+'</small><b>'+v+'</b></article>').join('');
+ get('caption').textContent=(key==='first'?'Setup and first execution in a reused process. ':'Warm execution. ')+'Ratios above 1 favor NDExpr. Hover over a ratio for the peer time.';
+}
+get('controls').onchange=e=>{if(e.target.id==='track')trackChanged();draw()};draw();
+</script>
+</body></html>

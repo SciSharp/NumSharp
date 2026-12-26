@@ -310,6 +310,13 @@ def make_snapshot(results_dir=None, snap_name=None, head=None, stage=True,
             copied.append(name)
         else:
             log(f"  [warn] missing core artifact: {name}")
+    # Graphs are opt-in and belong only to the run that measured them.
+    if results_dir and (results_dir / "graph_results.md").is_file():
+        for extension in ("md", "tsv", "json", "html"):
+            src = results_dir / ("graph_results." + extension)
+            if src.is_file():
+                shutil.copy(src, snap / src.name)
+                copied.append(src.name)
     for src in SUBSYSTEM_FILES:
         if src.exists():
             shutil.copy(src, snap / src.name)
