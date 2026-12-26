@@ -1,5 +1,7 @@
-using System.Runtime.CompilerServices;
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp
 {
@@ -273,8 +275,7 @@ namespace NumSharp
                 {
                     int c = (int)Math.Min(DrawChunk, cnt - i);
                     Bounded32Chunk(bg, vals, c, (uint)rng, useMasked, words);
-                    for (int j = 0; j < c; j++)
-                        outp[i + j] = off + vals[j];
+                    WidenAndAddLow(vals, outp + i, c, off);
                     i += c;
                 }
             }
@@ -286,10 +287,7 @@ namespace NumSharp
                     int c = (int)Math.Min(DrawChunk, cnt - i);
                     Bounded64Chunk(bg, outp + i, c, rng, useMasked, words);
                     if (off != 0)
-                    {
-                        for (int j = 0; j < c; j++)
-                            outp[i + j] += off;
-                    }
+                        AddLow(outp + i, c, off);
                     i += c;
                 }
             }
@@ -319,6 +317,8 @@ namespace NumSharp
         ///     (Lemire: the low half of <c>w * (rng + 1)</c> is at least <c>(2**32 - 1 - rng) % (rng + 1)</c> — the
         ///     <c>leftover &lt; rng_excl</c> pre-check only skips computing that threshold; masked: <c>w &amp; mask &lt;= rng</c>).
         ///     The engine is left exactly where the per-draw loop leaves it, buffered 32-bit half included.
+        ///     A value that is refused is written all the same and then written over: with a fifth of the words refused (the mask of
+        ///     100 values), a branch for each would be mispredicted that often.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void Bounded32Chunk(BitGenerator bg, uint* vals, int count, uint rng, bool useMasked, uint* words)
@@ -340,8 +340,8 @@ namespace NumSharp
                     for (int j = 0; j < k; j++)
                     {
                         uint v = words[j] & mask;
-                        if (v <= rng)
-                            vals[produced++] = v;
+                        vals[produced] = v;
+                        produced += v <= rng ? 1 : 0;
                     }
                 }
                 return;
@@ -350,14 +350,30 @@ namespace NumSharp
             uint threshold = (uint.MaxValue - rng) % rngExcl;
             while (produced < count)
             {
-                int k = count - produced;
+                int k = count - produced, j = 0;
                 bg.FillUInt32(words, k);
-                for (int j = 0; j < k; j++)
+                if (Avx2.IsSupported)
                 {
-                    ulong m = (ulong)words[j] * rngExcl;
-                    if ((uint)m >= threshold)
-                        vals[produced++] = (uint)(m >> 32);
+                    Vector256<uint> by = Vector256.Create(rngExcl), bound = Vector256.Create(threshold);
+                    for (; j <= k - 8; j += 8)
+                        if (TryEightWords(words + j, by, bound, vals + produced))
+                            produced += 8;
+                        else
+                            for (int one = j; one < j + 8; one++)
+                                produced = OneWord(words[one], rngExcl, threshold, vals, produced);
                 }
+
+                for (; j < k; j++)
+                    produced = OneWord(words[j], rngExcl, threshold, vals, produced);
+            }
+
+            // Lemire's rule for one word: the value goes behind the others, and counts if it is accepted.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static int OneWord(uint word, uint by, uint bound, uint* to, int at)
+            {
+                ulong m = (ulong)word * by;
+                to[at] = (uint)(m >> 32);
+                return at + ((uint)m >= bound ? 1 : 0);
             }
         }
 
@@ -435,10 +451,7 @@ namespace NumSharp
                 int c = (int)Math.Min(DrawChunk, cnt - i);
                 Bounded32Chunk(bg, outp + i, c, rng, useMasked, words);
                 if (off != 0)
-                {
-                    for (int j = 0; j < c; j++)
-                        outp[i + j] += off;
-                }
+                    AddLow(outp + i, c, off);
                 i += c;
             }
         }
@@ -450,9 +463,16 @@ namespace NumSharp
         /// <param name="off">Low bound.</param>
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        /// <remarks>The loops below are NumPy's, one half at a time; <see cref="FillPieces{T}"/> gives the same in a fraction of the time and
+        ///     serves every machine but big-endian ones.</remarks>
         private static unsafe void FillUInt16(BitGenerator bg, ushort* outp, long cnt, ushort off, ushort rng, bool useMasked)
         {
+            if (rng != 0 && CutsWords)
+            {
+                FillPieces(bg, outp, cnt, off, rng, useMasked);
+                return;
+            }
+
             uint buf = 0;
             int bcnt = 0;
             if (rng == 0)
@@ -487,9 +507,15 @@ namespace NumSharp
         /// <param name="off">Low bound.</param>
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        /// <remarks>The loops below are NumPy's, one byte at a time (see <see cref="FillUInt16"/>).</remarks>
         private static unsafe void FillUInt8(BitGenerator bg, byte* outp, long cnt, byte off, byte rng, bool useMasked)
         {
+            if (rng != 0 && CutsWords)
+            {
+                FillPieces(bg, outp, cnt, off, rng, useMasked);
+                return;
+            }
+
             uint buf = 0;
             int bcnt = 0;
             if (rng == 0)
@@ -528,6 +554,12 @@ namespace NumSharp
         /// <param name="rng">Closed-interval range (0 or 1).</param>
         private static unsafe void FillBool(BitGenerator bg, byte* outp, long cnt, byte off, byte rng)
         {
+            if (rng != 0 && CutsWords)
+            {
+                FillBits(bg, outp, cnt);
+                return;
+            }
+
             uint buf = 0;
             int bcnt = 0;
             for (long i = 0; i < cnt; i++)
