@@ -251,8 +251,16 @@ namespace NumSharp.Backends
                 // A plain sum from zero over many dense float32 or float64 rows: eight at a time, each in the order of the loops
                 // below (NumPyRowReduce.cs).
                 if (multiply || @out is not null || mask is not null || inT != loop || *(long*)seed != 0
-                    || !NumPyRowReduce.TrySum(input, result, flags, keepdims))
+                    || !(NumPyRowReduce.TrySum(input, result, flags, keepdims) || NumPySlabReduce.TrySum(input, result, flags, keepdims)))
                 {
+                    // Several axes from zero, where one after the other gives the same: Default.Reduction.Add.Stages.cs.
+                    if (!multiply && @out is null && mask is null && *(long*)seed == 0 && TrySumInStages(input, result, flags, keepdims, loop))
+                    {
+                        var staged = result;
+                        result = null;   // handed to the caller: not disposed below
+                        return staged.ndim == 0 ? staged.PyArray_Return() : staged;
+                    }
+
                     using (var init = NewArray(loop, Shape.Scalar, false))
                     {
                         Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());

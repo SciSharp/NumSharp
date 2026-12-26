@@ -13,6 +13,10 @@ using System.Runtime.Intrinsics.X86;
 // other maximum is the same number in whatever order the elements are compared. So eight rows are compared side by side in the order that
 // is fastest, and the rows whose result is a zero, and every row of a group that holds a NaN, are reduced once more, each alone, in NumPy's
 // order.
+//
+// Rows of a FEW elements that are reduced across the rows (np.max(x, axis=0) of a narrow matrix) get their speed the other way round: as many
+// of them as make two kilobytes are one row to the vectors, and the group's own rows are compared at the end. A NaN in the result, or a zero
+// while the operand holds negative zeros, sends the slab back to the loop with NumPy's order.
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -47,6 +51,95 @@ namespace NumSharp.Backends
             NumPyRowReduce.Run<T, RowExtremes<T, TLane>>(x, o, walk, length);
             NumPyRowReduce.Runs++;
             return true;
+        }
+
+        /// <summary>The bytes of a wide row that <see cref="TryReduceGroupedRows{T,TLane}"/> makes of narrow ones.</summary>
+        private const int GroupBytes = 2048;
+
+        /// <summary>
+        ///     The extremes of the columns of a dense slab whose rows are narrow, a group of rows at a time: the same bits as one row after the
+        ///     other, whose loop has a call and mostly single elements for each of them.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TLane">The lane rule.</typeparam>
+        /// <param name="o">Receives an extreme per column, side by side.</param>
+        /// <param name="x">The first element; row lies behind row.</param>
+        /// <param name="rows">The rows.</param>
+        /// <param name="columns">The columns.</param>
+        /// <returns>False for rows of 64 bytes and more, for few rows, for the rules that skip NaN, and when a result is a NaN or a zero whose
+        ///     sign the order decides. What <paramref name="o"/> holds then is to be overwritten.</returns>
+        private static unsafe bool TryReduceGroupedRows<T, TLane>(T* o, T* x, long rows, long columns) where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+        {
+            bool inexact = typeof(T) == typeof(float) || typeof(T) == typeof(double);
+            long group = columns * sizeof(T) < 64 ? GroupBytes / (columns * sizeof(T)) : 0;
+            if (group == 0 || rows < 4 * group || inexact && !TLane.PropagatesNaN || NumPySlabReduce.Disabled)
+                return false;
+            long wide = group * columns, many = rows / group, k = 1;
+            T* parts = stackalloc T[GroupBytes / sizeof(T)];
+            CopyRun(parts, 1, x, 1, wide);
+            for (; k + SlabFuse <= many; k += SlabFuse)
+                CombineRun8<T, TLane>(parts, x + k * wide, wide, wide);
+            for (; k < many; k++)
+                CombineRun<T, TLane>(parts, 1, x + k * wide, 1, wide);
+            // The rows that fill no group begin at the first column too.
+            if (rows * columns > many * wide)
+                CombineRun<T, TLane>(parts, 1, x + many * wide, 1, rows * columns - many * wide);
+
+            bool zero = false;
+            for (long c = 0; c < columns; c++)
+            {
+                T best = parts[c];
+                for (long g = 1; g < group; g++)
+                    best = TLane.S(best, parts[g * columns + c]);
+                if (inexact && T.IsNaN(best))
+                    return false;
+                zero |= T.IsZero(best);
+                o[c] = best;
+            }
+
+            if (inexact && zero && HasNegativeZero(x, rows * columns))
+                return false;
+            NumPySlabReduce.Runs++;
+            return true;
+        }
+
+        /// <summary>Whether a -0.0 is among adjacent numbers. Without one, every zero that a comparison returns is the same zero.</summary>
+        /// <typeparam name="T">float or double.</typeparam>
+        /// <param name="x">The first number.</param>
+        /// <param name="count">How many.</param>
+        /// <returns>True if there is one.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool HasNegativeZero<T>(T* x, long count) where T : unmanaged, INumber<T>
+        {
+            // As integers: equal to a sign bit and nothing else.
+            long i = 0;
+            if (typeof(T) == typeof(float))
+            {
+                var sign = Vector256.Create(0x80000000u);
+                for (; i <= count - 32; i += 32)
+                {
+                    var some = Vector256.Equals(Vector256.Load((uint*)(x + i)), sign) | Vector256.Equals(Vector256.Load((uint*)(x + i + 8)), sign)
+                             | Vector256.Equals(Vector256.Load((uint*)(x + i + 16)), sign) | Vector256.Equals(Vector256.Load((uint*)(x + i + 24)), sign);
+                    if (some != Vector256<uint>.Zero)
+                        return true;
+                }
+            }
+            else
+            {
+                var sign = Vector256.Create(0x8000000000000000ul);
+                for (; i <= count - 16; i += 16)
+                {
+                    var some = Vector256.Equals(Vector256.Load((ulong*)(x + i)), sign) | Vector256.Equals(Vector256.Load((ulong*)(x + i + 4)), sign)
+                             | Vector256.Equals(Vector256.Load((ulong*)(x + i + 8)), sign) | Vector256.Equals(Vector256.Load((ulong*)(x + i + 12)), sign);
+                    if (some != Vector256<ulong>.Zero)
+                        return true;
+                }
+            }
+
+            for (; i < count; i++)
+                if (T.IsZero(x[i]) && T.IsNegative(x[i]))
+                    return true;
+            return false;
         }
 
         /// <summary>The extremes of eight rows.</summary>

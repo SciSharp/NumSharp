@@ -1583,7 +1583,11 @@ namespace NumSharp.Backends
                 }
             }
 
-            // 5b. The general path: NumPy's iterator over [out, input, where].
+            // 5b. Several axes, one after the other, where the order shows in no bit (Default.Reduction.Add.Stages.cs).
+            if (!oneOrEvery && !hasInitial && @where is null && @out is null && TryMaxMinInStages(a, flags, keepdims, op) is { } staged)
+                return staged;
+
+            // 5c. The general path: NumPy's iterator over [out, input, where].
             return MaxMinThroughIterator(a, flags, keepdims, @out, @where, loop, hasInitial ? seed : null, op);
         }
 

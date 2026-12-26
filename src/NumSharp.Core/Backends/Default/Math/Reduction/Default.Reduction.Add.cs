@@ -577,6 +577,17 @@ namespace NumSharp.Backends
             long outputSize = result.size > 0 ? result.size : 1;
             byte* inputAddr = (byte*)arr.Address + shape.offset * arr.dtypesize;
 
+            // Dense rows of a few integers: several of them go through the kernel as one wide row (NumPySlabReduce.cs), whose loop is the
+            // vectors' and not one call a row. The order of the additions is free, also into float64 while every partial sum is exact.
+            if (op == ReductionOp.Sum && !repeatRow && !innerContiguous && IsOrderFreeSum(inputType, outputType, axisSize)
+                && NumPySlabReduce.HasNarrowDenseRows(in shape, axis, out long columns))
+            {
+                NumPySlabReduce.SumOfGroupedRows(kernel, inputAddr, arr.dtypesize, axisSize, columns, (byte*)result.Address, outputType == NPTypeCode.Double);
+                if (keepdims)
+                    ExpandReducedAxis(result, arr.Shape, axis);
+                return result.PyArray_Return();
+            }
+
             fixed (long* inputStrides = shape.strides)
             fixed (long* inputDims = shape.dimensions)
             fixed (long* outputStrides = result.Shape.strides)
@@ -853,7 +864,9 @@ namespace NumSharp.Backends
             Span<bool> reduced = stackalloc bool[shape.NDim];
             reduced.Clear();
             reduced[axis] = true;
-            if (kernelOp != ReductionOp.Sum || !NumPyRowReduce.TrySum(arr, result, reduced, keepdims: false))
+            // Rows of a few kept elements, the reduced axis outside: the sums stay in registers (NumPySlabReduce.cs).
+            if (kernelOp != ReductionOp.Sum
+                || !(NumPyRowReduce.TrySum(arr, result, reduced, keepdims: false) || NumPySlabReduce.TrySum(arr, result, reduced, keepdims: false)))
             {
                 // The per-chunk kernel folds into the existing output slot(s), so the output
                 // must carry the reduction identity (0/1/±inf) before the iterator runs.

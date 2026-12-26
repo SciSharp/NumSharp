@@ -298,6 +298,27 @@ eight rows side by side take 3 to 4 ns a row.
   `Math/ReductionOverRowsTests.cs` (NumPy's digests for every row length, every layout and special value against the other
   routes), and the oracle's reduce tiers.
 
+## A few columns, and several axes
+
+The features of samples and the pixels of an image: many short rows reduced along the outer axes. The loops that serve a slab add
+one row to the result at a time, which for ten numbers is a call, a load and a store around two additions.
+- `NumPySlabReduce.cs`: float32 / float64 sums (mean, var and std with them) of 2 columns up to 1 KB of them, the sums of all
+  columns in registers from the first row to the last (100,000 x 10: 0.17 ms, was 1.85). NumPy's order is `out[c] += x[r, c]` row
+  after row, and so is this one. Integers take several rows as one wide row through the widening kernels.
+- `Default.Reduction.MinMax.Rows.cs`, `TryReduceGroupedRows`: the extremes of a dense slab with rows under 64 bytes, 2 KB of rows
+  at a time.
+- `Default.Reduction.Add.Stages.cs`: a sum or an extreme over a SET of axes, one axis after the other instead of the port of
+  NumPy's walk (`NumPyReduceIterator`), where that gives the same bits: integer sums, their float64 sums while
+  `count * max|x| <= 2^53` (`IsOrderFreeSum`), and float sums whose innermost run of memory is reduced (NumPy adds the pairwise sum
+  of each run: the runs first, then their sums in the iterator's order). The mean of the pixels of a (512, 512, 3) uint8 image:
+  0.16 ms, was 13. Everything else (64-bit integers into float64, stepped or reversed floats) keeps the walk.
+- The bits that depend on the order go back to the older routes: a result that is NaN (which payload survives), and an extreme
+  that is a zero when the operand holds a -0.0 at all (`HasNegativeZero`).
+- The loops carry `AggressiveOptimization`: without it they run in tier 0, five to ten times slower, for the first 100 ms of a
+  process, which is all that a short program sees.
+- Hooks (thread-static): `NumPySlabReduce.Disabled` gives the older routes' bytes, layout included, `Runs` proves which ran. Gate:
+  `Math/ReductionOverNarrowRowsTests.cs`.
+
 ## `np.mean`: NumPy's `_mean`
 
 `Backends/Default/Math/Reduction/Default.Reduction.Mean.cs`, `MeanLikeNumPy`.

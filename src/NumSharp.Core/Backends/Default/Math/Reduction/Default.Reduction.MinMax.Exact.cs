@@ -395,6 +395,7 @@ namespace NumSharp.Backends
         /// increasing logical index, as NumPy's reduce iterator never negates strides).</param>
         /// <param name="n">Row length (&gt;= 1).</param>
         /// <returns>The row's reduction, NumPy's bits.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe T ReduceStridedRow<T, TLane>(T* x, long stride, long n)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
             => ChainStrided<T, TLane>(x[0], x + stride, stride, n - 1);   // element 1 on: the copied first element seeds
@@ -423,6 +424,7 @@ namespace NumSharp.Backends
         /// <param name="stride">The run's element stride (any sign; walked in increasing logical index).</param>
         /// <param name="len">The run's element count (&gt;= 0).</param>
         /// <returns>The output's value after the call.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe T ChainStrided<T, TLane>(T r, T* ip, long stride, long len)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -497,6 +499,7 @@ namespace NumSharp.Backends
         /// <param name="x">First input element.</param>
         /// <param name="xs">Input element stride.</param>
         /// <param name="n">Run length.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CopyRun<T>(T* o, long os, T* x, long xs, long n) where T : unmanaged
         {
             if (os == 1 && xs == 1)
@@ -538,6 +541,7 @@ namespace NumSharp.Backends
         /// <param name="os">Output element stride.</param>
         /// <param name="v">The value (its bits are stored unchanged — a NaN keeps its payload, a zero its sign).</param>
         /// <param name="n">Run length.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void FillRun<T>(T* o, long os, T v, long n) where T : unmanaged
         {
             if (os == 1)
@@ -577,6 +581,7 @@ namespace NumSharp.Backends
         /// <param name="n">The run length.</param>
         /// <param name="size">The element size: 1 or 2 bytes.</param>
         /// <returns>How many leading elements were copied; the caller copies the rest.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long CopySubwordRun(byte* o, byte* x, long xs, long n, int size)
         {
             long i = 0;
@@ -695,6 +700,7 @@ namespace NumSharp.Backends
         /// <param name="x">First input element of this reduced index.</param>
         /// <param name="xs">Input element stride.</param>
         /// <param name="n">Run length (&lt;= 0 does nothing).</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRunStep<T, TStep>(T* o, long os, T* x, long xs, long n)
             where T : unmanaged, INumber<T> where TStep : struct, IFoldStep<T>
         {
@@ -800,6 +806,7 @@ namespace NumSharp.Backends
         /// <param name="x">First element of the first of the eight slabs' runs (contiguous).</param>
         /// <param name="sK">Element distance between consecutive slabs' runs (any sign).</param>
         /// <param name="n">Run length (&lt;= 0 does nothing).</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRun8Step<T, TStep>(T* o, T* x, long sK, long n)
             where T : unmanaged, INumber<T> where TStep : struct, IFoldStep<T>
         {
@@ -854,6 +861,7 @@ namespace NumSharp.Backends
         /// <param name="p0">P-region position of the run's first element.</param>
         /// <param name="n">Run length.</param>
         /// <param name="tiling">NumPy's call tiling of the P region.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRunTiled<T, TLane>(T* o, long os, T* x, long xs, long p0, long n, in SlabCallTiling tiling)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -890,6 +898,7 @@ namespace NumSharp.Backends
         /// <param name="p0">P-region position of the run's first element.</param>
         /// <param name="n">Run length.</param>
         /// <param name="tiling">NumPy's call tiling of the P region.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRun8Tiled<T, TLane>(T* o, T* x, long sK, long p0, long n, in SlabCallTiling tiling)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1274,6 +1283,7 @@ namespace NumSharp.Backends
         /// ops agree, so every elementwise SLAB step is exact whatever NumPy's call cuts. The P rules with an initial value go
         /// through <see cref="NumPyReduceIterator"/>, which reproduces the cuts (a seeded P-rule SLAB is not tiled here).
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void ReduceAxis<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, T* o,
             ReadOnlySpan<long> os, int axis, long maximumSize, bool hasSeed = false, T seed = default)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
@@ -1398,7 +1408,7 @@ namespace NumSharp.Backends
                     for (; k < K; k++)
                         CombineRunTiled<T, TLane>(ob, runOs, xb + k * sK, runXs, offP, runN, tiling);
                 }
-                else
+                else if (hasSeed || runOs != 1 || runXs != 1 || sK != runN || !TryReduceGroupedRows<T, TLane>(ob, xb, K, runN))
                 {
                     // The result starts as the initial value (every reduced index then folds in), or as the first slab
                     // (NumPy's first-visit copy, and the fold starts at index 1).
@@ -1756,6 +1766,7 @@ namespace NumSharp.Backends
         /// <param name="hasSeed">True with an initial value: the first call covers its whole run from <paramref name="seed"/>.</param>
         /// <param name="seed">The initial value (ignored without <paramref name="hasSeed"/>).</param>
         /// <returns>The reduction.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T ReduceFlatRows<T, TLane>(T* x, ReadOnlySpan<long> cd, ReadOnlySpan<long> cs, bool hasSeed, T seed)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
