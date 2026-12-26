@@ -573,7 +573,8 @@ namespace NumSharp.Backends.Iteration
         /// <see cref="BindArrays"/>'s order.</summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand collector.</param>
-        internal abstract void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands);
+        internal virtual void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+            => Definition.HashStructure(ref h, operands);
 
         /// <summary>
         /// Is this (possibly unbound) tree structurally identical to <paramref name="bound"/>, a tree whose
@@ -595,7 +596,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="bound">The cached tree's node at this place.</param>
         /// <param name="operands">The operand list of this tree.</param>
         /// <returns>True when the two are the same node over equal operands.</returns>
-        internal abstract bool NodeEquals(NDExpr bound, NDExprOperandScratch operands);
+        internal virtual bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
+            => Definition.StructureEquals(bound, operands);
     }
 
     public sealed partial class InputNode

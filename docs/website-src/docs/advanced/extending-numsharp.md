@@ -76,6 +76,91 @@ x.total;          // 10           ← instance extension property
 
 ---
 
+## Derive NDExpr and extend both APIs
+
+Use a **static extension** to give a computation a convenient name. Choose a **subclass** when the operation should also have a type you can recognize during graph inspection or a reverse rule of its own. A typed operation can offer both APIs.
+
+For example, the squared norm of a vector is the sum of its squared elements. Put the following declarations in `ExpressionExtensions.cs` in your application. Importing `MyMath` brings both sets of static members into scope.
+
+```csharp
+using NumSharp;
+using NumSharp.Backends.Iteration;
+
+namespace MyMath;
+
+public sealed class SquaredNormExpr(NDExpr x)
+    : NDExpr(NDExpr.Sum(NDExpr.Square(x))) { }
+
+public static class ExpressionExtensions
+{
+    extension(NDExpr)
+    {
+        public static NDExpr SquaredNorm(NDExpr x) => new SquaredNormExpr(x);
+    }
+
+    extension(np)
+    {
+        public static NDExpr squared_norm(NDExpr x) => NDExpr.SquaredNorm(x);
+        public static NDArray squared_norm(NDArray x) => np.evaluate(NDExpr.SquaredNorm(x));
+    }
+}
+```
+
+The argument's compile-time type selects the overload. In `Program.cs`, keep the input as an `NDExpr` when you want to compose, compile or differentiate the result.
+
+```csharp
+using System;
+using NumSharp;
+using NumSharp.Backends.Iteration;
+using MyMath;
+
+using var data = np.array(new[] { 1.0, 2.0, 3.0 });
+using var eager = np.squared_norm(data);             // NDArray, 14.0
+
+NDExpr x = data;
+NDExpr loss = np.squared_norm(x);                    // symbolic SquaredNormExpr
+using var value = loss.Compile().Evaluate();          // 14.0
+using var dx = loss.Backward(x)[0];                   // [2. 4. 6.]
+
+var plan = NDExpr.SquaredNorm(NDExpr.Input(0)).Compile(NPTypeCode.Double);
+using var other = np.array(new[] { 3.0, 4.0 });
+using var result = plan.Evaluate(new[] { other });    // 25.0
+```
+
+For a method alone, the body of `NDExpr.SquaredNorm` can simply return `NDExpr.Sum(NDExpr.Square(x))`.
+
+### Customize the reverse pass
+
+The protected `NDExpr(NDExpr definition)` constructor accepts the symbolic computation. The subclass can read it through `Definition`, and code walking the graph sees it at `OperandAt(0)`. Keep this graph immutable. The compiler expands it before dtype inference, caching and kernel selection. A repeated subexpression still shares its computation. The original subclass instance remains available through `CompiledExpression.Expression`.
+
+By default, gradients flow through the definition unchanged. To reverse the gradient on one path, add this class to `ExpressionExtensions.cs` in the same namespace.
+
+```csharp
+public sealed class ReverseGradient(NDExpr x) : NDExpr(x)
+{
+    protected override NDExpr PropagateGradient(NDExpr upstream) => -upstream;
+}
+```
+
+Use it in `Program.cs` with the same `x`.
+
+```csharp
+var reversedLoss = NDExpr.SquaredNorm(new ReverseGradient(x));
+using var reversed = reversedLoss.Backward(x)[0];    // [-2. -4. -6.]
+```
+
+The forward value stays 14. The reverse pass combines incoming gradients before calling the override. Its argument may be a broadcastable scalar. Return a symbolic contribution, or `null` to stop this path. The reverse pass then differentiates the definition, so include each derivative only once. For a separate derivative per input, use [`NDExpr.CustomGradient`](../NDIter.md#inspecting-and-differentiating-graphs) inside the definition.
+
+The subclass contract is symbolic. Use `NDExpr.Call` in a definition for a scalar function that needs your own code. An override of the low-level IL emission methods does not replace the definition used by `np.evaluate`.
+
+Run the complete example from the repository root with the .NET 10 SDK.
+
+```bash
+dotnet run -c Release --file examples/NDExprExtensions.cs
+```
+
+---
+
 ## 1. Write your own element loop
 
 The lowest-friction extension point: iterate the array's elements in C# and do whatever you like. Prefer the **typed, unboxed** iterators - they yield `ref T` (or a `Span<T>` per chunk) straight into the array's memory, write-through, with no allocation:

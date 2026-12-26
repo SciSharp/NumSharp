@@ -685,7 +685,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="lane">The kernel's lane dtype W.</param>
         /// <param name="types">The typing pass's node→dtype table.</param>
         /// <returns>False when no vector kernel holds the node; <see cref="WayOf"/> says what computes it then.</returns>
-        internal abstract bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types);
+        internal virtual bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => Definition.CanEmitVectorV2(lane, types);
 
         /// <summary>
         /// Whether this node, given its operands' vectors, has a MIXED-WIDTH vector emit (P5.2): nodes compute

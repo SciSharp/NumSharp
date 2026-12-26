@@ -159,6 +159,9 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public bool KeepsLeaves;
 
+        /// <summary>A scan needs its numbered step graph for differentiation as well as execution.</summary>
+        public bool KeepsGradientEdges;
+
         /// <summary>
         /// A rewrite hook for a pass over an already-bound tree (null in ordinary binding): called for every node but the
         /// leaves with the original node and the one rebuilt over its rewritten operands (so nested nodes are rewritten first,
@@ -454,7 +457,11 @@ namespace NumSharp.Backends.Iteration
         /// <summary>One node's part of <see cref="BindArrays"/>.</summary>
         /// <param name="ctx">The binding pass.</param>
         /// <returns>This node over its bound operands: itself when none of them changed.</returns>
-        internal abstract NDExpr BindNode(NDExprBindContext ctx);
+        internal virtual NDExpr BindNode(NDExprBindContext ctx)
+        {
+            var body = Definition.BindArrays(ctx);
+            return ctx.KeepsGradientEdges ? new ScanDefinition(body, this) : body;
+        }
     }
 
     public sealed partial class InputNode

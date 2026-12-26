@@ -103,7 +103,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InsufficientExecutionStackException">The expression is deeper than half a million levels.</exception>
         /// <remarks>Its length grows with the expression, and nothing is cut: a formula of 100,000 terms prints a megabyte. For the
         ///     identity of an expression use <see cref="AppendSignature"/>: two expressions over other arrays print alike.</remarks>
-        public override string ToString() => NDExprFormula.Of(this);
+        public override string ToString() => NDExprFormula.Of(ExpandExtensions());
 
         /// <summary>How tightly this node's own text holds together.</summary>
         /// <param name="formula">The text it stands in, which decides between operators and functions.</param>
@@ -113,7 +113,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Writes this node as NumPy's operator or function of its operands.</summary>
         /// <param name="formula">Receives the text. An operand goes through <see cref="NDExprFormula.Operand"/> or an argument of a
         ///     call, never its own <see cref="WriteFormula"/>: that is what names a shared one and sets brackets.</param>
-        internal abstract void WriteFormula(NDExprFormula formula);
+        internal virtual void WriteFormula(NDExprFormula formula) => formula.Argument(Definition);
 
         /// <summary>What the text of this node reads: its operands, but for the reductions whose tree is a rewrite of the function
         /// they print as.</summary>

@@ -116,7 +116,7 @@ namespace NumSharp.Backends.Iteration
         ///     them.</summary>
         /// <param name="ctx">The lowering of one program.</param>
         /// <returns>The lowered node, or a text value.</returns>
-        internal abstract NDExprLowered LowerNode(NDExprTextLowering ctx);
+        internal virtual NDExprLowered LowerNode(NDExprTextLowering ctx) => Definition.LowerText(ctx);
     }
 
     /// <summary>

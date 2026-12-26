@@ -33,7 +33,7 @@ using System.Threading;
 namespace NumSharp.Backends.Iteration
 {
     /// <summary>What an expression holds anywhere below or at a node, known from the moment the node is built.</summary>
-    /// <remarks>Nine bits at most: a node keeps them beside its serial number (<see cref="NDExpr.Serial"/>).</remarks>
+    /// <remarks>Ten bits at most: a node keeps them beside its serial number (<see cref="NDExpr.Serial"/>).</remarks>
     [Flags]
     internal enum NDExprContent : ushort
     {
@@ -75,6 +75,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A function that needs its operands whole (<see cref="ArrayFunctionNode"/>): the program runs it as a statement
         ///     before the kernel.</summary>
         ArrayFunction = 1 << 8,
+
+        /// <summary>A consumer-defined expression that expands before compilation.</summary>
+        Extension = 1 << 9,
     }
 
     /// <summary>
@@ -193,10 +196,10 @@ namespace NumSharp.Backends.Iteration
 
     public abstract partial class NDExpr
     {
-        // One word per node: the serial number above ten bits of facts, NDExprContent and the leaf mark.
-        private const int SerialShift = 10;
-        private const ulong ContentMask = 0x1FF;
-        private const ulong LeafMark = 0x200;
+        // One word per node: the serial number above eleven bits of facts, NDExprContent and the leaf mark.
+        private const int SerialShift = 11;
+        private const ulong ContentMask = 0x3FF;
+        private const ulong LeafMark = 0x400;
 
         /// <summary>The number of blocks of serial numbers handed to threads so far.</summary>
         private static long s_serialBlocks;
@@ -209,7 +212,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Numbers a node that computes something.</summary>
         private protected NDExpr()
         {
-            // Threads take their numbers from blocks of 2^22 (the word's middle 22 bits), so that building trees on many threads
+            // Threads take their numbers from blocks of 2^21 (the word's middle 21 bits), so that building trees on many threads
             // never meets on one counter. A thread without a block, or at the end of one, gets the next.
             ulong word = t_lastSerial + (1UL << SerialShift);
             if (word <= uint.MaxValue || (uint)word == 0)
@@ -241,7 +244,7 @@ namespace NumSharp.Backends.Iteration
         internal bool Holds(NDExprContent what) => (_word & (ulong)what) != 0;
 
         /// <summary>The number of nodes this one reads.</summary>
-        public virtual int OperandCount => 0;
+        public virtual int OperandCount => Holds(NDExprContent.Extension) ? 1 : 0;
 
         /// <summary>One of the nodes this one reads, in the order every pass visits them (NumPy's evaluation order, which also
         ///     numbers the arrays).</summary>
@@ -249,7 +252,8 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The operand, never null: an argument left out (a search's <c>end</c>) is not counted.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is not a position of this node.</exception>
         public virtual NDExpr OperandAt(int index)
-            => throw new ArgumentOutOfRangeException(nameof(index));
+            => index == 0 && Holds(NDExprContent.Extension) ? Definition
+                : throw new ArgumentOutOfRangeException(nameof(index));
 
         /// <summary>
         ///     The error of NumPy's function for this node when its operands do not broadcast.
@@ -315,7 +319,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The array, still the caller's.</returns>
         internal NDArray FirstArray()
         {
-            var node = this;
+            var node = ExpandExtensions();
             while (node.Holds(NDExprContent.Array))
             {
                 if (node is ArrayNode leaf)

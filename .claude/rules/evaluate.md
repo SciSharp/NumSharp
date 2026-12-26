@@ -67,6 +67,17 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   contributions from every reader, reduces broadcast axes and casts each gradient to its parameter's dtype.
   See `NDExprPublicSurfaceTests`, `NDExprGradientTests` and `NDExprGradientEdgeTests`.
 
+## Consumer-defined expressions
+
+- The protected `NDExpr(NDExpr definition)` constructor in `NDExpr.Extensions.cs` takes a complete symbolic definition.
+  The graph exposes it as operand zero. `PropagateGradient` transforms the accumulated gradient on that edge.
+  Keep the original wrapper for reverse mode and `CompiledExpression.Expression`.
+- Compile and print the expanded graph. A single binding context with `KeepsLeaves` preserves shared nodes, embedded
+  arrays, literals and delegate targets. Never expand tuple outputs separately, as they can share a side effect.
+  `NDExprContent.Extension` lets native graphs bypass the weak tables. A scan numbers its step before differentiation,
+  so `KeepsGradientEdges` carries each override to its numbered definition.
+- See `NDExprInheritanceTests` and `examples/NDExprExtensions.cs` for C# 14 static extensions on `NDExpr` and `np`.
+
 ## Nodes: one value, however many read it
 
 - An expression is a graph. `var t = a * b; t + t * c` holds one multiply node with two readers, and it is computed once per

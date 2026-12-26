@@ -598,8 +598,9 @@ namespace NumSharp.Backends.Iteration
         /// <param name="inputTypes">Every input's dtype.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
         /// <returns>The node's dtype, or a weak literal's kind.</returns>
-        internal abstract NDExprTypeInfo InferNode(
-            NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes);
+        internal virtual NDExprTypeInfo InferNode(
+            NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
+            => Definition.InferType(inputTypes, nodeTypes);
 
         /// <summary>
         /// Assign the dtype a weak literal adopts (NEP50). Only meaningful for
@@ -693,6 +694,8 @@ namespace NumSharp.Backends.Iteration
             NPTypeCode[] inputTypes, out NPTypeCode resolvedType, string? cacheKey = null)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
+            if (Holds(NDExprContent.Extension))
+                return ExpandExtensions().CompileNumPy(inputTypes, out resolvedType, cacheKey);
             try
             {
                 return BindAndCompile(out resolvedType);

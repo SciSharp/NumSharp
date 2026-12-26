@@ -43,7 +43,8 @@ namespace NumSharp.Backends.Iteration
 {
     /// <summary>
     /// Abstract expression node. Subclasses describe computations over
-    /// NDIter operands; Compile() produces an NDInnerLoopFunc.
+    /// NDIter operands. To define an operation outside NumSharp, pass its symbolic graph
+    /// to <see cref="NDExpr(NDExpr)"/>. The compiler expands it before selecting kernels.
     /// </summary>
     public abstract partial class NDExpr
     {
@@ -53,7 +54,7 @@ namespace NumSharp.Backends.Iteration
         /// Emit scalar code. On exit, the evaluation stack must have exactly
         /// one value of dtype <c>ctx.OutputType</c>.
         /// </summary>
-        public abstract void EmitScalar(ILGenerator il, NDExprCompileContext ctx);
+        public virtual void EmitScalar(ILGenerator il, NDExprCompileContext ctx) => Definition.EmitScalar(il, ctx);
 
         /// <summary>
         /// Emit vector code. On exit, the evaluation stack must have exactly
@@ -61,7 +62,7 @@ namespace NumSharp.Backends.Iteration
         /// Called only when <see cref="SupportsSimd"/> is true and all input
         /// types equal the output type.
         /// </summary>
-        public abstract void EmitVector(ILGenerator il, NDExprCompileContext ctx);
+        public virtual void EmitVector(ILGenerator il, NDExprCompileContext ctx) => Definition.EmitVector(il, ctx);
 
         /// <summary>
         /// True if this node and its entire sub-tree have a SIMD emit path. Structural and
@@ -86,7 +87,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Whether this node itself, whatever its operands are, has a SIMD emit path at some element type: one node's
         /// part of <see cref="SupportsSimd"/>.</summary>
-        internal abstract bool HasSimd { get; }
+        internal virtual bool HasSimd => true; // A derived node adds no operation of its own.
 
         /// <summary>Whether this node itself has a SIMD emit path at one element type: one node's part of
         /// <see cref="SupportsSimdAt"/>, to override where the type or the runtime decides.</summary>
@@ -104,13 +105,13 @@ namespace NumSharp.Backends.Iteration
         /// the paths to them, and two trees whose kernels compute differently (one delegate call per element that two nodes
         /// read, or two calls) have two texts.
         /// </remarks>
-        public void AppendSignature(StringBuilder sb) => new NDExprSignature(sb).Write(this);
+        public void AppendSignature(StringBuilder sb) => new NDExprSignature(sb).Write(ExpandExtensions());
 
         /// <summary>One node's part of <see cref="AppendSignature"/>: what it is, then its operands.</summary>
         /// <param name="sb">Receives the text.</param>
         /// <param name="nodes">Writes the operands. Never write one any other way: it is what keeps a shared one from being
         /// written again.</param>
-        internal abstract void WriteNode(StringBuilder sb, NDExprSignature nodes);
+        internal virtual void WriteNode(StringBuilder sb, NDExprSignature nodes) => nodes.Write(Definition);
 
         // ----- Compilation -----
 
@@ -130,6 +131,8 @@ namespace NumSharp.Backends.Iteration
             NPTypeCode[] inputTypes, NPTypeCode outputType, string? cacheKey)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
+            if (Holds(NDExprContent.Extension))
+                return ExpandExtensions().Compile(inputTypes, outputType, cacheKey);
             try
             {
                 return ExpandAndCompile();

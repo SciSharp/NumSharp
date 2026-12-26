@@ -182,6 +182,7 @@ namespace NumSharp.Backends.Iteration
             var context = new NDExprBindContext
             {
                 KeepsLeaves = true,
+                KeepsGradientEdges = true,
                 LeafRewrite = leaf =>
                 {
                     if (leaf is PrevNode)
@@ -205,7 +206,7 @@ namespace NumSharp.Backends.Iteration
             };
             var loop = NDExprStack.WithRoom(() => body.BindArrays(context));
             operands.Add(init);
-            var (bound, form) = NDExpr.FormOf(loop);
+            var (bound, form) = NDExpr.FormOf(loop.ExpandExtensions());
             return new ArrayFunctionNode(new NDExprRecurrence(loop, carried, axis, bound, form), operands.ToArray());
 
             NDExpr Operand(NDExpr operand)
@@ -297,7 +298,7 @@ namespace NumSharp.Backends.Iteration
                 throw new TypeError($"NDExpr.Scan computes {(DType)type}, and its init, {(init.IsWeak ? "a number of dtype " : "")}{(DType)init.Own}, does not go into that according to the rule 'same_kind'. Cast one of the two.");
             return type;
 
-            NPTypeCode ResultOf(NDExpr tree) => NDExprStack.WithRoom(() => tree.ResolveNumPyTypes(types, out _));
+            NPTypeCode ResultOf(NDExpr tree) => NDExprStack.WithRoom(() => tree.ExpandExtensions().ResolveNumPyTypes(types, out _));
 
             static bool IsOfNumbers(NDExpr node)
             {

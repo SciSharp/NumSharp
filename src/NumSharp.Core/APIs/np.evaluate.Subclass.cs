@@ -63,7 +63,7 @@ namespace NumSharp
         [SubclassAware]
         internal static NDArray Evaluate(NDExpr expr, NDArray[] operands, NDArray @out = null, NDArray where = null, DType dtype = null, string casting = null, char order = 'K')
             => Applies(expr, operands)
-                ? WithClass(expr, operands, @out, where, dtype, casting, order)
+                ? WithClass(expr?.ExpandExtensions(), operands, @out, where, dtype, casting, order)
                 : np.ResolveEngine(expr, operands).Evaluate(expr, operands, @out, where, dtype, casting, order);
 
         /// <summary>
@@ -137,7 +137,7 @@ namespace NumSharp
             if (@out is not null && @out.Length != exprs.Length)
                 throw new ValueError(FormattableString.Invariant(
                     $"np.evaluate: out= must have one entry per expression, null for a fresh result ({exprs.Length} expressions, {@out.Length} entries)."));
-            NDExpr together = new TupleNode((NDExpr[])exprs.Clone());
+            NDExpr together = new TupleNode((NDExpr[])exprs.Clone()).ExpandExtensions();
             if (NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(together, static node => node is TupleNode)) is not null)
             {
                 together = OverItsStatements(together, operands, withRoot: false);
