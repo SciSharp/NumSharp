@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Concurrent;
-using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
 
@@ -34,12 +34,9 @@ using NumSharp.Backends.Iteration;
 // V elements exist (the tail is scalar, or one masked vector in the 2-D kernel whose mask is
 // reversed too), so nothing outside the view is ever read or written.
 //
-// LANE REVERSAL — AVX2 at 256 bits, the host set the gather route needs as well
-//   8-byte lanes   vpermpd / vpermq, immediate 0x1B                       (Avx2.Permute4x64)
-//   4-byte lanes   vpermps / vpermd with the index vector 7, 6, ..., 0    (Avx2.PermuteVar8x32)
-//   1-/2-byte      vpshufb reversing each 128-bit half, then vpermq 0x4E swapping the halves
-// One µop (two for the narrow lanes) per reversed operand per vector, against a gather's four to
-// eight loads. Other hosts (V128, V512, Arm64) keep the gather / scalar routes.
+// LANE REVERSAL
+//   The emitter selects one permutation for the loop's actual register width. Control vectors
+//   are built once per stage. Every permutation preserves the byte order within an element.
 //
 // THE PATTERNS — stages
 // ---------------------
@@ -93,20 +90,35 @@ namespace NumSharp.Backends.Kernels
         /// <summary>Operand mode of a reversed-run pattern digit: broadcast along the loop, byte stride 0 (inputs only).</summary>
         private const int RunModeS = 2;
 
-        /// <summary>
-        /// Whether a vector of <paramref name="dtype"/> lanes can be reversed in registers on this host — the gate of
-        /// every reversed-run stage. Requires the 256-bit AVX2 width the kernels were baked for (the reversal
-        /// instructions are Vector256 ones) and a SIMD lane of 1, 2, 4 or 8 bytes: the ten numeric SIMD dtypes and
-        /// Boolean (which rides byte lanes).
-        /// </summary>
-        /// <param name="dtype">The shared dtype of every operand of the kernel.</param>
-        /// <returns>True when <see cref="EmitReverseLanes"/> can serve the dtype here; false keeps the old routes.</returns>
-        internal static bool CanReverseLanes(NPTypeCode dtype)
+        private enum Reversal
         {
-            if (VectorBits != 256 || !Avx2.IsSupported)
-                return false;
-            return dtype == NPTypeCode.Boolean || CanUseSimd(dtype);
+            None, Shuffle32, ShuffleWords, ShuffleBytes, ArmTable, Permute64, Permute32, Permute16
         }
+
+        // Eligibility, control construction and the operation must agree on a single
+        // implementation. In particular 512-bit support doesn't imply byte permutes (VBMI).
+        private static Reversal ResolveReversal(int bits, int size) => bits switch
+        {
+            128 when AdvSimd.Arm64.IsSupported => Reversal.ArmTable,
+            128 when Sse2.IsSupported && size >= 4 => Reversal.Shuffle32,
+            128 when Ssse3.IsSupported => Reversal.ShuffleBytes,
+            128 when Sse2.IsSupported => Reversal.ShuffleWords,
+            256 when Avx2.IsSupported => size switch
+            {
+                8 => Reversal.Permute64,
+                4 => Reversal.Permute32,
+                _ => Reversal.ShuffleBytes
+            },
+            512 when Avx512F.IsSupported && size == 8 => Reversal.Permute64,
+            512 when Avx512F.IsSupported && size == 4 => Reversal.Permute32,
+            512 when Avx512BW.IsSupported && size == 2 => Reversal.Permute16,
+            512 when Avx512BW.IsSupported => Reversal.ShuffleBytes,
+            _ => Reversal.None
+        };
+
+        internal static bool CanReverseLanes(NPTypeCode dtype)
+            => (dtype == NPTypeCode.Boolean || CanUseSimd(dtype))
+               && ResolveReversal(VectorBits, GetTypeSize(dtype)) != Reversal.None;
 
         /// <summary>
         /// The reversed-run VARIANTS of the packed-key 1-D inner-loop kernels: the same kernel plus the reversed-run
@@ -220,107 +232,138 @@ namespace NumSharp.Backends.Kernels
                && in0 == outType && in1 == outType
                && CanReverseLanes(outType);
 
-        /// <summary>
-        /// Emit the lane-reversal control a <see cref="EmitReverseLanes"/> call reads, into a local declared here:
-        /// the index vector <c>7, 6, …, 0</c> for 4-byte lanes (a <c>Vector256&lt;int&gt;</c>, or
-        /// <c>Vector256&lt;uint&gt;</c> for uint lanes, the operand type <c>vpermd</c>'s uint overload wants), the
-        /// per-half byte shuffle for 1- and 2-byte lanes (a <c>Vector256&lt;byte&gt;</c>). Emitted once per stage,
-        /// before its loops, so the loops only read a register.
-        /// </summary>
-        /// <param name="il">The stage's generator.</param>
-        /// <param name="dtype">The shared operand dtype (<see cref="CanReverseLanes"/> approved it).</param>
-        /// <returns>The control local, or null for 8-byte lanes (their reversal is an immediate).</returns>
+        // A null control means an immediate permutation. A byte shuffle reverses each
+        // 128-bit group independently. Reverse the groups afterwards on wide registers.
         private static LocalBuilder? EmitReverseControl(ILGenerator il, NPTypeCode dtype)
         {
-            var lane = GetSimdLaneType(dtype);
-            switch (GetTypeSize(dtype))
+            int size = GetTypeSize(dtype);
+            var kind = ResolveReversal(VectorBits, size);
+            var control = kind switch
             {
-                case 8:
-                    return null;
-                case 4:
-                {
-                    // vpermd's uint overload takes a uint index vector; float and int take an int one.
-                    var indexType = lane == typeof(uint) ? typeof(uint) : typeof(int);
-                    var loc = il.DeclareLocal(VectorMethodCache.V(256, indexType));
-                    for (int k = 7; k >= 0; k--)
-                        il.Emit(OpCodes.Ldc_I4, k);
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateElements(256, indexType), null);
-                    il.Emit(OpCodes.Stloc, loc);
-                    return loc;
-                }
-                default:
-                {
-                    // vpshufb works within each 128-bit half: byte k of the result is byte control[k] of the same
-                    // half. Reversing 1-byte lanes reads 15 - k; 2-byte lanes keep each lane's two bytes in order
-                    // (14, 15, 12, 13, ..., 0, 1).
-                    int size = GetTypeSize(dtype);
-                    var loc = il.DeclareLocal(VectorMethodCache.V(256, typeof(byte)));
-                    for (int half = 0; half < 2; half++)
-                    {
-                        for (int k = 0; k < 16; k++)
-                        {
-                            int lane16 = k / size, inLane = k % size;
-                            int source = (16 / size - 1 - lane16) * size + inLane;
-                            il.Emit(OpCodes.Ldc_I4, source);
-                        }
-                    }
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateElements(256, typeof(byte)), null);
-                    il.Emit(OpCodes.Stloc, loc);
-                    return loc;
-                }
+                Reversal.ArmTable or Reversal.ShuffleBytes => NPTypeCode.Byte,
+                Reversal.Permute16 => NPTypeCode.Int16,
+                Reversal.Permute32 => NPTypeCode.Int32,
+                Reversal.Permute64 when VectorBits == 512 => NPTypeCode.Int64,
+                _ => NPTypeCode.Empty
+            };
+            if (control == NPTypeCode.Empty)
+                return null;
+
+            var lane = new VectorLane(VectorBits, control);
+            var loc = il.DeclareLocal(lane.Register);
+            for (int i = 0; i < lane.Count; i++)
+            {
+                // XOR reverses the element index and keeps the byte offset inside it.
+                int index = control == NPTypeCode.Byte ? (i & 15) ^ (16 - size) : lane.Count - i - 1;
+                il.Emit(OpCodes.Ldc_I4, index);
+                if (control == NPTypeCode.Int64)
+                    il.Emit(OpCodes.Conv_I8);
             }
+            il.EmitCall(OpCodes.Call, VectorMethodCache.CreateElements(lane.Bits, lane.Element), null);
+            il.Emit(OpCodes.Stloc, loc);
+            return loc;
         }
 
-        /// <summary>
-        /// Emit the reversal of the vector on top of the stack: <c>[v] → [v reversed]</c>, lane 0 becoming the last
-        /// lane. 8-byte lanes take one <c>vpermpd</c>/<c>vpermq</c> (immediate <c>0x1B</c>); 4-byte lanes one
-        /// <c>vpermps</c>/<c>vpermd</c> with <paramref name="locControl"/>; 1- and 2-byte lanes a <c>vpshufb</c>
-        /// that reverses each 128-bit half with <paramref name="locControl"/> and a <c>vpermq 0x4E</c> that swaps
-        /// the halves (AVX2 has no cross-half byte or word permute). The reinterpretations around them are free.
-        /// </summary>
-        /// <param name="il">The stage's generator.</param>
-        /// <param name="dtype">The operand dtype (<see cref="CanReverseLanes"/> approved it).</param>
-        /// <param name="locControl">The control from <see cref="EmitReverseControl"/> (null for 8-byte lanes).</param>
-        /// <exception cref="InvalidOperationException">An AVX2 overload the dtype needs is missing (never on a supported runtime).</exception>
         private static void EmitReverseLanes(ILGenerator il, NPTypeCode dtype, LocalBuilder? locControl)
         {
-            var lane = GetSimdLaneType(dtype);
-            var vecLane = VectorMethodCache.V(256, lane);
-            switch (GetTypeSize(dtype))
+            var lane = new VectorLane(VectorBits, dtype);
+            int size = GetTypeSize(dtype);
+            var kind = ResolveReversal(lane.Bits, size);
+
+            void Call(Type api, string name, params Type[] args)
             {
-                case 8:
+                var method = api.GetMethod(name, args) ?? throw new MissingMethodException(api.FullName, name);
+                il.EmitCall(OpCodes.Call, method, null);
+            }
+
+            switch (kind)
+            {
+                case Reversal.Shuffle32:
+                    lane.As(il, typeof(int));
+                    il.Emit(OpCodes.Ldc_I4, size == 4 ? 0x1B : 0x4E);
+                    Call(typeof(Sse2), nameof(Sse2.Shuffle), typeof(Vector128<int>), typeof(byte));
+                    lane.From(il, typeof(int));
+                    break;
+                case Reversal.ShuffleWords:
+                    // SSE2 has no byte shuffle. Swap bytes within words if needed,
+                    // reverse words inside each half, then exchange the two halves.
+                    lane.As(il, typeof(ushort));
+                    var words = typeof(Vector128<ushort>);
+                    if (size == 1)
+                    {
+                        var tmp = il.DeclareLocal(words);
+                        il.Emit(OpCodes.Dup);
+                        il.Emit(OpCodes.Stloc, tmp);
+                        il.Emit(OpCodes.Ldc_I4_8);
+                        Call(typeof(Sse2), nameof(Sse2.ShiftLeftLogical), words, typeof(byte));
+                        il.Emit(OpCodes.Ldloc, tmp);
+                        il.Emit(OpCodes.Ldc_I4_8);
+                        Call(typeof(Sse2), nameof(Sse2.ShiftRightLogical), words, typeof(byte));
+                        Call(typeof(Sse2), nameof(Sse2.Or), words, words);
+                    }
                     il.Emit(OpCodes.Ldc_I4, 0x1B);
-                    il.EmitCall(OpCodes.Call, Avx2Method("Permute4x64", vecLane, typeof(byte)), null);
-                    return;
-                case 4:
-                    il.Emit(OpCodes.Ldloc, locControl!);
-                    il.EmitCall(OpCodes.Call, Avx2Method("PermuteVar8x32", vecLane, locControl!.LocalType), null);
-                    return;
-                default:
-                {
-                    var vecByte = VectorMethodCache.V(256, typeof(byte));
-                    var vecUlong = VectorMethodCache.V(256, typeof(ulong));
-                    if (lane != typeof(byte))
-                        il.EmitCall(OpCodes.Call, VectorMethodCache.As(256, lane, typeof(byte)), null);
-                    il.Emit(OpCodes.Ldloc, locControl!);
-                    il.EmitCall(OpCodes.Call, Avx2Method("Shuffle", vecByte, vecByte), null);
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(256, typeof(byte), typeof(ulong)), null);
+                    Call(typeof(Sse2), nameof(Sse2.ShuffleLow), words, typeof(byte));
+                    il.Emit(OpCodes.Ldc_I4, 0x1B);
+                    Call(typeof(Sse2), nameof(Sse2.ShuffleHigh), words, typeof(byte));
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(ushort), typeof(int)), null);
                     il.Emit(OpCodes.Ldc_I4, 0x4E);
-                    il.EmitCall(OpCodes.Call, Avx2Method("Permute4x64", vecUlong, typeof(byte)), null);
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(256, typeof(ulong), lane), null);
-                    return;
-                }
+                    Call(typeof(Sse2), nameof(Sse2.Shuffle), typeof(Vector128<int>), typeof(byte));
+                    lane.From(il, typeof(int));
+                    break;
+                case Reversal.Permute64 when lane.Bits == 256:
+                    lane.As(il, typeof(long));
+                    il.Emit(OpCodes.Ldc_I4, 0x1B);
+                    Call(typeof(Avx2), nameof(Avx2.Permute4x64), typeof(Vector256<long>), typeof(byte));
+                    lane.From(il, typeof(long));
+                    break;
+                case Reversal.Permute64:
+                case Reversal.Permute32:
+                case Reversal.Permute16:
+                    var (api, op, element) = kind switch
+                    {
+                        Reversal.Permute16 => (typeof(Avx512BW), nameof(Avx512BW.PermuteVar32x16), typeof(short)),
+                        Reversal.Permute64 => (typeof(Avx512F), nameof(Avx512F.PermuteVar8x64), typeof(long)),
+                        _ when lane.Bits == 512 => (typeof(Avx512F), nameof(Avx512F.PermuteVar16x32), typeof(int)),
+                        _ => (typeof(Avx2), nameof(Avx2.PermuteVar8x32), typeof(int))
+                    };
+                    lane.As(il, element);
+                    il.Emit(OpCodes.Ldloc, locControl!);
+                    Call(api, op, locControl!.LocalType, locControl.LocalType);
+                    lane.From(il, element);
+                    break;
+                case Reversal.ArmTable:
+                case Reversal.ShuffleBytes:
+                    lane.As(il, typeof(byte));
+                    il.Emit(OpCodes.Ldloc, locControl!);
+                    var bytes = locControl!.LocalType;
+                    if (kind == Reversal.ArmTable)
+                        Call(typeof(AdvSimd.Arm64), nameof(AdvSimd.Arm64.VectorTableLookup), bytes, bytes);
+                    else if (lane.Bits == 128)
+                        Call(typeof(Ssse3), nameof(Ssse3.Shuffle), bytes, bytes);
+                    else
+                    {
+                        Call(lane.Bits == 256 ? typeof(Avx2) : typeof(Avx512BW), nameof(Avx2.Shuffle), bytes, bytes);
+                        il.EmitCall(OpCodes.Call, VectorMethodCache.As(lane.Bits, typeof(byte), typeof(long)), null);
+                        if (lane.Bits == 256)
+                        {
+                            il.Emit(OpCodes.Ldc_I4, 0x4E);
+                            Call(typeof(Avx2), nameof(Avx2.Permute4x64), typeof(Vector256<long>), typeof(byte));
+                        }
+                        else
+                        {
+                            il.Emit(OpCodes.Dup);
+                            il.Emit(OpCodes.Ldc_I4, 0x1B);
+                            Call(typeof(Avx512F), nameof(Avx512F.Shuffle4x128), typeof(Vector512<long>), typeof(Vector512<long>), typeof(byte));
+                        }
+                        lane.From(il, typeof(long));
+                        break;
+                    }
+                    lane.From(il, typeof(byte));
+                    break;
+                default:
+                    throw new NotSupportedException($"No lane reversal for {dtype} at the current vector width.");
             }
         }
-
-        /// <summary>An <see cref="Avx2"/> overload by name and exact parameter types.</summary>
-        /// <param name="name">The method name.</param>
-        /// <param name="parameterTypes">The overload's parameter types.</param>
-        /// <returns>The method.</returns>
-        /// <exception cref="InvalidOperationException">No such overload.</exception>
-        private static MethodInfo Avx2Method(string name, params Type[] parameterTypes)
-            => typeof(Avx2).GetMethod(name, parameterTypes)
-               ?? throw new InvalidOperationException($"Avx2.{name}({string.Join(", ", (object[])parameterTypes)}) not found");
 
         /// <summary>
         /// Decode a reversed-run pattern number into one mode per operand (<see cref="RunModeC"/>,
@@ -646,7 +689,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="ptrLocals">Per-operand pointers at logical element 0.</param>
         /// <param name="modes">Per operand its mode.</param>
         /// <param name="locVScalar">Per input the hoisted vector of an S input (null otherwise).</param>
-        /// <param name="locControl">The lane-reversal control (null for 8-byte lanes).</param>
+        /// <param name="locControl">The lane-reversal control, null for immediate permutations.</param>
         /// <param name="locI">The logical element index i.</param>
         /// <param name="locJ">−i.</param>
         /// <param name="offset">The group's element offset from i (a multiple of V).</param>

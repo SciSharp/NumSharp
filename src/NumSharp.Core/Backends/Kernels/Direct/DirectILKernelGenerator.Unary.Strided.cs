@@ -434,7 +434,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="locDst">The destination pointer.</param>
         /// <param name="locI">i.</param>
         /// <param name="locJ">j = −i.</param>
-        /// <param name="locControl">The lane-reversal control (null for 8-byte lanes).</param>
+        /// <param name="locControl">The lane-reversal control (null for immediate permutations).</param>
         /// <param name="offset">The group's element offset from i.</param>
         private static void EmitReversedUnaryGroup(
             ILGenerator il, UnaryKernelKey key, LocalBuilder locSrc, LocalBuilder locDst, LocalBuilder locI, LocalBuilder locJ,

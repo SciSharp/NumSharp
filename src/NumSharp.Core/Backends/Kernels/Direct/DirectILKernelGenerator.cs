@@ -2618,16 +2618,7 @@ namespace NumSharp.Backends.Kernels
         /// <c>Vector{N}.Load</c> path.
         /// </summary>
         internal static void EmitVectorLoad(ILGenerator il, NPTypeCode type)
-        {
-            var clrType = GetSimdLaneType(type);
-            var x86 = VectorMethodCache.LoadX86(VectorBits, clrType);
-            if (x86 != null)
-            {
-                il.EmitCall(OpCodes.Call, x86, null);
-                return;
-            }
-            il.EmitCall(OpCodes.Call, VectorMethodCache.Load(VectorBits, clrType), null);
-        }
+            => EmitVectorLoadAt(il, VectorBits, GetSimdLaneType(type));
 
         /// <summary>
         /// Emit Vector.Create for NPTypeCode (broadcasts scalar to all vector elements).
@@ -2645,14 +2636,17 @@ namespace NumSharp.Backends.Kernels
         /// has reversed parameter order (<c>T*, V</c>) and use the X86 intrinsic instead.
         /// </summary>
         internal static void EmitVectorStore(ILGenerator il, NPTypeCode type)
+            => EmitVectorStoreAt(il, VectorBits, GetSimdLaneType(type));
+
+        // Stack order is the same for every width, including a widened result's second register.
+        private static void EmitVectorStoreAt(ILGenerator il, int bits, Type clrType)
         {
-            var clrType = GetSimdLaneType(type);
-            var x86 = VectorMethodCache.StoreX86(VectorBits, clrType);
+            var x86 = VectorMethodCache.StoreX86(bits, clrType);
             if (x86 != null)
             {
                 // Stack: ..., V<T>, T*
                 // Need:  ..., T*, V<T>  — swap via two locals.
-                var vecType = VectorMethodCache.V(VectorBits, clrType);
+                var vecType = VectorMethodCache.V(bits, clrType);
                 var locPtr = il.DeclareLocal(typeof(void*));
                 var locVec = il.DeclareLocal(vecType);
                 il.Emit(OpCodes.Stloc, locPtr);  // pop T*  → stack: ..., V
@@ -2662,7 +2656,7 @@ namespace NumSharp.Backends.Kernels
                 il.EmitCall(OpCodes.Call, x86, null);
                 return;
             }
-            il.EmitCall(OpCodes.Call, VectorMethodCache.Store(VectorBits, clrType), null);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.Store(bits, clrType), null);
         }
 
         /// <summary>

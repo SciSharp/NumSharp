@@ -837,7 +837,7 @@ namespace NumSharp.Backends.Kernels
             /// <summary>j = −i, the reversed rows' index (declared only when a row is reversed).</summary>
             public LocalBuilder? LocJ;
 
-            /// <summary>The lane-reversal control (<see cref="EmitReverseControl"/>; null for 8-byte lanes or no reversed row).</summary>
+            /// <summary>The lane-reversal control (<see cref="EmitReverseControl"/>; null for immediate permutations or no reversed row).</summary>
             public LocalBuilder? LocControl;
 
             /// <summary>The masked tail's lane mask for a reversed row: its TOP <c>tail</c> lanes (masked hosts only).</summary>
