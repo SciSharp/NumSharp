@@ -721,7 +721,16 @@ namespace NumSharp
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void ShuffleRaw(BitGenerator bg, byte* basePtr, long n, long strideBytes, int itemsize)
         {
-            byte* buf = stackalloc byte[16]; // widest dtype (Complex/Decimal)
+            switch (itemsize)
+            {
+                case 1: Shuffle<byte>(bg, basePtr, n, strideBytes); return;
+                case 2: Shuffle<ushort>(bg, basePtr, n, strideBytes); return;
+                case 4: Shuffle<uint>(bg, basePtr, n, strideBytes); return;
+                case 8: Shuffle<ulong>(bg, basePtr, n, strideBytes); return;
+                case 16: Shuffle<System.Runtime.Intrinsics.Vector128<byte>>(bg, basePtr, n, strideBytes); return;
+            }
+
+            byte* buf = stackalloc byte[16]; // a width no dtype has
             for (long i = n - 1; i >= 1; i--)
             {
                 ulong j = RandomInterval(bg, (ulong)i);
@@ -736,6 +745,64 @@ namespace NumSharp
         }
 
         /// <summary>
+        ///     <see cref="ShuffleRaw"/> for elements of one width: the same words of the stream, in the same order, and the generator left where
+        ///     one draw at a time leaves it.
+        /// </summary>
+        /// <typeparam name="T">A type of the element's width; elements are moved as bits.</typeparam>
+        /// <param name="bg">The bit generator (the caller holds its lock).</param>
+        /// <param name="basePtr">Address of element 0.</param>
+        /// <param name="n">Element count.</param>
+        /// <param name="strideBytes">Byte distance between consecutive elements (may be negative).</param>
+        /// <remarks>
+        ///     The words are drawn ahead, because a virtual call for each costs as much as the swap. Every element that is left draws at least one
+        ///     word, so a refill of as many words as there are elements left, or fewer, leaves none over: the no-overdraw contract of
+        ///     <see cref="DrawBuffer32"/>.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void Shuffle<T>(BitGenerator bg, byte* basePtr, long n, long strideBytes) where T : unmanaged
+        {
+            uint* words = stackalloc uint[DrawBuffer32.Capacity];
+            int at = 0, have = 0;
+            long i = n - 1;
+            // An index beyond 32 bits takes 64-bit words, one at a time.
+            for (; i > uint.MaxValue; i--)
+                Swap(i, (long)RandomInterval(bg, (ulong)i));
+
+            uint mask = (uint)GenMask((ulong)Math.Max(i, 1));
+            for (; i >= 1; i--)
+            {
+                // The smallest mask that covers i loses a bit when i does.
+                if (mask >> 1 >= (uint)i)
+                    mask >>= 1;
+                uint j;
+                do
+                {
+                    if (at == have)
+                    {
+                        have = (int)Math.Min(i, DrawBuffer32.Capacity);
+                        bg.FillUInt32(words, have);
+                        at = 0;
+                    }
+
+                    j = words[at++] & mask;
+                } while (j > (uint)i);
+
+                Swap(i, j);
+            }
+
+            // An element that is exchanged with itself stays, so no branch is needed for it (NumPy skips the copy).
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            void Swap(long one, long other)
+            {
+                T* a = (T*)(basePtr + one * strideBytes), b = (T*)(basePtr + other * strideBytes);
+                (T x, T y) = (*a, *b);
+                *a = y;
+                *b = x;
+            }
+        }
+
+        /// <summary>
         ///     The permutation an in-place Fisher–Yates (random_interval) over <c>[0, m)</c> leaves behind — the index
         ///     order an N-D sub-array swap loop produces.
         /// </summary>
@@ -743,17 +810,13 @@ namespace NumSharp
         /// <param name="m">The length of the permuted axis.</param>
         /// <returns>The permuted index order.</returns>
         /// <remarks>Draws for every <c>i</c> (even when the draw equals <c>i</c>), as NumPy does.</remarks>
-        internal static long[] FisherYatesIndices(BitGenerator bg, long m)
+        internal static unsafe long[] FisherYatesIndices(BitGenerator bg, long m)
         {
             var idx = new long[m];
             for (long k = 0; k < m; k++)
                 idx[k] = k;
-            for (long i = m - 1; i >= 1; i--)
-            {
-                ulong j = RandomInterval(bg, (ulong)i);
-                if ((long)j != i)
-                    (idx[i], idx[j]) = (idx[j], idx[i]);
-            }
+            fixed (long* first = idx)
+                Shuffle<long>(bg, (byte*)first, m, sizeof(long));
             return idx;
         }
     }

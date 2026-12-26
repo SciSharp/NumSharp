@@ -80,3 +80,10 @@ Gate `RandomSampling/RandomResultOwnership.Test.cs`.
   source's memory order for the other axes, which `np.FancyIndexAlongAxis` (it copies the source to C first) does not;
   NumSharp's general fancy index does not follow NumPy's layout rules either (`a[:, idx]` is C-ordered and owning). Both
   are pinned in `OpenBugs.FancyIndex.cs`.
+
+## Shuffles
+
+Every shuffle (`Generator.shuffle` / `permutation` / `choice` without replacement, the legacy `np.random.shuffle`) is NumPy's `_shuffle_raw`: element `i` is
+exchanged with `random_interval(i)` for `i = n-1 .. 1`. `BoundedIntegers.ShuffleRaw` draws its 32-bit words ahead under `DrawBuffer32`'s contract (never
+more than the elements that are left, each of which draws at least one), so the stream goes on where one draw at a time leaves it; the swap is typed. A
+new user of `random_interval` in a loop belongs there, not on `RandomInterval`, which is a virtual call a word. Gate: `RandomSampling/ShuffleStreamTests.cs`.
