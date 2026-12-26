@@ -563,8 +563,14 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   the loop it laid its blocks out again for every block, and told the engine's loops that the call is one block long, for which they try
   neither tables nor vectors. It stays whole in a second row alone, for inner loops too short for its blocks (`Fewest`). The loop that a
   kernel has for the strides is chosen once per call (`LoopsFor`, kept for the next call), not once per block.
-- An `out=` that is an operand is written in place when no part reads that operand afterwards (`MayWriteOver`); any other overlap gets an
-  array that stands in for it until all is computed (`TupleCall.StandInFor`).
+- RESULTS OF SEVERAL SHAPES, as a step over the weights of a network has them, run in a pass for each group of expressions that have a
+  shape and a streamed input in common (`NDExprTuplePlan.Groups`: a weight and its two averages). Evaluated one by one they were 88 calls
+  a training step, each computing the averages again. The groups follow from the shapes of a call, so the plan keeps those of the last one.
+  Two weights of one shape stay apart, also when a 0-d learning rate is read by both: one pass over arrays that have nothing in common
+  saves no work and reads from more places. What keeps a call from its one pass (a step that asks for another loop with an `out=`, parts
+  to be evaluated first) keeps it from its groups.
+- An `out=` that is an operand is written in place when no part reads that operand afterwards (`MayWriteOver`) and no later group does
+  (`LaterGroups`); any other overlap gets an array that stands in for it until all is computed (`TupleCall.StandInFor`).
 - A TRAINING STEP HAS HUNDREDS OF ARRAYS, so nothing in a call may look at every pair of them: which arrays an `out=` may share memory
   with comes from `NDMemExtents` (sorted once per call), which places hold one expression from `TupleNode.SameBefore`, what a part still
   reads from the lists behind `MayWriteOver`. 14,000 nodes took 101 ms a call with the pairs and take 29 without.

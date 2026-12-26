@@ -239,6 +239,7 @@ namespace NumSharp.Backends.Iteration
         private readonly NPTypeCode[] _inputTypes;
         private readonly bool[] _isParam;
         private readonly Lone[] _lone;
+        private Groups _groups;   // of the last call whose results had different shapes
 
         /// <summary>One output as a program over the inputs that it reads, of which only the description is asked: its shape and the
         ///     memory order of its result.</summary>
@@ -250,6 +251,97 @@ namespace NumSharp.Backends.Iteration
             /// <param name="inputs">The tuple's inputs.</param>
             /// <returns>Its inputs.</returns>
             internal NDArray[] Of(NDArray[] inputs) => Array.ConvertAll(Inputs, i => inputs[i]);
+        }
+
+        /// <summary>
+        ///     Outputs of one shape that read an array in common, as the new value and the two averages of one weight do: each such group is
+        ///     a pass of its own when a call's results have several shapes. Immutable but for what it works out on first use.
+        /// </summary>
+        internal sealed class Groups
+        {
+            /// <summary>Per output, a number for its shape (<see cref="GroupsOf"/>): what the groups were made for.</summary>
+            internal readonly int[] Shapes;
+
+            /// <summary>Per output, its group; -1 for one that is evaluated by itself.</summary>
+            internal readonly int[] Of;
+
+            /// <summary>Per group, its outputs as a tuple over the inputs that they read.</summary>
+            internal readonly NDExprPart[] Parts;
+
+            /// <summary>Per group and expression of the call, which output of the group's pass it is, or -1.</summary>
+            internal readonly int[][] Output;
+
+            /// <summary>Per input of the program, the last group that reads it, or -1.</summary>
+            internal readonly int[] LastReader;
+
+            /// <summary>Makes the groups.</summary>
+            /// <param name="plan">The plan.</param>
+            /// <param name="shapes">Per output, a number for its shape, or -1.</param>
+            internal Groups(NDExprTuplePlan plan, int[] shapes)
+            {
+                Shapes = shapes;
+                Of = new int[shapes.Length];
+                Array.Fill(Of, -1);
+                // An output joins the ones of its shape that read one of its arrays. (A number that everything reads, a learning rate, joins
+                // nothing: a pass over arrays that have nothing to do with each other saves no work and reads from more places.)
+                var parent = new int[shapes.Length];
+                var readers = new Dictionary<(int Input, int Shape), int>();
+                for (int k = 0; k < shapes.Length; k++)
+                {
+                    parent[k] = k;
+                    if (shapes[k] < 0)
+                        continue;
+                    foreach (int input in plan.Describe(k).Inputs)
+                        if (plan._isParam?[input] != true && !readers.TryAdd((input, shapes[k]), k))
+                            parent[Root(k)] = Root(readers[(input, shapes[k])]);
+                }
+
+                var members = new Dictionary<int, List<int>>();
+                for (int k = 0; k < shapes.Length; k++)
+                    if (shapes[k] >= 0)
+                        (members.TryGetValue(Root(k), out var own) ? own : members[Root(k)] = new List<int>()).Add(k);
+                var parts = new List<NDExprPart>();
+                var output = new List<int[]>();
+                LastReader = new int[plan._inputTypes.Length];
+                Array.Fill(LastReader, -1);
+                foreach (var own in members.Values)
+                {
+                    if (own.Count < 2)
+                        continue;   // it shares nothing
+                    var part = NDExprPart.Of(new TupleNode(own.ConvertAll(k => plan.Outputs[k]).ToArray()));
+                    foreach (int input in part.Inputs)
+                        LastReader[input] = parts.Count;
+                    foreach (int k in own)
+                        Of[k] = parts.Count;
+                    output.Add(Array.ConvertAll(plan.Output, k => k < 0 ? -1 : own.IndexOf(k)));
+                    parts.Add(part);
+                }
+
+                Parts = parts.ToArray();
+                Output = output.ToArray();
+
+                int Root(int k)
+                {
+                    while (parent[k] != k)
+                        k = parent[k] = parent[parent[k]];
+                    return k;
+                }
+            }
+        }
+
+        /// <summary>
+        ///     The groups of outputs that a call whose results have several shapes can compute in one pass each.
+        /// </summary>
+        /// <param name="shapes">Per output, a number for the shape of its result: the same for outputs of one shape, numbered as they come, so
+        ///     that calls that differ only in the sizes ask for the same groups. -1 for one that has to be evaluated by itself. Not to be
+        ///     changed afterwards.</param>
+        /// <returns>The groups, of two outputs or more each; those of the last call when its results had shapes alike.</returns>
+        internal Groups GroupsOf(int[] shapes)
+        {
+            // Two threads may both make them, to the same effect.
+            if (_groups is { } last && last.Shapes.AsSpan().SequenceEqual(shapes))
+                return last;
+            return _groups = new Groups(this, shapes);
         }
 
         /// <summary>Whether all of them run in one pass, which is the program's own kernel.</summary>
@@ -402,7 +494,8 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         [ThreadStatic] internal static bool DisableTuplePass;
 
-        /// <summary>Test hook: counts, on the current thread, the passes over several expressions.</summary>
+        /// <summary>Test hook: counts, on the current thread, the passes over several expressions: one for a call, or one for each group of
+        ///     its results that have a shape and an array in common.</summary>
         [ThreadStatic] internal static int TuplePasses;
 
         /// <summary>Test hook: counts, on the current thread, the results that were computed into an array of the call's and copied into

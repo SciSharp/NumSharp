@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
@@ -19,8 +20,10 @@ namespace NumSharp.Backends
         //   1. expression by expression, the statements that it reads and the ones before it do not (a reduction, a delegate's value),
         //      and then the expression, if it is evaluated by itself. An out= whose memory something else of the call still reads is
         //      written later: the expression gets an array of its own for now;
-        //   2. the pass over the others. An out= there may be one of its inputs (m = b * m + ...), when everything that reads that input
-        //      has run before it is written (NDExprBlockLoop.MayWriteOver);
+        //   2. the pass over the others; when their results have several shapes, a pass for each group of them that has a shape and an
+        //      array in common (NDExprTuplePlan.Groups: a weight and its two averages, of every weight of a network). An out= there may
+        //      be one of the inputs (m = b * m + ...), when everything that reads that input has run before it is written
+        //      (NDExprBlockLoop.MayWriteOver) and no later group reads it;
         //   3. the copies that had to wait, in the order of the expressions.
         //
         // A pass cannot fail once it runs: an expression that may refuse a value, or runs the caller's code, is evaluated by itself. So
@@ -130,6 +133,9 @@ namespace NumSharp.Backends
             /// <returns>Null for a fresh one.</returns>
             internal NDArray OutOf(int item) => _out?[item];
 
+            /// <summary>Whether the caller has given an array for any of them.</summary>
+            internal bool HasOut => _out is not null && Array.Exists(_out, target => target is not null);
+
             /// <summary>Whether an <c>out=</c> is written by no other expression.</summary>
             /// <param name="item">The expression's place; it has an <c>out=</c>.</param>
             /// <returns>False when another expression's shares memory with it: the later one's values are the ones that stay.</returns>
@@ -212,11 +218,88 @@ namespace NumSharp.Backends
 
             var plan = program.Tuple;
             var pass = TryPlanPass(program, inputs, call, out var its, out var shape);
+            (NDExprProgram Program, NDArray[] Inputs, Shape Shape)[] passes = null;
+            var groups = pass is null ? TryPlanGroups(plan, inputs, call, out passes) : null;
             for (int i = 0; i < plan.Items.Length; i++)
-                if (call.Results[i] is null && (pass is null || plan.Output[i] < 0))
+                if (call.Results[i] is null && (plan.Output[i] is var k && k < 0 || pass is null && (groups is null || groups.Of[k] < 0)))
                     EvaluateItem(plan.Items[i], i, inputs, inputs, call);
             if (pass is not null)
                 RunPass(pass, its, shape, plan.Output, call);
+            for (int g = 0; g < groups?.Parts.Length; g++)
+                RunPass(passes[g].Program, passes[g].Inputs, passes[g].Shape, groups.Output[g], call, new LaterGroups(groups, g, inputs));
+        }
+
+        /// <summary>What the groups behind one of a call's groups still read.</summary>
+        /// <param name="Groups">The groups.</param>
+        /// <param name="Current">The one that is about to run.</param>
+        /// <param name="Inputs">The inputs of the call's program.</param>
+        private sealed record LaterGroups(NDExprTuplePlan.Groups Groups, int Current, NDArray[] Inputs)
+        {
+            /// <summary>Whether one of them reads memory of an array.</summary>
+            /// <param name="target">An <c>out=</c> that the current group would write.</param>
+            /// <returns>True when it may: the array is not to be written yet.</returns>
+            internal bool Read(NDArray target)
+            {
+                for (int i = 0; i < Inputs.Length; i++)
+                    if (Groups.LastReader[i] > Current && NDMemOverlap.SolveMayShareMemory(target, Inputs[i], maxWork: 1) != MemOverlap.No)
+                        return true;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Finds out which expressions of a program whose results have several shapes can run in passes of their own for this call.
+        /// </summary>
+        /// <param name="plan">The plan over all of them, which has no pass for this call.</param>
+        /// <param name="inputs">The inputs of its program.</param>
+        /// <param name="call">The call, for its <c>out=</c>.</param>
+        /// <param name="passes">Receives per group its program, the inputs of that and the shape of its results.</param>
+        /// <returns>The groups, or null when every expression is evaluated by itself. An expression whose operands do not broadcast is in no
+        /// group: it says so itself, in its turn.</returns>
+        private static NDExprTuplePlan.Groups TryPlanGroups(NDExprTuplePlan plan, NDArray[] inputs, TupleCall call, out (NDExprProgram Program, NDArray[] Inputs, Shape Shape)[] passes)
+        {
+            passes = null;
+            if (plan.Outputs.Length == 0 || NDExpr.DisableTuplePass)
+                return null;
+
+            // A number per shape, in the order in which they come.
+            var known = new List<long[]>();
+            var shapes = new int[plan.Outputs.Length];
+            for (int k = 0; k < shapes.Length; k++)
+            {
+                var lone = plan.Describe(k);
+                shapes[k] = -1;
+                if (!TryBroadcastInputDims(lone.Program.IteratorOperands(lone.Of(inputs)), out var dims))
+                    continue;
+                shapes[k] = known.FindIndex(other => other.AsSpan().SequenceEqual(dims));
+                if (shapes[k] >= 0)
+                    continue;
+                shapes[k] = known.Count;
+                known.Add(dims);
+            }
+
+            // One that was computed in its turn has its result. An out= that the result is cast or stretched into is a call of its own.
+            for (int i = 0; i < plan.Output.Length; i++)
+                if (plan.Output[i] is var k && k >= 0 && shapes[k] >= 0 && (call.Results[i] is not null
+                        || call.OutOf(i) is { } target && (target.typecode != plan.Types[k] || !target.Shape.dimensions.AsSpan().SequenceEqual(known[shapes[k]]))))
+                    shapes[k] = -1;
+
+            var groups = plan.GroupsOf(shapes);
+            if (groups.Parts.Length == 0)
+                return null;
+            passes = new (NDExprProgram, NDArray[], Shape)[groups.Parts.Length];
+            for (int g = 0; g < passes.Length; g++)
+            {
+                var program = groups.Parts[g].Tree.GetProgram(groups.Parts[g].OperandsIn(inputs), out var its);
+                // What keeps a call from its one pass keeps this one from its groups. (A layout may ask for another loop, which an out= is
+                // not written for.)
+                if (program.Kernel is null || !TryGetPassShape(program, its, out var shape) || PartsToEvaluateFirst(program, its) is not null
+                    || program.HasSteps && Array.Exists(groups.Output[g], k => k >= 0) && call.HasOut)
+                    return null;
+                passes[g] = (program.ForStepsOf(its, null, null), its, shape);
+            }
+
+            return groups;
         }
 
         /// <summary>
@@ -380,7 +463,8 @@ namespace NumSharp.Backends
         /// <param name="shape">The shape of every result.</param>
         /// <param name="output">Per expression of the call, which output of the pass it is, or -1.</param>
         /// <param name="call">Receives the results.</param>
-        private void RunPass(NDExprProgram pass, NDArray[] inputs, in Shape shape, int[] output, TupleCall call)
+        /// <param name="later">What else of the call still reads its inputs, or null for nothing.</param>
+        private void RunPass(NDExprProgram pass, NDArray[] inputs, in Shape shape, int[] output, TupleCall call, LaterGroups later = null)
         {
             NDExpr.TuplePasses++;
             var ops = pass.IteratorOperands(inputs);
@@ -394,7 +478,8 @@ namespace NumSharp.Backends
                     continue;
                 if (call.OutOf(i) is not { } target)
                     targets[k] = call.Results[i] = NewArray(pass.Tuple.Types[k], PassLayout(pass, k, inputs, ops, shape), false);
-                else if (call.IsWrittenOnce(i) && MayBeWrittenMeanwhile(target, ops, places ??= new NDMemExtents(ops), loop, ops.Length + k))
+                else if (call.IsWrittenOnce(i) && MayBeWrittenMeanwhile(target, ops, places ??= new NDMemExtents(ops), loop, ops.Length + k)
+                         && later?.Read(target) != true)
                     targets[k] = call.Results[i] = target;
                 else
                     targets[k] = call.StandInFor(i);
@@ -411,7 +496,7 @@ namespace NumSharp.Backends
                 // (The first one may lie in an out=, whose layout is the caller's.)
                 int k = output[i];
                 var into = call.OutOf(i) is not { } target ? NewArray(pass.Tuple.Types[k], PassLayout(pass, k, inputs, ops, shape), false)
-                    : call.IsWrittenOnce(i) ? target : call.StandInFor(i);
+                    : call.IsWrittenOnce(i) && later?.Read(target) != true ? target : call.StandInFor(i);
                 UnmanagedStorage.Copyto(call.Results[i] = into, targets[k], NPY_CASTING.NPY_SAME_KIND_CASTING);
             }
         }

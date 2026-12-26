@@ -227,6 +227,130 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     A step of AdamW over the weights of a network, which have several shapes: a pass for each weight and its moments, into new arrays
+        ///     and over the old ones, whatever the sizes. Two weights of one shape have nothing to do with each other and stay apart, also
+        ///     when both read the learning rate.
+        /// </summary>
+        /// <param name="type">The dtype of the arrays.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception for another byte or another number of passes.</exception>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(NPTypeCode.Single)]
+        [DataRow(NPTypeCode.Double)]
+        public void AStepOfManyWeights_IsAPassForEach(NPTypeCode type)
+        {
+            NDArray rate = np.array(1e-3).astype(type);
+            using var scope = new AssertionScope();
+            foreach (int size in new[] { 3, 40 })
+            {
+                int seed = size;
+                NDArray Some(Shape shape) => ((np.arange(shape.size) * (7 + ++seed) % 101) / 37.0 - 1).astype(type).reshape(shape);
+                var shapes = new[] { new Shape(2 * size, size), new Shape(size), new Shape(2 * size, size), new Shape(size, 2, 5), new Shape(1) };
+                var weights = shapes.Select(shape => (G: Some(shape), M: Some(shape), V: np.abs(Some(shape)), P: Some(shape))).ToArray();
+                NDExpr[] Step((NDArray G, NDArray M, NDArray V, NDArray P)[] of) => of.SelectMany(w =>
+                {
+                    NDExpr m = (NDExpr)w.M * 0.9f + (NDExpr)w.G * 0.1f, v = (NDExpr)w.V * 0.999f + (NDExpr)w.G * w.G * 0.001f;
+                    return new[] { (NDExpr)w.P * 0.99f - rate * m / (NDExpr.Sqrt(v) + 1e-8f), m, v };
+                }).ToArray();
+
+                var expected = OneByOne(Step(weights)).Select(Text).ToArray();
+                int before = NDExpr.TuplePasses, standIns = NDExpr.TupleStandIns;
+                np.evaluate(Step(weights)).Select(Text).Should().Equal(expected, "new arrays, {0}", size);
+                (NDExpr.TuplePasses - before).Should().Be(shapes.Length, "a pass for each weight, {0}", size);
+
+                before = NDExpr.TuplePasses;
+                var into = weights.SelectMany(w => new[] { w.P, w.M, w.V }).ToArray();
+                var results = np.evaluate(Step(weights), @out: into);
+                results.Select((r, i) => ReferenceEquals(r, into[i])).Should().NotContain(false);
+                into.Select(Text).Should().Equal(expected, "over the old ones, {0}", size);
+                (NDExpr.TuplePasses - before).Should().Be(shapes.Length);
+                (NDExpr.TupleStandIns - standIns).Should().Be(0, "nothing else reads a weight's arrays");
+            }
+
+            // The groups are made once for shapes that are alike, and again for others.
+            NDArray a = np.ones(new Shape(4, 3), type), b = np.ones(new Shape(3), type);
+            NDExpr[] Both(NDArray x, NDArray y) => new NDExpr[] { (NDExpr)x * 2 + 1, (NDExpr)x * 3 + 1, (NDExpr)y * 2 + 1, (NDExpr)y * 3 + 1 };
+            var plan = NDExpr.TupleOf(Both(a, b)).GetProgram(null, out _, out _).Tuple;
+            var groups = plan.GroupsOf(new[] { 0, 0, 1, 1 });
+            groups.Of.Should().Equal(0, 0, 1, 1);
+            plan.GroupsOf(new[] { 0, 0, 1, 1 }).Should().BeSameAs(groups);
+            plan.GroupsOf(new[] { 0, 1, 2, 2 }).Of.Should().Equal(-1, -1, 0, 0);
+            plan.GroupsOf(new[] { -1, 0, 0, 0 }).Of.Should().Equal(new[] { -1, -1, 0, 0 }, "one shape alone joins nothing");
+        }
+
+        /// <summary>
+        ///     Results of several shapes over arrays that several of them read, some into those arrays: every expression reads what was there
+        ///     before the call, whichever pass it is in.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another byte.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void AnArrayThatALaterPassReads_IsWrittenAfterIt()
+        {
+            NDArray Some(int k, params long[] shape) => ((np.arange(new Shape(shape).size) * (7 + k) % 101) / 37.0 - 1).reshape(new Shape(shape));
+            using var scope = new AssertionScope();
+            foreach (bool readerFirst in new[] { false, true })
+                foreach (int at in Enumerable.Range(0, 4))
+                {
+                    // Whether the row is one of the table's, and whether a third pass, of another shape, reads it once more.
+                    bool view = at % 2 == 1, again = at >= 2;
+                    NDArray table = Some(1, 6, 8), other = Some(2, 6, 8), row = view ? table["2, :"] : Some(3, 8), line = Some(4, 8), column = Some(5, 3, 1);
+                    // The rows' results read a row of the table, or an array of their own; one of the table's goes into the table.
+                    var rows = new NDExpr[] { (NDExpr)row * 2 + line, (NDExpr)row * 3 - line };
+                    var tables = new NDExpr[] { (NDExpr)table * 2 + other, (NDExpr)other * 3 + 1 };
+                    var exprs = (readerFirst ? rows.Concat(tables) : tables.Concat(rows)).Concat(again ? new NDExpr[] { (NDExpr)row + column, (NDExpr)row - column } : Array.Empty<NDExpr>()).ToArray();
+                    var expected = OneByOne(exprs).Select(Text).ToArray();
+                    int passes = NDExpr.TuplePasses, standIns = NDExpr.TupleStandIns;
+                    var into = new NDArray[exprs.Length];
+                    into[readerFirst ? 2 : 0] = table;
+                    np.evaluate(exprs, @out: into).Select(Text).Should().Equal(expected, "readers first: {0}, a view: {1}, again: {2}", readerFirst, view, again);
+                    (NDExpr.TuplePasses - passes).Should().Be(again ? 3 : 2);
+                    (NDExpr.TupleStandIns - standIns).Should().Be(view && (again || !readerFirst) ? 1 : 0, "only a table that a later pass still reads waits ({0}, {1}, {2})", readerFirst, view, again);
+                }
+        }
+
+        /// <summary>
+        ///     Random expressions over arrays of three shapes that broadcast, some of them refused: what each gives alone, results and errors,
+        ///     with passes and without.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another outcome.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void ExpressionsOfSeveralShapes_AreTheExpressionsAlone()
+        {
+            var rng = new System.Random(77);
+            int passes = 0, refused = 0;
+            for (int round = 0; round < 250; round++)
+            {
+                NDArray Some(params long[] shape) => ((np.arange(new Shape(shape).size) * rng.Next(1, 90) % 101) / 37.0 - 1).astype(rng.Next(3) == 0 ? np.float32 : np.float64).reshape(new Shape(shape));
+                long n = rng.Next(1, 40), m = rng.Next(1, 6);
+                NDExpr a = Some(m, n), b = Some(m, n), c = Some(n), d = Some(n), e = Some(m, 1), odd = Some(n + 1);
+                var exprs = Draw(rng, new[] { a, b }, 2, false).Concat(Draw(rng, new[] { c, d }, 3, false)).Concat(Draw(rng, new[] { a, c, e }, 2, round % 4 == 0)).ToList();
+                if (round % 5 == 0)
+                    exprs.Insert(rng.Next(exprs.Count + 1), a * odd);   // which does not broadcast, unless n is 1
+                var all = exprs.OrderBy(_ => rng.Next()).ToArray();
+                string expected = Outcome(() => OneByOne(all));
+                int before = NDExpr.TuplePasses;
+                Outcome(() => np.evaluate(all)).Should().Be(expected, "round {0}: {1}", round, string.Join(" | ", all.Select(x => x.ToString())));
+                passes += NDExpr.TuplePasses - before;
+                if (expected.Contains("Exception"))
+                    refused++;
+                NDExpr.DisableTuplePass = true;
+                try
+                {
+                    Outcome(() => np.evaluate(all)).Should().Be(expected, "one by one, round {0}", round);
+                }
+                finally
+                {
+                    NDExpr.DisableTuplePass = false;
+                }
+            }
+
+            passes.Should().BeGreaterThan(300);
+            refused.Should().BeGreaterThan(20);
+        }
+
+        /// <summary>
         ///     A step of AdamW: the new moments over the old ones, the weights over themselves, from one pass. Bit for bit the three
         ///     evaluations, whose last one reads the new moments.
         /// </summary>
