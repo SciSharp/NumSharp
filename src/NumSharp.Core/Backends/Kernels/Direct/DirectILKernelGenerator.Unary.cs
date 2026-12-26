@@ -515,7 +515,13 @@ namespace NumSharp.Backends.Kernels
             if (angle)
             {
                 pi = il.DeclareLocal(output.Register);
-                EmitIntegerVector(il, output, AngleBits(key.OutputType).pi);
+                if (key.InputType == NPTypeCode.Int64)
+                {
+                    il.EmitCall(OpCodes.Call, GetHelper(nameof(AnglePi64)), null);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateBroadcast(output.Bits, output.Element), null);
+                }
+                else
+                    EmitIntegerVector(il, output, AngleBits(key.OutputType).pi);
                 il.Emit(OpCodes.Stloc, pi);
             }
             il.Emit(OpCodes.Ldc_I8, 0L);

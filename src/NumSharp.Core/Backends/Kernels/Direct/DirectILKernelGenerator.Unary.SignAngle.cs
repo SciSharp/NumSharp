@@ -214,6 +214,11 @@ namespace NumSharp.Backends.Kernels
             il.EmitCall(OpCodes.Call, VectorMethodCache.GreaterThan(lane.Bits, lane.Element), null);
         }
 
+        // A literal is folded into a memory operand on each packed Int64 AND
+        // on .NET 8. Materialize the invariant once before the loop instead.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static long AnglePi64() => BitConverter.DoubleToInt64Bits(Math.PI);
+
         private static (long pi, long magnitude, long infinity, long quiet) AngleBits(NPTypeCode output)
             => output switch
             {
