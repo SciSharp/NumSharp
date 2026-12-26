@@ -156,6 +156,13 @@ sine polynomial), so `MathF.Exp`/`Log`/`Sin`/`Cos` differ from NumPy on many inp
   multiply-add. Verified over all 2³² float32 inputs and, at float64, every sign × exponent × 2²⁰ mantissa prefix plus
   random full-width patterns. Gates: `numpy_f32_kernels.jsonl`, `numpy_f64_kernels.jsonl`, with tanh carved out of the
   unary-ULP excuse at both widths (`NumPyPortedFloat64Kernels`).
+- Without hardware FMA, scalar tanh uses `NDFloatMath.TanhSoftware.cs`. A float32 product is exact in float64.
+  If the sum lands on a float32 midpoint or in the subnormal range, the BCL resolves the rounding. For float64,
+  ordinary Horner steps are accepted only when an error bound proves the same rounded result as the fused steps.
+  An ambiguous step replays a suffix with the original fused arithmetic. Keep the per-interval bounds in sync with the
+  table centers and polynomial if they change. `TanhSoftwareTests` exercises both paths on the same CPU, including
+  one-ULP discriminators and midpoint cases. Worker1's AVX-only Linux NumPy wheel can dispatch tanh to a different
+  scalar algorithm, so check the pinned oracle data and the fused transcription for exactness on this machine.
 - The tanh coefficient fetch is a transpose on AVX2, not a gather: a subinterval's 8 float32 coefficients are 8 consecutive
   floats (one `Vector256`), so the whole table read is 8 contiguous row loads and an 8×8 transpose, where a gather per
   coefficient issues 8 `vgatherdps`. With AVX-512 it is NumPy's permute over the table by COLUMNS (`TanhColumnsF32`, on a cache

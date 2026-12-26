@@ -779,7 +779,11 @@ namespace NumSharp.Utilities
         /// and back takes as long as two of the multiply-adds.
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        public static float Tanh(float x)
+        public static float Tanh(float x) => TanhScalar(x, HasHardwareFma);
+
+        // The arithmetic is selectable so the software path can be checked on FMA hosts too.
+        [MethodImpl(OptimizeAndInline)]
+        internal static float TanhScalar(float x, bool useFma)
         {
             uint ndnan = BitConverter.SingleToUInt32Bits(x) & TanhNdNanMaskF32;
             uint index = ndnan - TanhIndexBiasF32;
@@ -795,12 +799,12 @@ namespace NumSharp.Utilities
             // The subinterval is index >> 21, and it has 8 coefficients of 4 bytes.
             ref float c = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(TanhLutF32), (nint)(index >> 16));
             float y = MathF.Abs(x) - Unsafe.Add(ref c, 7);              // |x| - b
-            float r = MathF.FusedMultiplyAdd(c, y, Unsafe.Add(ref c, 1));           // c6·y + c5
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 2));                 // ·y + c4
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 3));                 // ·y + c3
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 4));                 // ·y + c2
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 5));                 // ·y + c1
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 6));                 // ·y + c0
+            float r = TanhMulAdd(c, y, Unsafe.Add(ref c, 1), useFma);     // c6·y + c5
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 2), useFma);           // ·y + c4
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 3), useFma);           // ·y + c3
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 4), useFma);           // ·y + c2
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 5), useFma);           // ·y + c1
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 6), useFma);           // ·y + c0
 
             // tanh(|x|) is non-negative, so re-applying the sign is an OR, exactly as NumPy does it.
             return (Vector128.CreateScalarUnsafe(r) | (Vector128.CreateScalarUnsafe(x) & Vector128.CreateScalarUnsafe(-0.0f))).ToScalar();
@@ -843,7 +847,11 @@ namespace NumSharp.Utilities
         /// analogue.</para>
         /// </summary>
         [MethodImpl(OptimizeAndInline)]
-        public static double Tanh(double x)
+        public static double Tanh(double x) => TanhScalar(x, HasHardwareFma);
+
+        // The arithmetic is selectable so the software path can be checked on FMA hosts too.
+        [MethodImpl(OptimizeAndInline)]
+        internal static double TanhScalar(double x, bool useFma)
         {
             ulong bits = BitConverter.DoubleToUInt64Bits(x);
             long ndnan = (long)(bits & TanhNdNanMaskF64);
@@ -858,6 +866,14 @@ namespace NumSharp.Utilities
 
             ref double c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(TanhLutF64), offset);
             double y = Math.Abs(x) - c;                                 // |x| - b
+            double r = useFma ? TanhFused(ref c, y) : TanhSoftware(ref c, y, index >> 19);
+            return BitConverter.UInt64BitsToDouble(
+                BitConverter.DoubleToUInt64Bits(r) | (bits & 0x8000000000000000UL));
+        }
+
+        [MethodImpl(OptimizeAndInline)]
+        private static double TanhFused(ref double c, double y)
+        {
             double r = Math.FusedMultiplyAdd(Unsafe.Add(ref c, 17), y, Unsafe.Add(ref c, 16));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 15));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 14));
@@ -874,9 +890,7 @@ namespace NumSharp.Utilities
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 3));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 2));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 1));
-
-            return BitConverter.UInt64BitsToDouble(
-                BitConverter.DoubleToUInt64Bits(r) | (bits & 0x8000000000000000UL));
+            return r;
         }
 
         /// <summary>The saturated end of <see cref="Tanh(double)"/>. See
