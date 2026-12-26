@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using NumSharp.Backends.Iteration;
 
@@ -45,6 +46,12 @@ namespace NumSharp.Backends.Kernels
         /// </param>
         internal delegate void FusedBody(ILGenerator il, Action<int> operand);
 
+        /// <summary>Emits one node at a time across the vectors of a batch, each with its own loader and result.</summary>
+        internal delegate void FusedBatch(ILGenerator il, Action<int>[] loads, LocalBuilder[] results);
+
+        /// <summary>The number of independent AVX vectors and the arithmetic over them.</summary>
+        internal sealed record AvxBatch(int Vectors, FusedBatch Emit);
+
         /// <summary>
         /// What a fused inner loop is made from. Everything the emitted IL depends on is in <see cref="Key"/>.
         /// </summary>
@@ -78,6 +85,9 @@ namespace NumSharp.Backends.Kernels
             /// loop over runs computes with it and looks at each vector of a result, which has the output's dtype, before it is stored; one with
             /// a NaN is left to <see cref="VectorBody"/>. Any other element must come out the same from both.</summary>
             internal FusedBody WatchedBody { get; init; }
+
+            /// <summary>A 256-bit watched body for homogeneous arithmetic over contiguous AVX inputs.</summary>
+            internal AvxBatch AvxBody { get; init; }
 
             /// <summary>Emitted once at the start of every method, where np.evaluate loads its parameters into locals the bodies
             /// read; null for none. Leaves the evaluation stack empty.</summary>
@@ -403,7 +413,9 @@ namespace NumSharp.Backends.Kernels
                     }));
 
                 if (_source.WatchedBody is not null)
-                    EmitWatched(il, i, lanes, watched => Group(0, watched ? _source.WatchedBody : null), () => EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, 0));
+                    EmitWatched(il, i, lanes, watched => Group(0, watched ? _source.WatchedBody : null),
+                        () => EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, 0),
+                        repeating == 0 && backwards == 0 && _source.AvxBody is not null ? ptrs : null);
                 else
                 {
                     if (unroll > 1)
@@ -440,13 +452,15 @@ namespace NumSharp.Backends.Kernels
             /// <param name="lanes">The elements of a vector.</param>
             /// <param name="group">Emits the vector at the counter: by the watched body for true, by the other for false.</param>
             /// <param name="store">Emits the storing of the vector on the stack.</param>
+            /// <param name="wide">The contiguous input and output pointers when AVX can handle twice as many lanes.</param>
             /// <remarks>Nothing is stored before the look, so an output that is an input as well can be computed again from what it still
             /// holds.</remarks>
-            private void EmitWatched(ILGenerator il, LocalBuilder i, long lanes, Action<bool> group, Action store)
+            private void EmitWatched(ILGenerator il, LocalBuilder i, long lanes, Action<bool> group, Action store, LocalBuilder[] wide)
             {
                 var element = GetClrType(_source.Lane);
-                LocalBuilder last = il.DeclareLocal(typeof(long)), stop = il.DeclareLocal(typeof(long)), result = il.DeclareLocal(VectorMethodCache.V(VectorBits, element));
-                Label watched = il.DefineLabel(), kept = il.DefineLabel(), near = il.DefineLabel(), next = il.DefineLabel(), done = il.DefineLabel();
+                long batch = wide is null ? lanes : 2 * _source.AvxBody.Vectors * lanes;
+                LocalBuilder last = il.DeclareLocal(typeof(long)), stop = il.DeclareLocal(typeof(long));
+                Label watched = il.DefineLabel(), kept = il.DefineLabel(), near = il.DefineLabel(), next = il.DefineLabel(), done = il.DefineLabel(), tail = il.DefineLabel();
                 void Forward(long elements)
                 {
                     il.Emit(OpCodes.Ldloc, i);
@@ -462,18 +476,37 @@ namespace NumSharp.Backends.Kernels
                 il.MarkLabel(watched);
                 il.Emit(OpCodes.Ldloc, i);
                 il.Emit(OpCodes.Ldloc, last);
-                il.Emit(OpCodes.Bgt, done);
-                group(true);
-                il.Emit(OpCodes.Stloc, result);
-                il.Emit(OpCodes.Ldloc, result);
-                il.Emit(OpCodes.Ldloc, result);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.EqualsAll(VectorBits, element), null);
-                il.Emit(OpCodes.Brfalse, kept);     // only a NaN is not equal to itself
-                il.Emit(OpCodes.Ldloc, result);
-                store();
-                Forward(lanes);
+                if (wide is null)
+                {
+                    var result = il.DeclareLocal(VectorMethodCache.V(VectorBits, element));
+                    il.Emit(OpCodes.Bgt, done);
+                    group(true);
+                    il.Emit(OpCodes.Stloc, result);
+                    il.Emit(OpCodes.Ldloc, result);
+                    il.Emit(OpCodes.Ldloc, result);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.EqualsAll(VectorBits, element), null);
+                    il.Emit(OpCodes.Brfalse, kept);     // only a NaN is not equal to itself
+                    il.Emit(OpCodes.Ldloc, result);
+                    store();
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldc_I8, batch - lanes);
+                    il.Emit(OpCodes.Sub);
+                    il.Emit(OpCodes.Bgt, tail);
+                    EmitAvxBatch(il, i, wide, kept);
+                }
+                Forward(batch);
                 il.Emit(OpCodes.Stloc, i);
                 il.Emit(OpCodes.Br, watched);
+
+                if (wide is not null)
+                {
+                    il.MarkLabel(tail);
+                    il.Emit(OpCodes.Ldloc, i);
+                    il.Emit(OpCodes.Ldloc, last);
+                    il.Emit(OpCodes.Bgt, done);
+                }
 
                 // stop = min(last, i + the rest of the stretch)
                 il.MarkLabel(kept);
@@ -495,6 +528,48 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ble, next);
                 il.Emit(OpCodes.Br, watched);
                 il.MarkLabel(done);
+            }
+
+            // The horizontal test covers every result before the first store, so the
+            // ordinary pinned loop can retry from this position even for an in-place call.
+            private void EmitAvxBatch(ILGenerator il, LocalBuilder i, LocalBuilder[] ptrs, Label kept)
+            {
+                int groups = _source.AvxBody.Vectors;
+                int size = GetTypeSize(_source.Lane);
+                long lanes = 32 / size;
+                var element = GetClrType(_source.Lane);
+                var vector = VectorMethodCache.V(256, element);
+                var loads = new Action<int>[groups];
+                var results = new LocalBuilder[groups];
+                for (int j = 0; j < groups; j++)
+                {
+                    results[j] = il.DeclareLocal(vector);
+                    long offset = j * lanes;
+                    loads[j] = Operands(il, null, _ => vector, ahead: false, op =>
+                    {
+                        EmitAddrIPlusOffset(il, ptrs[op], i, offset, size);
+                        EmitVectorLoadAt(il, 256, element);
+                    });
+                }
+
+                _source.AvxBody.Emit(il, loads, results);
+                var unordered = typeof(Avx).GetMethod(nameof(Avx.CompareUnordered), new[] { vector, vector });
+                for (int j = 0; j < groups; j++)
+                {
+                    il.Emit(OpCodes.Ldloc, results[j]);
+                    il.Emit(OpCodes.Ldloc, results[j]);
+                    il.EmitCall(OpCodes.Call, unordered, null);
+                    if (j > 0)
+                        il.EmitCall(OpCodes.Call, VectorMethodCache.BinaryX86(256, "Or", element), null);
+                }
+                il.EmitCall(OpCodes.Call, typeof(Avx).GetMethod(nameof(Avx.MoveMask), new[] { vector }), null);
+                il.Emit(OpCodes.Brtrue, kept);
+                for (int j = 0; j < groups; j++)
+                {
+                    EmitAddrIPlusOffset(il, ptrs[^1], i, j * lanes, size);
+                    il.Emit(OpCodes.Ldloc, results[j]);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.StoreX86(256, element), null);
+                }
             }
 
             /// <summary>Whether a set of inputs holds one.</summary>

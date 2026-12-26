@@ -935,6 +935,7 @@ namespace NumSharp.Backends.Iteration
                 ScalarBody = scalarBody,
                 VectorBody = vectorBody,
                 WatchedBody = wantSimd && nans == NDExprNaNs.Watched ? VectorBody(anyNaN: true) : null,
+                AvxBody = wantSimd && nans == NDExprNaNs.Watched ? AvxArithmetic(nodeTypes, lane, plan, paramScalar, given) : null,
                 Prologue = prologue,
                 MixedWidth = mixedWidth,
                 SameWidth = sameWidth,

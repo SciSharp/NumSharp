@@ -106,6 +106,11 @@ namespace NumSharp.Backends.Kernels
             _ => false
         };
 
+        // AVX already has 256-bit floating-point arithmetic and loads/stores. Keep
+        // the AVX2 requirement for integer vectors and the general-purpose width.
+        private static bool UseX86For(int bits, Type elem) => UseX86For(bits)
+            || bits == 256 && System.Runtime.Intrinsics.X86.Avx.IsSupported && (elem == typeof(float) || elem == typeof(double));
+
         // =================================================================
         // Type resolution
         // =================================================================
@@ -550,7 +555,7 @@ namespace NumSharp.Backends.Kernels
         /// <c>Avx512F.LoadVector512(T*)</c>). All element types supported via Avx/Sse.</summary>
         public static MethodInfo LoadX86(int simdBits, Type elem)
         {
-            if (!UseX86For(simdBits)) return null;
+            if (!UseX86For(simdBits, elem)) return null;
             return _x86Methods.GetOrAdd((simdBits, "LoadX86", elem), static k =>
             {
                 Type api = X86ApiForLoadStore(k.Item1, k.Item3);
@@ -565,7 +570,7 @@ namespace NumSharp.Backends.Kernels
         /// The IL emitter must arrange the stack accordingly.</summary>
         public static MethodInfo StoreX86(int simdBits, Type elem)
         {
-            if (!UseX86For(simdBits)) return null;
+            if (!UseX86For(simdBits, elem)) return null;
             return _x86Methods.GetOrAdd((simdBits, "StoreX86", elem), static k =>
             {
                 Type api = X86ApiForLoadStore(k.Item1, k.Item3);
@@ -580,7 +585,7 @@ namespace NumSharp.Backends.Kernels
         /// when the op has no x86 vector instruction (e.g. integer Divide; int64 Min/Max via Avx2).</summary>
         public static MethodInfo BinaryX86(int simdBits, string opName, Type elem)
         {
-            if (!UseX86For(simdBits)) return null;
+            if (!UseX86For(simdBits, elem)) return null;
             return _x86Methods.GetOrAdd((simdBits, "Bin:" + opName, elem), static k =>
             {
                 var (bits, key, e) = k;
