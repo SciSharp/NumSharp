@@ -40,7 +40,6 @@ namespace NumSharp.Backends.Kernels
 
         // f32 -> i32: ss==1 contig cvtt, ss!=1 VPGATHERDD+cvtt, scalar Converts tail.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToInt32Strided(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {

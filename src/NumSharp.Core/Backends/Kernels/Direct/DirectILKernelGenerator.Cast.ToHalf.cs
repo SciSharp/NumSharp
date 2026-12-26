@@ -200,7 +200,6 @@ namespace NumSharp.Backends.Kernels
 
         // 16 doubles -> 16 f16 (round-to-odd path; per-block scalar fallback when any lane is NaN).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkDoubleToHalf(void* s, void* d, long n)
         {
             double* src = (double*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -222,7 +221,6 @@ namespace NumSharp.Backends.Kernels
         // 2^31 converts faithfully. Proven 0-diff vs NumPy over 2.07M cases. Scalar uses the
         // correct C# (float)(uint).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkUInt32ToHalf(void* s, void* d, long n)
         {
             uint* src = (uint*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -240,7 +238,6 @@ namespace NumSharp.Backends.Kernels
         }
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkInt64ToHalf(void* s, void* d, long n)
         {
             long* src = (long*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -253,7 +250,6 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkUInt64ToHalf(void* s, void* d, long n)
         {
             ulong* src = (ulong*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -271,7 +267,6 @@ namespace NumSharp.Backends.Kernels
         // returns the count handled (multiple of 16); the caller scalar-converts the tail.
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkSingleToHalf(void* s, void* d, long n)
         {
             float* src = (float*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -284,7 +279,6 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkInt32ToHalf(void* s, void* d, long n)
         {
             int* src = (int*)s; ushort* dst = (ushort*)d; long i = 0;

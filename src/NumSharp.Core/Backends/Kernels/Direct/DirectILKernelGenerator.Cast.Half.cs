@@ -140,7 +140,6 @@ namespace NumSharp.Backends.Kernels
                 BitConverter.SingleToInt32Bits(BitConverter.Int32BitsToSingle((h & 0x7fff) << 13) * BitConverter.Int32BitsToSingle((254 - 15) << 23))
                 | ((h & 0x8000) << 16));
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToFloat(ushort* p, float* dst, long count)
         {
             long i = 0;
@@ -187,7 +186,6 @@ namespace NumSharp.Backends.Kernels
         /// <param name="count">Element count.</param>
         /// <returns>The number of elements converted (a multiple of 8); the caller finishes the tail.</returns>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToDouble(ushort* p, ulong* dst, long count)
         {
             long i = 0;
@@ -225,7 +223,6 @@ namespace NumSharp.Backends.Kernels
         // f16 -> u64: Giesen widen (NaN payload irrelevant: inf/nan -> 2^63 regardless) then the
         // AVX2 f64->u64 kernel. Bit-exact with Converts.ToUInt64(Half).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToUInt64(ushort* p, ulong* dst, long count)
         {
             long i = 0;
@@ -252,7 +249,6 @@ namespace NumSharp.Backends.Kernels
         // sign-extend i32->i64 is exact; inf/nan (cvtt -> 0x80000000, would sign-extend wrong) is
         // blended to int64.MinValue, matching NumPy / Converts.ToInt64(Half).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToInt64(ushort* p, long* dst, long count)
         {
             long i = 0;
@@ -316,7 +312,6 @@ namespace NumSharp.Backends.Kernels
 
         // 16 halves -> 2x (8xi32) -> Narrow -> 16 i16.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToShort(ushort* p, short* dst, long count)
         {
             long i = 0;
@@ -331,7 +326,6 @@ namespace NumSharp.Backends.Kernels
 
         // 32 halves -> 4x (8xi32) -> 2x Narrow(i32->i16) -> 1x Narrow(i16->i8) -> 32 i8.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToByte(ushort* p, byte* dst, long count)
         {
             long i = 0;

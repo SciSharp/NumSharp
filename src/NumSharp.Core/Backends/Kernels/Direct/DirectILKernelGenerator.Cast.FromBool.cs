@@ -63,7 +63,6 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>bool -> int8/uint8: the normalize itself (min(v,1)) stored as-is.</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCast1B(void* src, void* dst, long count)
         {
             byte* s = (byte*)src;
@@ -80,7 +79,6 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>bool -> int16/uint16/char: normalize then one Widen level (element-order API).</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCast2B(void* src, void* dst, long count)
         {
             byte* s = (byte*)src;
@@ -99,7 +97,6 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>bool -> int32/uint32: normalize then two Widen levels.</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCast4B(void* src, void* dst, long count)
         {
             byte* s = (byte*)src;
@@ -122,7 +119,6 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>bool -> int64/uint64: normalize then three Widen levels.</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCast8B(void* src, void* dst, long count)
         {
             byte* s = (byte*)src;
@@ -156,7 +152,6 @@ namespace NumSharp.Backends.Kernels
         private const ushort HalfOneBits = 0x3c00;
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkBoolToHalf(void* src, void* dst, long count)
         {
             if (!Vector.IsHardwareAccelerated) return 0;
@@ -179,7 +174,6 @@ namespace NumSharp.Backends.Kernels
             => *(ushort*)dst = *(byte*)src == 0 ? (ushort)0 : HalfOneBits;
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCastF16(void* src, void* dst, long count)
         {
             for (long i = BulkBoolToHalf(src, dst, count); i < count; i++)
@@ -191,7 +185,6 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>bool -> float32: widen to int32 lanes then vcvtdq2ps (0/1 are exact).</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCastF32(void* src, void* dst, long count)
         {
             byte* s = (byte*)src;
@@ -214,7 +207,6 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>bool -> float64: widen to int32 lanes then vcvtdq2pd per 128-bit half (0/1 exact).</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BoolCastF64(void* src, void* dst, long count)
         {
             byte* s = (byte*)src;
