@@ -250,7 +250,8 @@ float64 `np.hypot` and the complex functions that take a modulus (`NDComplexMath
 differs for a quarter of all numbers) run the win-amd64 UCRT's `hypot` (`Utilities/NDHypotMath.cs`): `sqrt(x*x + y*y)` with the operands
 scaled by a power of two outside `[2^-500, 2^500]`, which makes it faithfully rounded and bit-identical to NumPy. Special
 values: an infinity beats a NaN (`+inf`), else the FIRST NaN operand is returned verbatim (payload and sign). The
-`Vector256` body (`NDHypotMath.Simd.cs`) computes the same `sqrt(hi*hi + lo*lo)` per lane. Complex `log`/`log2`/`log10`
+`Vector256` body (`NDHypotMath.Simd.cs`) computes the same `sqrt(hi*hi + lo*lo)` per lane; it takes a repeated number as the second
+operand, so a NaN repeated on the FIRST side has a loop of its own (`HypotXScalarF64` / `F32`). Complex `log`/`log2`/`log10`
 near 1 keep a ≤ 2-ULP real-part difference: they run a managed log1p where the UCRT runs its own. Gates:
 `Math/HypotTests.cs` (the 8-element SIMD body and a broadcast included), the elementwise tiers (hypot left the libm
 excuse).

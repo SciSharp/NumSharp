@@ -236,18 +236,20 @@ namespace NumSharp.Backends
         /// <returns>The loop, which takes one value in place of either operand, or null.</returns>
         private static unsafe DenseLoop VectorLoop(BinaryOp op, NPTypeCode type) => (op, type) switch
         {
-            // Symmetric, so the value that repeats may stand on either side.
+            // The value that repeats may stand on either side. The hypotenuse is the same, but of two NaNs the first operand's is returned.
             (BinaryOp.Hypot, NPTypeCode.Double) when NDHypotMath.SimdAvailable => static (at, repeating, n, _) =>
             {
                 double* a = (double*)at[0], b = (double*)at[1], r = (double*)at[2];
                 if (repeating == 0) NDHypotMath.HypotContiguousF64(a, b, r, n);
-                else NDHypotMath.HypotScalarF64(repeating == 1 ? b : a, repeating == 1 ? *a : *b, r, n);
+                else if (repeating == 1) NDHypotMath.HypotXScalarF64(*a, b, r, n);
+                else NDHypotMath.HypotScalarF64(a, *b, r, n);
             },
             (BinaryOp.Hypot, NPTypeCode.Single) when NDHypotMath.SimdAvailable => static (at, repeating, n, _) =>
             {
                 float* a = (float*)at[0], b = (float*)at[1], r = (float*)at[2];
                 if (repeating == 0) NDHypotMath.HypotContiguousF32(a, b, r, n);
-                else NDHypotMath.HypotScalarF32(repeating == 1 ? b : a, repeating == 1 ? *a : *b, r, n);
+                else if (repeating == 1) NDHypotMath.HypotXScalarF32(*a, b, r, n);
+                else NDHypotMath.HypotScalarF32(a, *b, r, n);
             },
             (BinaryOp.Heaviside, NPTypeCode.Double) when NDHeavisideMath.SimdAvailable => static (at, repeating, n, _) =>
             {

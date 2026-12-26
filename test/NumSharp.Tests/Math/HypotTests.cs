@@ -1,5 +1,8 @@
 using System;
+using System.Linq;
 using System.Numerics;
+using AwesomeAssertions.Execution;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Math
 {
@@ -188,6 +191,66 @@ namespace NumSharp.Tests.Math
             H(1.0, D(0xfff8000000000003)).Should().Be(0xfff8000000000003UL);
             H(D(0x7ff8000000000004), D(0xfff8000000000005)).Should().Be(0x7ff8000000000004UL);
             H(double.PositiveInfinity, D(0xfff8000000000006)).Should().Be(0x7ff0000000000000UL);
+        }
+
+        /// <summary>
+        /// Of two NaN operands the first comes back whatever their layout, and an infinite operand beats a NaN. A number that is repeated
+        /// along an array went to the vector loop as the second operand on whichever side it stood, so <c>np.hypot(nan, [-nan, ...])</c>
+        /// was <c>-nan</c>; np.evaluate had the same in one of its ways to compute a node, and another answer in the others.
+        /// </summary>
+        /// <param name="type">The dtype.</param>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(NPTypeCode.Half)]
+        [DataRow(NPTypeCode.Single)]
+        [DataRow(NPTypeCode.Double)]
+        public void Hypot_OfTwoNaNs_IsTheFirst_InEveryLayout(NPTypeCode type)
+        {
+            // They differ in the sign and in a payload bit that every dtype keeps.
+            double first = BitConverter.Int64BitsToDouble(0x7FFC_0000_0000_0000), second = BitConverter.Int64BitsToDouble(unchecked((long)0xFFFA_0000_0000_0000));
+            using var scope = new AssertionScope();
+            // Fewer elements than a vector has, and vectors with some left behind them.
+            foreach (int n in new[] { 3, 37 })
+            {
+                NDArray Full(double value, params long[] dims) => np.full(new Shape(dims), value).astype(type);
+                NDArray Number(double value) => NDArray.Scalar(value).astype(type);
+                // The first row of the second operand is infinite.
+                NDArray Second(params long[] dims)
+                {
+                    NDArray b = Full(second, dims);
+                    b["0"] = double.PositiveInfinity;
+                    return b;
+                }
+
+                foreach (var (layout, x, y) in new (string, NDArray, NDArray)[]
+                         {
+                             ("arrays", Full(first, 4, n), Second(4, n)), ("a number first", Number(first), Second(4, n)), ("one element first", Full(first, 1), Second(4, n)),
+                             ("a column first", Full(first, 4, 1), Second(4, n)), ("a row first", Full(first, n), Second(4, n)), ("a column second", Full(first, 4, n), Second(4, 1)),
+                             ("steps", Full(first, 4, 2 * n)["..., ::2"], Second(4, 2 * n)["..., 1::2"]), ("a number first, by columns", Number(first), np.copy(Second(4, n), 'F'))
+                         })
+                {
+                    NDArray expected = Full(first, 4, n);
+                    expected["0"] = double.PositiveInfinity;
+                    np.hypot(x, y).tobytes().Should().Equal(expected.tobytes(), "{0}, {1} columns", layout, n);
+                    foreach (var way in new[] { NDExprKernels.Planned, NDExprKernels.ByElement, NDExprKernels.Divided })
+                    {
+                        NDExpr.Kernels = way;
+                        try
+                        {
+                            // Negated, or the expression would be the function's own call.
+                            np.evaluate(-NDExpr.Hypot(x, y)).tobytes().Should().Equal(np.negative(expected).tobytes(), "np.evaluate, {0}, {1} columns, {2}", layout, n, way);
+                        }
+                        finally
+                        {
+                            NDExpr.Kernels = NDExprKernels.Planned;
+                        }
+                    }
+                }
+
+                // A number second, or one element: the array's NaN is the first.
+                np.hypot(Full(first, 4, n), Number(second)).tobytes().Should().Equal(Full(first, 4, n).tobytes(), "a number second, {0} columns", n);
+                np.hypot(Full(first, 4, n), Full(second, 1)).tobytes().Should().Equal(Full(first, 4, n).tobytes(), "one element second, {0} columns", n);
+            }
         }
 
         /// <summary>
