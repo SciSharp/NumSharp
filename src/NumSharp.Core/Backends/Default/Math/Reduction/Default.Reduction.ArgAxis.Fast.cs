@@ -1003,8 +1003,20 @@ namespace NumSharp.Backends
                 {
                     long k = kFirst + r;
                     Vector256<T> undecided = Vector256<T>.Zero;
-                    for (int i = 0; i < last; i += width)
-                        FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                    // Row k improves a lane with a chance of 1 in k if the numbers come in any order, so the first rows have something to do in
+                    // most vectors: looking first would mispredict one branch more.
+                    if (TRule.TracksUndecided || k < 16 * width)
+                        for (int i = 0; i < last; i += width)
+                            FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                    else
+                        for (int i = 0; (i = SkipPairs<T, TRule>(rk, best, i, last)) < last; i += width)
+                        {
+                            FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                            if ((i += width) >= last)
+                                break;
+                            FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                        }
+
                     // The final (possibly overlapping) vector — see remarks.
                     FoldStep<T, TRule>(rk, best, dst, dstStride, last, k, full, ref undecided);
                     // Boolean only: once every lane has met its deciding byte, no later row can change an answer.
@@ -1041,6 +1053,31 @@ namespace NumSharp.Backends
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// The next lanes of a row that <see cref="FoldStep"/> has something to do for. Improvements are rare after the first rows, so this
+        /// looks at two vectors a test, in a loop of its own: with the code that writes an improvement down in the middle of the loop, every
+        /// vector would jump over it.
+        /// </summary>
+        /// <typeparam name="T">The lane type as stored.</typeparam>
+        /// <typeparam name="TRule">The selection rule.</typeparam>
+        /// <param name="rk">Lane 0's element on the row.</param>
+        /// <param name="best">The chunk's running best values.</param>
+        /// <param name="i">The first lane to look at.</param>
+        /// <param name="last">Where the row's last vector begins; it isn't looked at here.</param>
+        /// <returns>The first lane of a pair of vectors of which one improves something, or of a last vector without a second one; at least
+        /// <paramref name="last"/> when nothing is left.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe int SkipPairs<T, TRule>(T* rk, T* best, int i, int last) where T : unmanaged where TRule : struct, IArgRule<T>
+        {
+            int width = Vector256<T>.Count;
+            // As bytes: AVX2 has no instruction that collects the signs of 16-bit lanes.
+            while (i < last - width
+                   && ((TRule.BetterMask(Vector256.Load(rk + i), Vector256.Load(best + i))
+                        | TRule.BetterMask(Vector256.Load(rk + i + width), Vector256.Load(best + i + width))).AsByte()).ExtractMostSignificantBits() == 0)
+                i += 2 * width;
+            return i;
         }
 
         /// <summary>

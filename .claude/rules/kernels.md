@@ -47,6 +47,12 @@ unsafe delegate void NDInnerLoopFunc(
   and not for drivers and emitters: their first call would only take longer. To find what is missing, run a workload with
   `DOTNET_TC_CallCounting=0 DOTNET_TC_OnStackReplacement=0` (nothing is ever optimized later) under a sampling profiler and compare
   with the list that `DOTNET_JitDisasmSummary=1` gives. Emitted kernels are always optimized.
+- WHAT THE ATTRIBUTE COSTS once a program is warm: such a method never gets a profile. So the JIT inlines its helpers only when they carry
+  `AggressiveInlining`, and it lays the code out as it is written. For a method that is called once a row this shows (maxima over 3,000 rows
+  of 33 integers took 1.7 times as long): a vector that goes into a call or comes out of one goes through memory, and an accumulator that
+  receives it stays there for the whole loop. Give the helpers `AggressiveInlining`, and take a rare path out of the hot loop (`SkipPairs` in
+  `Default.Reduction.ArgAxis.Fast.cs`). A loop with a virtual call or small helpers per element is worse off with the attribute at the start,
+  too: take the elements in blocks first. Compare with and without it: several rounds, and pauses of more than 100 ms before the clock runs.
 - `VectorMethodCache.cs`, `ScalarMethodCache.cs`: reflection caches (Vector128/256/512, Math/MathF). Where an operator of a vector is slow or
   missing the cache binds something else with the same bits, for every kernel at once: products of bytes (`ByteMultiply.Low`) and, before
   .NET 9, of 64-bit integers (`Int64Multiply.Low`), which the JIT computes lane by lane there; rounding on .NET 8 (`Avx.RoundToNearestInteger`,

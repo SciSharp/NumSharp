@@ -897,6 +897,20 @@ namespace NumSharp.Backends
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe Vector256<T> FoldGroupsTree<T, TLane>(Vector256<T> acc, T* ip, long groups)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+            => FoldGroupsTreeHere<T, TLane>(acc, ip, groups);
+
+        /// <summary><see cref="FoldGroupsTree{T,TLane}"/>'s body, for a caller that has it in its own loop.</summary>
+        /// <remarks>A vector is returned through memory, and the caller's accumulator then stays there: for rows of a hundred numbers a call
+        /// takes as long as the row. A method that is compiled at its first call has no profile that would make the JIT inline this.</remarks>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TLane">The lane rule.</typeparam>
+        /// <param name="acc">The running accumulator vector.</param>
+        /// <param name="ip">First element of the first group.</param>
+        /// <param name="groups">Number of whole groups to fold.</param>
+        /// <returns>The updated accumulator.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector256<T> FoldGroupsTreeHere<T, TLane>(Vector256<T> acc, T* ip, long groups)
+            where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
             int vstep = Vector256<T>.Count;
             long g = 0;
@@ -1366,9 +1380,12 @@ namespace NumSharp.Backends
             int vstep = Vector256<T>.Count;
             long wstep = vstep * 8L;
             long groups = len / wstep;
-            acc = FoldGroupsTree<T, TLane>(acc, ip, groups);
-            ip += groups * wstep;
-            len -= groups * wstep;
+            if (groups > 0)
+            {
+                acc = FoldGroupsTreeHere<T, TLane>(acc, ip, groups);
+                ip += groups * wstep;
+                len -= groups * wstep;
+            }
 
             for (; len >= vstep; len -= vstep, ip += vstep)
                 acc = N<T, TLane>(acc, Vector256.Load(ip));
@@ -1432,6 +1449,9 @@ namespace NumSharp.Backends
         /// <typeparam name="TLane">The lane rule.</typeparam>
         /// <param name="acc">The accumulator vector.</param>
         /// <returns>The horizontal result.</returns>
+        /// <remarks>Inlined by force: for a row of ten numbers the call and the vector's way through memory cost as much as the row, and
+        ///     a caller that is compiled at its first call has no profile that would tell the JIT.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static unsafe T ReduceLanes<T, TLane>(Vector256<T> acc)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
