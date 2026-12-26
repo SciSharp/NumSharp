@@ -84,7 +84,8 @@ Analyzer) run serially.
 A kernel that READS past its operand gives right values (the extra bytes are discarded), and a sentinel margin shows
 writes only, so a value test, an oracle case and a sentinel test all pass over such a read until a buffer ends where
 mapped memory ends. Two tools make it fail:
-- `FencedMemory` (`test/NumSharp.Tests/Utilities/FencedMemory.cs`; Windows, Inconclusive elsewhere): native memory with
+- `FencedMemory` (`test/NumSharp.Tests/Utilities/FencedMemory.cs`; Windows, and Linux and macOS with pages of 4 KB, `mmap`;
+  Inconclusive elsewhere): native memory with
   an inaccessible page directly below its first byte and directly above its last (the region is reserved whole, only the
   data pages committed). `fence.Place(bytes, atEnd)` gives the address of a block against the low or the high page, and
   `np.frombuffer((IntPtr)p, bytes, dtype)` makes it an array, so the public API runs over it. A violation ends the test
