@@ -35,7 +35,7 @@ microGPT is a program of its own, like Karpathy's: run it from this folder, wher
 | [karpathy.NaturalEvolutionStrategies.cs](../karpathy.NaturalEvolutionStrategies.cs) | Original seeded quadratic optimizer and all 300 updates | Existing port, with all 301 states/rewards and 15 printed source checkpoints tested. |
 | [karpathy.StableDiffusionWalk.cs](../karpathy.StableDiffusionWalk.cs) | Latent Slerp, classifier-free guidance and image-array conversion | Existing numerical-only port; not a diffusion model or image generator. |
 
-The RNN demo reduces its per-batch loss from approximately **54.9297 to 0.699443** on its tiny repeated corpus. This demonstrates actual learning, not generalization. The [retained transcript](demo-output.txt) includes the sampled characters and every other demo output. [VERIFICATION.md](VERIFICATION.md) records executed tests and evidence.
+The RNN demo reduces its per-batch loss from approximately **54.9297 to 0.699443** on its tiny repeated corpus. This demonstrates actual learning, not generalization. The [retained transcript](demo-output.txt) includes the sampled characters and every other demo output. [The archived verification report](../../../docs/stale-docs/KARPATHY_VERIFICATION.md) records executed tests and evidence.
 
 ## Fidelity and deliberate adaptations
 
@@ -63,7 +63,7 @@ Replace `net10.0` with `net8.0` for the second library target. Python/NumPy is n
 Every actual runner demo has a complete stdout regression assertion, including its sampled strings. Those golden outputs do not substitute for the independent numerical, gradient, training and live-parity checks. The coverage maps preserve this distinction:
 
 - [RNN](coverage-rnn.json), [Pong](coverage-pong.json), [LSTM](coverage-lstm.json), [microGPT](coverage-microgpt.json), [all demo outputs](coverage-demo.json).
-- [Source pins and acquisition record](sources.json), [executed verification](VERIFICATION.md), [machine-readable results](verification.json), [reusable verifier](verify.ps1).
+- [Source pins and acquisition record](sources.json), [archived verification report](../../../docs/stale-docs/KARPATHY_VERIFICATION.md), [machine-readable results](verification.json), [reusable verifier](verify.ps1).
 
 ## Source provenance and reuse
 

@@ -38,7 +38,7 @@ Inventory prose such as “asserted” describes what a test is intended to chec
 ./examples/gist/verify-demonstrations.ps1
 ```
 
-The current result is **88 managed + 55 live cases per framework, 286 passing executions, zero failures/skips**, on .NET 8 and .NET 10. See [VERIFICATION.md](VERIFICATION.md) for exact test commands, host versions, numerical budgets, findings and preserved historical evidence.
+The current result is **88 managed + 55 live cases per framework, 286 passing executions, zero failures/skips**, on .NET 8 and .NET 10. See [the archived verification report](../../docs/stale-docs/GIST_VERIFICATION.md) for exact test commands, host versions, numerical budgets, findings and preserved historical evidence.
 
 ## Claims deliberately not certified
 

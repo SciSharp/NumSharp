@@ -812,7 +812,7 @@ internal sealed class OrderedDictionary<TKey, TValue> : IReadOnlyList<TValue>
     ///     A values-only clone (what this path used to do) SHARED the index and keys with the previous generation, so
     ///     the next in-place append wrote its index word and key into arrays an older-generation reader still probes;
     ///     that reader then resolved the new key to its OWN never-written value slot and returned
-    ///     <see langword="default" /> for a present key (the rule ConcurrentOrderedDictionary.COMPACT.md §4.7 states:
+    ///     <see langword="default" /> for a present key (the rule docs/stale-docs/ConcurrentOrderedDictionary.COMPACT.md §4.7 states:
     ///     a non-atomic replace copies the whole generation). The index is cloned word-for-word — same length, same
     ///     shift, same slots — so no key is re-hashed and no user code runs. No lock-free replace exists for such a
     ///     value type, so the resize flag guards nothing here; it is raised anyway so every generation replacement

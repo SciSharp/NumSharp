@@ -43,7 +43,7 @@ records every result slot.
   `empty`/`empty_like` via deterministic post-allocation fill; binary `fromfile`, parsed `loadtxt`,
   verbatim `savetxt`; materialized `nditer`/`nested_iters` traces; and full MT19937
   `seed`/`get_state`/`set_state` traces/restored draws. The exact 186-name list is
-  `JOURNEY3_TOUCHED_FUNCTIONS.md` and is executable in `Journey3TouchedOracleCoverageTests`.
+  [JOURNEY3_TOUCHED_FUNCTIONS.md](../../../docs/stale-docs/JOURNEY3_TOUCHED_FUNCTIONS.md) and is executable in `Journey3TouchedOracleCoverageTests`.
 
 ## Coverage-strength gates
 
@@ -229,5 +229,5 @@ directly byte-gated.
 - Host-dependent/undefined NumPy behavior: defuse or host-pin it rather than teaching NumSharp one
   machine's accident.
 
-The full live divergence ledger remains `README.md`; `COMPLETENESS_PLAN.md` is retained as the
+The full live divergence ledger remains `README.md`; [COMPLETENESS_PLAN.md](../../../docs/stale-docs/COMPLETENESS_PLAN.md) is retained as the
 historical 2026-07 remediation record, not the current coverage source of truth.

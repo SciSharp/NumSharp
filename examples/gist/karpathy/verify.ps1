@@ -74,7 +74,7 @@ foreach($identity in @(@{key='nes';id='77fbb6a8dac5395f1b73e7a89300318d'},@{key=
 $receipts = @(Get-ChildItem -LiteralPath (Full (Join-Path $AcquisitionDirectory 'receipts')) -Filter '*.json' -File |
     Sort-Object Name | ForEach-Object { Pin $_.FullName })
 foreach ($file in Get-ChildItem -LiteralPath (Full (Join-Path $AcquisitionDirectory 'cache')) -Filter 'head-*.json' -File) { [void](Pin $file.FullName) }
-foreach ($path in @('examples/gist/karpathy/README.md','examples/gist/karpathy/VERIFICATION.md','examples/gist/karpathy/PARITY.md',
+foreach ($path in @('examples/gist/karpathy/README.md','docs/stale-docs/KARPATHY_VERIFICATION.md','examples/gist/karpathy/PARITY.md',
     'examples/gist/karpathy/run.cs','examples/gist/NumSharp.GistExamples.csproj',
     'test/NumSharp.Tests/NumSharp.Tests.csproj','test/NumSharp.Tests.Interop/NumSharp.Tests.Interop.csproj',
     'test/NumSharp.Tests.Interop/GistParity.cs','test/NumSharp.Tests.Interop/Pythonic.cs',
