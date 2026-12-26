@@ -280,7 +280,7 @@ namespace NumSharp.Backends
 
             // One that was computed in its turn has its result. An out= that the result is cast or stretched into is a call of its own.
             for (int i = 0; i < plan.Output.Length; i++)
-                if (plan.Output[i] is var k && k >= 0 && shapes[k] >= 0 && (call.Results[i] is not null
+                if (plan.Output[i] is var k && k >= 0 && shapes[k] >= 0 && (call.Results[i] is not null || RepeatsANumber(plan, i, inputs, call)
                         || call.OutOf(i) is { } target && (target.typecode != plan.Types[k] || !target.Shape.dimensions.AsSpan().SequenceEqual(known[shapes[k]]))))
                     shapes[k] = -1;
 
@@ -421,11 +421,29 @@ namespace NumSharp.Backends
             // One that was computed in its turn has its result: a pass would compute it again and write over that. An out= that the
             // result is cast or stretched into, or whose layout may ask for another loop, is a call of its own.
             for (int i = 0; i < plan.Output.Length; i++)
-                if (plan.Output[i] >= 0 && (call.Results[i] is not null
+                if (plan.Output[i] >= 0 && (call.Results[i] is not null || RepeatsANumber(plan, i, inputs, call)
                                             || call.OutOf(i) is { } target && (pass.HasSteps || target.typecode != plan.Types[plan.Output[i]] || !SameDims(target.Shape, shape))))
                     return null;
             return pass.ForStepsOf(its, null, null);
         }
+
+        /// <summary>
+        /// Whether an expression is one float32 or float64 sum or product of an array and a single number that is repeated along it, in this
+        /// call an array of one element: <c>np.mean(x, axis=0, keepdims=True) * y</c>.
+        /// </summary>
+        /// <param name="plan">The plan over the expressions.</param>
+        /// <param name="item">The expression's place; it is one of the plan's outputs.</param>
+        /// <param name="inputs">The inputs of the plan's program.</param>
+        /// <param name="call">The call, for its <c>out=</c>.</param>
+        /// <returns>True when it is to be evaluated by itself: where both operands are NaN, NumPy's loop keeps the repeated one's in whole
+        /// blocks of registers and the array's behind them, and so does the engine's, which such an expression has when it is alone
+        /// (<see cref="TryDelegateDirectSingleOp"/>). The kernel of a pass keeps the second operand's everywhere. A 0-d array is found when
+        /// the program is built (NDExprTuplePlan), a shape only here. False with an <c>out=</c>: alone it has a kernel like the pass's
+        /// then.</returns>
+        private static bool RepeatsANumber(NDExprTuplePlan plan, int item, NDArray[] inputs, TupleCall call)
+            => plan.Outputs[plan.Output[item]].AsDirectSingleOp() is { Kind: NDExprDirectKind.Binary } op
+               && DirectILKernelGenerator.HasNaNOperandOrder(op.BinOp, plan.Types[plan.Output[item]])
+               && inputs[op.Input0].size == 1 != (inputs[op.Input1].size == 1) && call.OutOf(item) is null;
 
         /// <summary>The shape of every result of a pass.</summary>
         /// <param name="pass">The program of the pass.</param>

@@ -551,7 +551,8 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   together: an array is one operand, equal parts are one node, a delegate's value is computed once, a reduction that two read is one
   statement. An expression that no other reads is a root like a single one (`ReadByNoOther`): it keeps its own `out=` rule.
 - `NDExprTuplePlan` says which of them run in the PASS. By themselves are evaluated: leaves and numbers, reductions, functions over
-  whole arrays, what the engine answers with bits a kernel may not give (float fmax / fmin, `a + k` and `a * k` with a 0-d array), and
+  whole arrays, what the engine answers with bits a kernel may not give (float fmax / fmin, `a + k` and `a * k` with a 0-d array, or
+  with an array of one element, which only the call shows: `DefaultEngine.RepeatsANumber`), and
   whatever may stop in the middle (a delegate, `MayRaise`: an integer power, any decimal). So a pass cannot fail once it runs. When the
   shapes of a call do not go together, or an `out=` needs a cast, all are evaluated by themselves.
 - NO KERNEL HAS TWO OUTPUTS. Each expression is a part with the kernel it would have alone, and so is every value that several of them

@@ -439,7 +439,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="types">The typing pass's table.</param>
         /// <returns>True for np.fmax and np.fmin of floats (NDExpr.Statements.cs), and for a sum or a product of an array and a 0-d one, which
-        ///     keeps NumPy's choice of two NaNs (<c>DefaultEngine.TryDelegateDirectSingleOp</c>).</returns>
+        ///     keeps NumPy's choice of two NaNs (<c>DefaultEngine.TryDelegateDirectSingleOp</c>). Whether an array has one element, which
+        ///     is the same, only a call knows (<c>DefaultEngine.RepeatsANumber</c>).</returns>
         private static bool IsForTheEngine(NDExpr item, bool[] isParam, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
             => item is BinaryNode { Op: BinaryOp.FMax or BinaryOp.FMin } && types[item] is NPTypeCode.Single or NPTypeCode.Double
                || isParam is not null && item.AsDirectSingleOp() is { Kind: NDExprDirectKind.Binary } op && (isParam[op.Input0] || isParam[op.Input1])

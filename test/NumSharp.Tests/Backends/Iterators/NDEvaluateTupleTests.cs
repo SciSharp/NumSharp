@@ -403,8 +403,8 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     np.fmax and np.fmin choose between two zeros and between two NaNs by where an element stands, and a sum of an array and a 0-d
-        ///     one has its NaN from one of the two: the engine's own loops do, so such an expression is not a part of a pass. Neither is one
-        ///     that has no other to share it with.
+        ///     one, or one of a single element, has its NaN from one of the two: the engine's own loops do, so such an expression is not a
+        ///     part of a pass, whether the results of the call have one shape or several. Neither is one that has no other to share it with.
         /// </summary>
         /// <param name="type">The dtype.</param>
         [NDScoped]
@@ -418,10 +418,14 @@ namespace NumSharp.Tests.Backends.Iterators
             double nan = BitConverter.Int64BitsToDouble(0x7FF8_0000_2000_0000), other = BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8_0000_6000_0000));
             NDArray a = np.array(Enumerable.Range(0, 2100).Select(i => (i % 5) switch { 0 => 0.0, 1 => -0.0, 2 => nan, 3 => other, _ => i }).ToArray()).astype(type);
             NDArray b = np.array(Enumerable.Range(0, 2100).Select(i => (i % 5) switch { 0 => -0.0, 1 => 0.0, 2 => other, 3 => nan, _ => i + 0.5 }).ToArray()).astype(type);
-            NDArray k = np.array(other).astype(type);
+            NDArray k = np.array(other).astype(type), one = k.reshape(1), few = np.arange(3.0).astype(type);
             NDExpr A = a, B = b;
             using var scope = new AssertionScope();
-            foreach (var (expr, function) in new (NDExpr, NDArray)[] { (NDExpr.FMax(A, B), np.fmax(a, b)), (NDExpr.FMin(A, B), np.fmin(a, b)), (A + k, np.add(a, k)), (k + A, np.add(k, a)), (A * k, np.multiply(a, k)) })
+            foreach (var (expr, function) in new (NDExpr, NDArray)[]
+                     {
+                         (NDExpr.FMax(A, B), np.fmax(a, b)), (NDExpr.FMin(A, B), np.fmin(a, b)), (A + k, np.add(a, k)), (k + A, np.add(k, a)), (A * k, np.multiply(a, k)),
+                         (A + one, np.add(a, one)), (one * A, np.multiply(one, a)), (NDExpr.Mean(A, 0, keepdims: true) * B, np.multiply(np.mean(a, 0, keepdims: true), b))
+                     })
             {
                 int before = NDExpr.TuplePasses;
                 var results = np.evaluate(new[] { A * 2 - B, expr, A - B * 0.5 });
@@ -429,6 +433,9 @@ namespace NumSharp.Tests.Backends.Iterators
                 (NDExpr.TuplePasses - before).Should().Be(1, "the others are one pass beside {0}", expr);
                 np.evaluate(new[] { expr, A * 2 - B, NDExpr.Sum(A) });
                 (NDExpr.TuplePasses - before).Should().Be(1, "one expression beside {0} shares a pass with nothing", expr);
+                // A result of another shape: then the others are a group of their own.
+                Text(np.evaluate(new[] { A * 2 - B, expr, A - B * 0.5, (NDExpr)few * 2 })[1]).Should().Be(Text(function), "of {0} beside another shape", expr);
+                (NDExpr.TuplePasses - before).Should().Be(2, "the two others are a pass beside {0} and another shape", expr);
             }
         }
 
