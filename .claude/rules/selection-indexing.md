@@ -83,6 +83,9 @@ paths:
   elements of a scattered mask, 5 ns each. An element that is not selected is never written, not even with its own value, and no
   value behind the last one is read. A stepped mask keeps the loop with a test per element. Gate:
   `Selection/MaskAssignmentTests.cs`, `NarrowKernelFenceTests`.
+- `np.take` along the last axis of four rows or more goes through `Backends/Kernels/RowGather.cs`: the indices are resolved once, by the mode's rule and
+  with its error, and each row is loads and stores of 1 to 16 bytes (a million float32: 0.6 ms, was 1.7). Other axes and widths keep
+  `DirectILKernelGenerator.Take.cs`, a flat take `.GatherFlat.cs`. Gate: `Backends/Kernels/RowGatherTests.cs`.
 - `NDArray.PrepareAssignedValue` (`Selection/NDArray.Indexing.AssignedValue.cs`) is NumPy's MapIter value rule for every
   index-array assignment: a value with more axes than the selection loses its leading axes (a `(1, N)` matrix row fits an
   `(N,)` selection), and a value that does not fit raises `shape mismatch: value array of shape ... could not be

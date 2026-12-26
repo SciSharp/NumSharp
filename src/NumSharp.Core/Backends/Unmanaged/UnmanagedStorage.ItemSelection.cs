@@ -331,6 +331,18 @@ namespace NumSharp.Backends
             {
                 status = flat(srcPtr, idxPtr, indicesCount, maxItem, dstPtr);
             }
+            else if (RowGather.Serves(outerSize, maxItem, innerSize))
+            {
+                // The same places in every row: resolved once (RowGather.cs). An index that is refused is refused in the first row.
+                using var places = new NDArray(NPTypeCode.Int64, new Shape(indicesCount), false);
+                long* at = (long*)places.Address;
+                status = RowGather.Resolve(idxPtr, idx32, indicesCount, maxItem, mode, at);
+                if (status == indicesCount)
+                {
+                    RowGather.Run(srcPtr, maxItem, outerSize, at, indicesCount, dstPtr, innerSize);
+                    status = expected;
+                }
+            }
             else
             {
                 var kernel = DirectILKernelGenerator.GetTakeKernel(copyKind, prefetch, idx32);
