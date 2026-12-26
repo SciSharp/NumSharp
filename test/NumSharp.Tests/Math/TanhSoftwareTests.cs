@@ -82,7 +82,7 @@ namespace NumSharp.Tests.Math
                 }
             }
 
-            var rng = new Random(247);
+            var rng = new System.Random(247);
             for (int i = 0; i < 8192; ++i)
             {
                 double x = System.Math.ScaleB(rng.NextDouble() - 0.5, i % 9 - 3);
