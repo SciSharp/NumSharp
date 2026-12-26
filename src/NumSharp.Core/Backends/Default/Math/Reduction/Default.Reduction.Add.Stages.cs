@@ -16,7 +16,8 @@ using NumSharp.Backends.Iteration;
 //   * the other float64 sums of integers over the axes around a few kept columns: each integer is rounded first, as in NumPy's buffer,
 //     and then NumPySlabReduce adds them in NumPy's order.
 //   * float32 and float64, when the innermost run of memory is reduced. NumPy adds the pairwise sum of each such run to its output, run
-//     after run: `out += pairwise(run)`. So the runs' sums may be computed first, all of them, and then added in the iterator's order. A sum
+//     after run: `out += pairwise(run)`. So the runs' sums may be computed first, all of them, and then added in the iterator's order, as long as
+//     that adds them one by one, which it does when a kept axis is the innermost of the others. A sum
 //     that is -0.0 comes out of the first stage as +0.0, which changes nothing: the output starts from +0.0 and adding either leaves it.
 //   * the maximum and the minimum, one axis at a time as for integers. Of floats the order shows in which NaN survives and in the sign of a
 //     zero, so a result with a NaN goes back to the walk, and one with a zero does when the operand holds a -0.0 at all.
@@ -129,6 +130,15 @@ namespace NumSharp.Backends
                 }
 
             if (elements < 2 || axes == 0)
+                return false;
+
+            // The runs' sums have to be added one after the other. The iterator does that while a kept axis is the innermost of those that are
+            // left. With a reduced one there (rows that have a gap behind each), it would take their sums for a run and add them pairwise.
+            int inner = -1;
+            for (int d = 0; d < nd; d++)
+                if (!run[d] && dims[d] > 1 && (inner < 0 || steps[d] < steps[inner]))
+                    inner = d;
+            if (flags[inner])
                 return false;
             long zero = 0;
             NDArray rows = AddMulThroughIterator(input, run, keepdims: true, @out: null, @where: null, loop, (byte*)&zero, multiply: false);

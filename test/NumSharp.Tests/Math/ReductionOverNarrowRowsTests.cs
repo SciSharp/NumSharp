@@ -145,6 +145,27 @@ namespace NumSharp.Tests.Math
                 }
         }
 
+        /// <summary>Parts of larger arrays, whose rows have a gap behind each, over every set of axes: NumPy adds the pairwise sums of the rows
+        ///     one after the other there, and not pairwise again.</summary>
+        [TestMethod]
+        public void RowsWithAGap_OverEverySetOfAxes()
+        {
+            foreach (NPTypeCode type in new[] { NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Int32, NPTypeCode.Int64 })
+                foreach (long[] shape in new[] { new long[] { 10, 8, 19 }, new long[] { 6, 57, 11 }, new long[] { 14, 8, 6, 13 }, new long[] { 3, 9, 12, 20 }, new long[] { 5, 40, 3, 2 }, new long[] { 9, 30, 1, 7 } })
+                {
+                    long[] larger = shape[..^1].Append(shape[^1] + 5).ToArray();
+                    NDArray gaps = Numbers(type, 3, larger)[$"..., 1:{shape[^1] + 1}"], dense = Numbers(type, 4, shape);
+                    for (int set = 1; set < 1 << shape.Length; set++)
+                    {
+                        int[] axes = Enumerable.Range(0, shape.Length).Where(d => (set >> d & 1) != 0).ToArray();
+                        string what = $"({string.Join(", ", shape)}) {type} over ({string.Join(", ", axes)})";
+                        Same(gaps, axes, what + ", rows with a gap", "sum", "mean", "max");
+                        Same(dense, axes, what, "sum", "mean", "max");
+                        Same(np.swapaxes(gaps, 0, -2), axes, what + ", two axes exchanged", "sum", "max");
+                    }
+                }
+        }
+
         /// <summary>The mean of so many large 32-bit integers that their sum is beyond the integers of float64: there the order of the
         ///     additions shows, so NumPy's has to be kept.</summary>
         [TestMethod]
