@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
@@ -141,7 +142,8 @@ namespace NumSharp
             operands = (NDArray[])operands?.Clone();
             @out = (NDArray[])@out?.Clone();
             NDExpr together = new TupleNode((NDExpr[])exprs.Clone()).ExpandExtensions();
-            if (NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(together, static node => node is TupleNode)) is not null)
+            var inPlace = OnlyInPlace(together, operands);
+            if (NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(together, static node => node is TupleNode, inPlace)) is not null)
             {
                 together = OverItsStatements(together, operands, withRoot: false);
                 operands = null;
@@ -230,10 +232,12 @@ namespace NumSharp
         ///     operator.</returns>
         /// <exception cref="Exception">Whatever a function or an operator raises.</exception>
         /// <remarks>A value that calls a delegate and has several readers is evaluated here as well, so that they all read one
-        ///     array. An operator counts as such a reader, whether or not it turns out to be a class's.</remarks>
+        ///     array. An operator counts as such a reader, whether or not it turns out to be a class's. The exception is a value that is
+        ///     shortened together with what stands beside it (<see cref="OnlyInPlace"/>): each reader computes that.</remarks>
         private static NDExpr OverItsStatements(NDExpr expr, NDArray[] operands, bool withRoot, bool ofAClass = false)
         {
-            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode or TupleNode || node.IsOperator));
+            var inPlace = OnlyInPlace(expr, operands);
+            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode or TupleNode || node.IsOperator, inPlace));
             var context = new NDExprBindContext { KeepsLeaves = true };
             if (operands is not null)
                 context.InputRewrite = leaf => NDExpr.Arr(operands[leaf.Index]);
@@ -244,7 +248,7 @@ namespace NumSharp
             // The rebuilding may start over on a larger stack; an evaluation runs once.
             foreach (var node in NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(expr, out _)))
             {
-                var answer = kinds is not null && IsOfAClass(node) ? OfItsClass(node, context) : null;
+                var answer = kinds is not null && IsOfAClass(node) ? OfItsClass(node, context, inPlace) : null;
                 if (answer is null && (node is ReduceNode or WeightedAverageNode or ArrayFunctionNode || once is not null && once.Contains(node))
                     && (!ReferenceEquals(node, expr) || withRoot && node is ArrayFunctionNode))
                 {
@@ -278,6 +282,14 @@ namespace NumSharp
                 return kind == NDSubclassKind.None || node.KeepsSubclass(operands) ? kind : NDSubclassKind.None;
             }
         }
+
+        /// <summary>The values of an expression that no reader can have as an array of its own, because a <see cref="NDExpr.Shift"/> in them
+        ///     shortens what stands beside them as well (<see cref="NDExprShifts"/>).</summary>
+        /// <param name="expr">The expression, or a tuple of several.</param>
+        /// <param name="operands">The operands of a positional expression, or null.</param>
+        /// <returns>The values, or null when there are none.</returns>
+        private static HashSet<NDExpr> OnlyInPlace(NDExpr expr, NDArray[] operands)
+            => NDExprStack.WithRoom(() => NDExprShifts.OnlyInPlace(expr, leaf => LeafArray(leaf, operands)?.Shape ?? Shape.NewScalar()));
 
         /// <summary>
         ///     Whether an operator of an expression may belong to the class of an operand, so that it has to be looked for statement by
@@ -324,11 +336,12 @@ namespace NumSharp
         /// <param name="node">The operator.</param>
         /// <param name="context">The pass that rebuilds the expression. The values of the operands take their places in it, so whatever
         ///     else reads one reads the same array.</param>
+        /// <param name="inPlace">The values that do not (<see cref="OnlyInPlace"/>), or null.</param>
         /// <returns>The answer; null where no value turns out to have such a class, as in <c>np.equal(t, "a") * 2</c> of a chararray: the
         ///     operator is the function then, and stays in the expression.</returns>
         /// <exception cref="ObjectDisposedException">An operand was disposed.</exception>
         /// <exception cref="Exception">Whatever the operator or one of its operands raises.</exception>
-        private static NDArray OfItsClass(NDExpr node, NDExprBindContext context)
+        private static NDArray OfItsClass(NDExpr node, NDExprBindContext context, HashSet<NDExpr> inPlace)
         {
             // A comparison with null has one operand, its left one, and the other value stays null: Python's None.
             var values = new NDArray[2];
@@ -339,7 +352,7 @@ namespace NumSharp
                 var value = values[i] = ValueOf(over, null);
                 if (value.IsDisposed)
                     throw DefaultEngine.OverADisposedArray("an operand of a matrix's or a chararray's operator");
-                if (!operand.IsLeaf)
+                if (!operand.IsLeaf && inPlace?.Contains(operand) != true)
                     context.Rebuilt.Set(operand, NDExpr.Arr(value));
             }
 

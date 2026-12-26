@@ -400,6 +400,11 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
     Shifts on the way to an operand add up: `Shift(Shift(x, 2), -2)` is `x`, whole;
   - a reduction or a function inside a region, and a delegate's value that is read shifted, have to be arrays first: `ToEvaluateFirst` names
     the outermost, and the program is a statement plan whose remainder is built with its own shifts then;
+  - a value with a shift in it is shortened together with what stands beside it, so it cannot be an array of its own there. Whoever evaluates
+    a value before the rest asks `NDExprShifts.OnlyInPlace` first (`NDExprSharedValues`, a delegate of several expressions) and lowers with
+    `EvaluatingFirst`, never with `TryLower`, which takes the operands of a scan and of a float fmax apart. Without that a formula worked over
+    60 elements and raised over 1,000, where a shared value is evaluated first, or was one element short. One that stands alone may be
+    first: `(r - Mean(r)) / Std(r)` over log returns computes one logarithm for each;
   - a program with `Shifts` has no kernel. Whoever takes a program to run it asks for them: `EvaluateForCaller`, `EvaluateCore`,
     `StatementOperand`. Several expressions with a shift among them are evaluated one by one, as over text;
   - an operand of a statement whose own program has statements exists around a shift only. Its shape is theirs to say, not the broadcast of
@@ -418,7 +423,8 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
 - Operands of a scan are read side by side (`ReadsTogether`), so a shift in the body shortens the loop: a filter that starts at its first input takes a
   fill.
 - NumPy has neither function. A matrix among the operands gives the result its class, as a ufunc's would (`IsNumSharpsOwn`).
-- Gates: `NDEvaluateShiftTests` (formulas against slices, 1,200 random ones against np.roll), `NDEvaluateRecurrenceTests` (every body over every
+- Gates: `NDEvaluateShiftTests` (formulas against slices, 1,200 random ones against np.roll, 1,500 that share their parts with everything and with
+  nothing evaluated first; test a formula over 1,000 elements too), `NDEvaluateRecurrenceTests` (every body over every
   dtype and 900 random layouts against the loop, the kernel calls, the order of delegates), corpus `evaluate_statements.jsonl`, block S6
   (slices and a loop in Python: `_EvRegion` in `gen_oracle.py`).
 

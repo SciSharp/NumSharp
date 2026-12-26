@@ -537,8 +537,11 @@ namespace NumSharp.Backends.Iteration
             NDExprStatementPlan statements;
             if (isText)
             {
-                // Each is a program of its own, typed when it runs. What concerns all of them is a delegate that two would call.
-                var once = NDExprSharedNodes.CallsReadByStatements(tuple, static node => node is TupleNode);
+                // Each is a program of its own, typed when it runs. What concerns all of them is a delegate that two would call. Its value
+                // is there before them, unless a shift shortens it together with what one of them reads beside it.
+                var inPlace = !tuple.Holds(NDExprContent.Call) ? null
+                    : NDExprShifts.OnlyInPlace(tuple, leaf => leaf is not InputNode input || isParam is not null && isParam[input.Index] ? (Shape?)Shape.NewScalar() : null);
+                var once = NDExprSharedNodes.CallsReadByStatements(tuple, static node => node is TupleNode, inPlace);
                 statements = once is null ? null : NDExprStatementPlan.EvaluatingFirst(tuple, inputTypes.Length, once, null);
             }
             else

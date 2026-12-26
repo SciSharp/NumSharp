@@ -331,10 +331,13 @@ namespace NumSharp.Backends.Iteration
         /// <param name="isStatement">Whether a node is run on its own over arrays, so that each of its operands is evaluated
         ///     separately. Reductions are known to be and need no answer. Saying true of a node that ends up fused costs a
         ///     temporary, never a wrong value.</param>
+        /// <param name="inPlace">Values that cannot be arrays of their own (<see cref="NDExprShifts.OnlyInPlace(NDExpr, bool[])"/>), or null:
+        ///     every statement that reads one computes it, and its delegate is called for each. What such a value is computed from is
+        ///     still there once.</param>
         /// <returns>The nodes, or null when there are none.</returns>
         /// <remarks>Nodes that call nothing are left alone: evaluated twice they give the same values, and most are cheaper to
         ///     compute again than to store.</remarks>
-        internal static HashSet<NDExpr> CallsReadByStatements(NDExpr root, Func<NDExpr, bool> isStatement)
+        internal static HashSet<NDExpr> CallsReadByStatements(NDExpr root, Func<NDExpr, bool> isStatement, HashSet<NDExpr> inPlace = null)
         {
             if (!root.Holds(NDExprContent.Call))
                 return null;
@@ -352,7 +355,8 @@ namespace NumSharp.Backends.Iteration
             {
                 var node = order[i];
                 readBy.TryGet(node, out int statement);
-                if (statement == several)
+                // (One that is computed in place leaves its several readers to what it reads.)
+                if (statement == several && inPlace?.Contains(node) != true)
                 {
                     if (node.Holds(NDExprContent.Call))
                         (once ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(node);

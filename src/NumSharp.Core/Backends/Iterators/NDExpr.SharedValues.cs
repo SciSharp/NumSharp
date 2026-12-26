@@ -14,6 +14,9 @@ using System.Collections.Generic;
 // that several of them read, the loop over the rest included, is evaluated first when computing it again costs more than an array of
 // it. The figures are those of the parts that a call repeats (NDExpr.Repeats.cs). No answer depends on it. A value that calls a
 // DELEGATE is always evaluated once: how often that runs is visible, and the program's own plan sees to it.
+//
+// A value with a SHIFT in it is shortened together with what stands beside it. An array of it alone would not fit there, so it is computed
+// again however much that costs, unless nothing else beside it has the axis (NDExprShifts.OnlyInPlace).
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -134,10 +137,10 @@ namespace NumSharp.Backends.Iteration
             foreach (var input in inputs)
                 elements *= Math.Max(1, input.size);
             NDExprStatementPlan plan = null;
-            if (elements * _most >= NDExprRepeats.WorthAnEvaluation && TryCountElements(inputs, out var counts))
+            if (elements * _most >= NDExprRepeats.WorthAnEvaluation && TryCountElements(inputs, out var counts, out var inPlace))
             {
                 Span<int> chosen = _nodes.Length <= NodesOnStack ? stackalloc int[_nodes.Length] : new int[_nodes.Length];
-                int count = Choose(counts, chosen);
+                int count = Choose(counts, chosen, inPlace);
                 if (count > 0)
                     plan = PlanOf(program, chosen[..count]);
             }
@@ -165,10 +168,13 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Counts the elements of every node's value.</summary>
         /// <param name="inputs">The call's inputs.</param>
-        /// <param name="counts">Receives them.</param>
+        /// <param name="counts">Receives them. A value with a shift in it has a few less.</param>
+        /// <param name="inPlace">Receives the values that cannot be arrays of their own in this call
+        ///     (<see cref="NDExprShifts.OnlyInPlace(IReadOnlyList{NDExpr}, Func{NDExpr, int, Shape?})"/>), or null when there are none.</param>
         /// <returns>False when some operands do not fit together, which the evaluation reports.</returns>
-        private bool TryCountElements(NDArray[] inputs, out long[] counts)
+        private bool TryCountElements(NDArray[] inputs, out long[] counts, out HashSet<NDExpr> inPlace)
         {
+            inPlace = null;
             counts = new long[_nodes.Length];
             var shapes = new Shape[_nodes.Length];
             for (int i = 0; i < shapes.Length; i++)
@@ -185,7 +191,48 @@ namespace NumSharp.Backends.Iteration
                 counts[i] = shapes[i].size;
             }
 
+            if (HasShifts)
+                inPlace = InPlaceOver(shapes, inputs);
             return true;
+        }
+
+        /// <summary>Whether the expression reads its operands' neighbours. What of it is evaluated first is then another question, and so is
+        ///     how the rest becomes statements.</summary>
+        private bool HasShifts => _nodes[^1].Holds(NDExprContent.Shift);
+
+        /// <summary>What <see cref="InPlaceOver"/> found for the latest shapes.</summary>
+        /// <param name="Axes">Per node, and then per input, how many axes it has and which of them are longer than one element: all that the
+        ///     answer depends on.</param>
+        /// <param name="Values">The values, or null for none.</param>
+        private sealed record Placed(ulong[] Axes, HashSet<NDExpr> Values);
+
+        private Placed _placed;
+
+        /// <summary>The values that cannot be arrays of their own in a call.</summary>
+        /// <param name="shapes">The shape of every node's value.</param>
+        /// <param name="inputs">The call's inputs.</param>
+        /// <returns>See <see cref="NDExprShifts.OnlyInPlace(IReadOnlyList{NDExpr}, Func{NDExpr, int, Shape?})"/>. The set is kept: nobody
+        ///     changes it.</returns>
+        /// <remarks>A formula over windows of many lengths asks for each of them, and which axes there are is always the same.</remarks>
+        private HashSet<NDExpr> InPlaceOver(Shape[] shapes, NDArray[] inputs)
+        {
+            var axes = new ulong[shapes.Length + inputs.Length];
+            for (int i = 0; i < axes.Length; i++)
+            {
+                var dims = (i < shapes.Length ? shapes[i] : inputs[i - shapes.Length].Shape).dimensions;
+                ulong bits = 1;   // ends up above those of the axes, and says how many there are
+                foreach (long dim in dims)
+                    bits = bits << 1 | (dim != 1 ? 1UL : 0);
+                axes[i] = dims.Length < 64 ? bits : 0;
+            }
+
+            // (0 says that there are more axes than bits. Such a call asks again each time.)
+            if (_placed is { } known && known.Axes.AsSpan().SequenceEqual(axes) && !axes.AsSpan().Contains(0UL))
+                return known.Values;
+            var values = NDExprShifts.OnlyInPlace(_nodes, (node, number) => number >= 0 ? shapes[number] : node is InputNode leaf ? inputs[leaf.Index].Shape : Shape.NewScalar());
+            // Two threads may both store theirs, and one is forgotten.
+            _placed = new Placed(axes, values);
+            return values;
         }
 
         /// <summary>
@@ -193,13 +240,14 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="counts">The elements of every node's value; null for as many as it takes.</param>
         /// <param name="chosen">Receives the nodes, readers before what they read; as long as there are nodes.</param>
+        /// <param name="inPlace">Values that every loop has to compute itself, whatever that costs, or null.</param>
         /// <returns>How many there are.</returns>
         /// <remarks>
         ///     A value that is evaluated first is read by one loop from then on, and so is all that only it reads. The loops are told apart
         ///     however many there are: a network and its gradient have a few per layer. With a bit for each of the first 64, everything
         ///     behind them was computed again by every loop that reads it, a chain of 500 layers in 2.9 s instead of 17 ms.
         /// </remarks>
-        private int Choose(long[] counts, Span<int> chosen)
+        private int Choose(long[] counts, Span<int> chosen, HashSet<NDExpr> inPlace = null)
         {
             int n = _nodes.Length, loops = 1, count = 0;
             // Per node the loops that compute it, ascending. Readers come before what they read.
@@ -209,7 +257,7 @@ namespace NumSharp.Backends.Iteration
             {
                 var own = computedIn[i];
                 int again = own.Length - 1;
-                if (!_isApart[i] && i < n - 1 && again > 0 && IsWorthIt(i, again, counts))
+                if (!_isApart[i] && i < n - 1 && again > 0 && inPlace?.Contains(_nodes[i]) != true && IsWorthIt(i, again, counts))
                 {
                     chosen[count++] = i;
                     own = new[] { loops++ };
@@ -281,8 +329,14 @@ namespace NumSharp.Backends.Iteration
             var first = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
             foreach (int value in values)
                 first.Add(_nodes[value]);
+            // With shifts these come on top of what the program's own plan evaluates first, and as there each is an expression of its own.
+            // TryLower takes a scan and a float fmax apart, whose operands are shortened together.
+            if (HasShifts)
+                first.UnionWith(program.StatementPlan.Nodes);
             // Two threads may both make it, to the same effect.
-            var made = NDExprStack.WithRoom(() => NDExprStatementPlan.TryLower(program.Bound, program.InputTypes, program.IsParam, program.NodeTypes(), first));
+            var made = NDExprStack.WithRoom(() => HasShifts
+                ? NDExprStatementPlan.EvaluatingFirst(program.Bound, program.InputTypes.Length, first, program.NodeTypes())
+                : NDExprStatementPlan.TryLower(program.Bound, program.InputTypes, program.IsParam, program.NodeTypes(), first));
             bool full = _planCount >= MostPlans;
             _plans = new Kept(values.ToArray(), made, full ? null : kept);
             _planCount = full ? 1 : _planCount + 1;
