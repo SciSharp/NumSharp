@@ -68,6 +68,8 @@ namespace NumSharp.Backends
         /// <param name="keepdims">Whether the result has the reduced axes too, with length 1.</param>
         /// <returns>False when the kept axes inside the reduced ones are not one dense run of 2 to <see cref="MostBytes"/> bytes' worth of
         ///     elements, for a reversed or repeated axis, few rows, another dtype, a sum that is NaN, and without AVX.</returns>
+        /// <remarks>The rows are read through their address, which keeps no array from being collected. The caller has to: by using both arrays
+        ///     afterwards, or in a scope of its own.</remarks>
         internal static bool TrySum(NDArray operand, NDArray result, ReadOnlySpan<bool> reduced, bool keepdims)
         {
             if (Disabled || !Avx.IsSupported || operand.size == 0)
@@ -175,8 +177,6 @@ namespace NumSharp.Backends
                     break;
             }
 
-            GC.KeepAlive(operand);
-            GC.KeepAlive(result);
             Runs++;
             return true;
         }
