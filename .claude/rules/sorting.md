@@ -205,6 +205,16 @@ The separate Half path uses neither of its thread-static hooks (`DefaultEngine.D
   shape, its safe cast to intp, then the unsafe copy; a text operand's out is checked before its comparison).
 - Gate: `Backends/Kernels/AxisArgFastPathTests.cs`.
 
+## `np.searchsorted`
+
+NumPy 2.5's batched bisection: all keys share an interval length, halved once a pass, and each has its base. An unsorted haystack is answered
+by the pivots the keys meet, so the schedule is part of the behaviour. Two kernels (`Backends/Default/Sorting/Default.SearchSorted.cs`):
+- `Backends/Kernels/SortedSearch.cs`: float32, float64, int32 and int64 over a dense haystack without a sorter, 16 keys and more, AVX2. Blocks of 512
+  keys go through their passes together, eight (four) in a vector: 7 ns a key in 1,000 elements, was 30. NaN is the largest: `less(pivot, key)` is
+  not `pivot >= key` unless the pivot is NaN. Hooks: `Disabled`, `Runs`. Gate: `Backends/Kernels/SortedSearchTests.cs`.
+- `DirectILKernelGenerator.Search.cs`: every other dtype, a stepped haystack and a sorter (whose entries are range-checked as the search reaches
+  them), one key after another; it gets 1,024 keys at a time, because a pass goes over all it has.
+
 ## `partition`, `argpartition`, `lexsort`, `nanargmax`, `nanargmin`, `sort_complex`
 
 Compositions and wrappers over introselect (`Utilities/QuickSelect.cs`, the median/percentile primitive), the stable
