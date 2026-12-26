@@ -355,6 +355,19 @@ scalar and vector emit bodies, so results are byte-identical.
   variant (which carries the reversed-run stages too). Gate: `Backends/Kernels/StationaryOutKernelTests.cs` against the
   plain kernel, byte for byte.
 
+## Contiguous NDExpr arithmetic on AVX without AVX2
+
+When the general vector width is 128 bits, an AVX-only processor can still use 256-bit floating-point arithmetic.
+`NDExpr.AvxArithmetic.cs` selects this path for contiguous, single-dtype float32 or float64 trees of addition,
+subtraction, multiplication and division that check for NaNs. On x64, chains of 8 to 20 arithmetic nodes with at
+most three inputs can run four independent vectors together. A Horner chain keeps the original rounding at each
+multiply and add. Other eligible trees run one wide vector at a time.
+
+`DirectILKernelGenerator.FusedLoop.cs` checks the whole batch for NaNs before storing any vector. The existing
+128-bit loop can then recompute a batch with the original operands, including in-place results, and handles
+short tails. Preserve the existing handling of reversed and broadcast strides and the separate AVX2 requirement
+for 256-bit integer operations. See `NDEvaluateArithmeticBatchTests`.
+
 ## Three or more inputs with a broadcast input: pattern stages
 
 The 1-D shell, the 2-D block kernel and the `where=` 2-D block kernel dispatch on the inputs' C/S pattern once per call
