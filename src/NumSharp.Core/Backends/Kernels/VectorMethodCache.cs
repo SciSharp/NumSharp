@@ -275,17 +275,22 @@ namespace NumSharp.Backends.Kernels
             => GetOrAddNonGenericByArg(simdBits, "ConvertToInt32", typeof(float), paramCount: 1);
 
         /// <summary>
-        /// x86 byte-lane sign-extend: <c>Avx2.ConvertToVector256Int{16,32,64}(V128&lt;byte&gt;)</c> or
-        /// the SSE4.1 equivalent <c>Sse41.ConvertToVector128Int{16,32,64}(V128&lt;byte&gt;)</c>.
+        /// x86 byte-lane sign-extend: <c>Avx2.ConvertToVector256Int{16,32,64}(V128&lt;byte&gt;)</c>,
+        /// the SSE4.1 equivalent <c>Sse41.ConvertToVector128Int{16,32,64}(V128&lt;byte&gt;)</c>, or the AVX-512 one:
+        /// <c>Avx512BW.ConvertToVector512Int16(V256&lt;byte&gt;)</c>, <c>Avx512F.ConvertToVector512Int{32,64}(V128&lt;byte&gt;)</c>.
         /// Used by the np.where mask-expansion path to widen N bytes of bool condition into
         /// N wider lanes matching the data element size.
         /// </summary>
-        /// <param name="targetSimdBits">Output vector width: 256 for Avx2, 128 for Sse41.</param>
+        /// <param name="targetSimdBits">Output vector width: 512 for AVX-512, 256 for Avx2, 128 for Sse41.</param>
         /// <param name="targetElemBits">Output lane bit-width: 16, 32, or 64.</param>
+        /// <returns>The converting method; whether the processor has it is for the caller to ask.</returns>
+        /// <exception cref="NotSupportedException">Another width.</exception>
+        /// <exception cref="MissingMethodException">This .NET has no such method.</exception>
         public static MethodInfo ByteLaneSignExtend(int targetSimdBits, int targetElemBits)
         {
             string name = targetSimdBits switch
             {
+                512 => "ConvertToVector512Int" + targetElemBits,
                 256 => "ConvertToVector256Int" + targetElemBits,
                 128 => "ConvertToVector128Int" + targetElemBits,
                 _ => throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"SIMD width {targetSimdBits} not supported for byte-lane expand"))
@@ -293,10 +298,12 @@ namespace NumSharp.Backends.Kernels
 
             return _methods.GetOrAdd(new Key(targetSimdBits, name, typeof(byte), /*x86Intrinsic*/ 4000), static key =>
             {
-                Type container = key.SimdBits == 256 ? typeof(Avx2) : typeof(Sse41);
+                // Only the words of a 512-bit vector take more bytes than 128 bits hold, and they belong to another instruction set.
+                bool words = key.SimdBits == 512 && key.Name.EndsWith("16", StringComparison.Ordinal);
+                Type container = words ? typeof(Avx512BW) : key.SimdBits == 512 ? typeof(Avx512F) : key.SimdBits == 256 ? typeof(Avx2) : typeof(Sse41);
                 return container.GetMethod(key.Name,
                     BindingFlags.Public | BindingFlags.Static,
-                    binder: null, types: new[] { typeof(Vector128<byte>) }, modifiers: null)
+                    binder: null, types: new[] { words ? typeof(Vector256<byte>) : typeof(Vector128<byte>) }, modifiers: null)
                     ?? throw new MissingMethodException(container.FullName, key.Name);
             });
         }

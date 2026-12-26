@@ -705,6 +705,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.
+- On a host where .NET uses 512-bit vectors by itself (Ice Lake and later, Zen 4 and 5) a formula with a bool operand or result has
+  a vector body like any other (`FusedBoolLanesAvailable`; element by element until 2026-12); only the mixed-width plan and float16
+  need 256 bits. `DOTNET_PreferredVectorBitWidth=512` reproduces such a host on any processor with AVX-512.
 - The fused kernel vectorizes under one of three plans (`NDExpr.Vector.cs`, `NDExprVectorPlan.TryPlan`): UNIFORM (one
   non-bool dtype W; a Boolean node rides as a `Vector<W>` lane mask), MIXED-WIDTH (no Boolean node; half-lane dtypes
   widen exactly into the root's lane; 256-bit AVX2) and SAME-WIDTH (every non-bool dtype of one element size: each node

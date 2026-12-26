@@ -40,11 +40,11 @@ namespace NumSharp.Backends.Kernels
     public static partial class DirectILKernelGenerator
     {
         /// <summary>
-        /// Bool operands ride the lane-mask expansion (<see cref="EmitInlineMaskCreation"/>) and the
-        /// mask->byte pack, both written for 128/256-bit vectors. A 512-bit host keeps the
-        /// bool-free trees vectorized and lets bool-carrying trees take the scalar path.
+        /// Whether a bool operand can ride as a lane mask: expanded by <see cref="EmitInlineMaskCreation"/> on the way in, packed to
+        /// bytes by <see cref="EmitStoreMaskAsBool"/> on the way out. True on every host with vectors; until 2026-12 a 512-bit host ran
+        /// formulas with a bool operand or result element by element, five times slower than a 256-bit one.
         /// </summary>
-        internal static bool FusedBoolLanesAvailable => VectorBits == 128 || VectorBits == 256;
+        internal static bool FusedBoolLanesAvailable => VectorBits is 128 or 256 or 512;
 
         /// <summary>
         /// Whether a BOOL INPUT operand can be expanded into a lane mask of
@@ -486,10 +486,37 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
-            // Two to eight lanes: their sign bits choose the bytes.
             il.EmitCall(OpCodes.Call, VectorMethodCache.ExtractMostSignificantBits(VectorBits, clr), null);
+            il.Emit(OpCodes.Conv_U4);
             var locBits = il.DeclareLocal(typeof(uint));
             il.Emit(OpCodes.Stloc, locBits);
+            if (lanes > 8)
+            {
+                // Sixteen or thirty-two lanes of a 512-bit vector: each eight of their sign bits choose eight bytes.
+                for (int first = 0; first < lanes; first += 8)
+                {
+                    il.Emit(OpCodes.Ldloc, locDst);
+                    il.Emit(OpCodes.Ldc_I4, first);
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Ldc_I8, (long)s_bitsAsBools);
+                    il.Emit(OpCodes.Conv_I);
+                    il.Emit(OpCodes.Ldloc, locBits);
+                    il.Emit(OpCodes.Ldc_I4, first);
+                    il.Emit(OpCodes.Shr_Un);
+                    il.Emit(OpCodes.Ldc_I4, 255);
+                    il.Emit(OpCodes.And);
+                    il.Emit(OpCodes.Conv_U);
+                    il.Emit(OpCodes.Ldc_I4_3);
+                    il.Emit(OpCodes.Shl);
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Ldind_I8);
+                    il.Emit(OpCodes.Stind_I8);
+                }
+
+                return;
+            }
+
+            // Two to eight lanes: their sign bits choose the bytes.
             il.Emit(OpCodes.Ldloc, locDst);
             il.Emit(OpCodes.Ldc_I8, (long)s_bitsAsBools);
             il.Emit(OpCodes.Conv_I);
