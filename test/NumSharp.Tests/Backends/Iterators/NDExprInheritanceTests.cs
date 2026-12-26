@@ -162,6 +162,67 @@ public class NDExprInheritanceTests
         Assert.AreEqual(1, step.Calls);
     }
 
+    private sealed class ScaleByValue(NDExpr expression) : NDExpr(expression)
+    {
+        protected override NDExpr PropagateGradient(NDExpr upstream) => upstream * Definition;
+    }
+
+    [TestMethod]
+    public void ScanDerivativeUsesTheValueAtEachStep()
+    {
+        using var a = np.array(new[] { 1.0, 2.0, 3.0 });
+        var step = new ScaleByValue(NDExpr.Prev + a);
+        using var dx = NDExpr.Sum(NDExpr.Scan(step, 0.0)).Backward(a)[0];
+        // Unrolled forward values 1, 3, 6. Reverse contributions 6, 3*(1+6), 1*(1+21).
+        CollectionAssert.AreEqual(new[] { 22.0, 21.0, 6.0 }, dx.ToArray<double>());
+    }
+
+    [TestMethod]
+    public void ScanDerivativeDoesNotSumTheWholeInputForEachElement()
+    {
+        using var a = np.array(new[] { 1.0, 2.0, 3.0 });
+        NDExpr x = a;
+        var step = NDExpr.Prev + new ScaleByValue(x);
+        using var dx = NDExpr.Sum(NDExpr.Scan(step, 0.0)).Backward(x)[0];
+        CollectionAssert.AreEqual(new[] { 3.0, 4.0, 3.0 }, dx.ToArray<double>());
+    }
+
+    [TestMethod]
+    public void ScanPreservesStopGradientInADerivedDefinition()
+    {
+        using var a = np.array(new[] { 1.0, 2.0, 3.0 });
+        NDExpr x = a;
+        var step = new Wrap(NDExpr.Prev + NDExpr.StopGradient(x));
+        using var dx = NDExpr.Sum(NDExpr.Scan(step, 0.0)).Backward(x)[0];
+        CollectionAssert.AreEqual(new[] { 0.0, 0.0, 0.0 }, dx.ToArray<double>());
+    }
+
+    [TestMethod]
+    public void ScanCustomRuleBindsItsOutputAndCapturedInputSeparately()
+    {
+        using var a = np.array(new[] { 1.0, 2.0, 3.0 });
+        NDExpr x = a;
+        int calls = 0;
+        var step = NDExpr.CustomGradient(NDExpr.Prev + x,
+            (x, (g, output) => { calls++; return g * output; }),
+            (NDExpr.Prev, (g, _) => g * x));
+        var loss = NDExpr.Sum(NDExpr.Scan(new Wrap(step), 0.0));
+        using var value = loss.Compile().Evaluate();
+        Assert.AreEqual(10.0, value.GetDouble(0));
+        Assert.AreEqual(0, calls);
+
+        // PyTorch reference from the same unrolled step with partials output and x.
+        var derivative = NDExpr.Gradient(loss, x)[0].Compile();
+        using var first = derivative.Evaluate();
+        CollectionAssert.AreEqual(new[] { 9.0, 12.0, 6.0 }, first.ToArray<double>());
+        a.SetAtIndex(2.0, 0);
+        a.SetAtIndex(3.0, 1);
+        a.SetAtIndex(1.0, 2);
+        using var changed = derivative.Evaluate();
+        CollectionAssert.AreEqual(new[] { 14.0, 10.0, 6.0 }, changed.ToArray<double>());
+        Assert.AreEqual(1, calls);
+    }
+
     [TestMethod]
     public void DefinitionIsTransparentToWeakLiterals()
     {

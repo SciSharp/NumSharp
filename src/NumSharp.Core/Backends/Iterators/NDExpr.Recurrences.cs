@@ -182,16 +182,15 @@ namespace NumSharp.Backends.Iteration
             var context = new NDExprBindContext
             {
                 KeepsLeaves = true,
-                KeepsGradientEdges = true,
+                ScanLeaf = KnownLeaf,
                 LeafRewrite = leaf =>
                 {
-                    if (leaf is PrevNode)
-                        return new InputNode(carried < 0 ? carried = inputs++ : carried, isCarried: true);
                     if (leaf is ConstNode)
                         return null;   // a number stays with the body
-                    foreach (var (other, input) in known)
-                        if (IsTheSame(leaf, other))
-                            return NDExpr.Input(input);
+                    if (KnownLeaf(leaf) is { } existing)
+                        return existing;
+                    if (leaf is PrevNode)
+                        return new InputNode(carried = inputs++, isCarried: true);
                     known.Add((leaf, inputs));
                     return Operand(leaf);
                 },
@@ -208,6 +207,16 @@ namespace NumSharp.Backends.Iteration
             operands.Add(init);
             var (bound, form) = NDExpr.FormOf(loop.ExpandExtensions());
             return new ArrayFunctionNode(new NDExprRecurrence(loop, carried, axis, bound, form), operands.ToArray());
+
+            NDExpr KnownLeaf(NDExpr leaf)
+            {
+                if (leaf is PrevNode)
+                    return carried < 0 ? null : new InputNode(carried, isCarried: true);
+                foreach (var (other, input) in known)
+                    if (IsTheSame(leaf, other))
+                        return NDExpr.Input(input);
+                return null;
+            }
 
             NDExpr Operand(NDExpr operand)
             {

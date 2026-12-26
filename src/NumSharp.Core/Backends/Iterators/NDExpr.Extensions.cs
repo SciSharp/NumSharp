@@ -16,14 +16,16 @@ public abstract partial class NDExpr
     /// public sealed class SquaredNorm(NDExpr x) : NDExpr(NDExpr.Sum(NDExpr.Square(x))) { }
     /// </code>
     /// </example>
-    protected NDExpr(NDExpr definition) : this()
+    protected NDExpr(NDExpr definition) : this(definition, null) { }
+
+    private NDExpr(NDExpr definition, GradientRule[] rules) : this()
     {
         Reads(definition, nameof(definition));
         Is(NDExprContent.Extension);
         Definitions.Add(this, definition);
         // Register the edge on this instance only. The callback runs during differentiation,
         // after construction and after all readers have contributed to the incoming gradient.
-        WithGradient(this, (definition, (upstream, _) => PropagateGradient(upstream)));
+        Derivatives.Add(this, rules ?? [new GradientRule(definition, (upstream, _) => PropagateGradient(upstream))]);
     }
 
     /// <summary>The graph passed to the protected constructor. It remains symbolic.</summary>
@@ -45,11 +47,37 @@ public abstract partial class NDExpr
     private static readonly ConditionalWeakTable<NDExpr, NDExpr> Definitions = new();
     private static readonly ConditionalWeakTable<NDExpr, NDExpr> ExpandedDefinitions = new();
 
-    // Scan numbers its inputs before the reverse pass sees the step. Preserve the edge
-    // over those new inputs and call the original instance only during differentiation.
-    private sealed class ScanDefinition(NDExpr body, NDExpr original) : NDExpr(body)
+    // A scan replaces its arrays and Prev with numbered scalar inputs. Keep reverse rules on
+    // a separate node so expanding the step for the program cache drops the original closures.
+    private sealed class ScanDefinition(NDExpr body, GradientRule[] rules) : NDExpr(body, rules) { }
+
+    private NDExpr BindScanGradient(NDExpr body, GradientRule[] rules, NDExprNodeMap<NDExpr> numbered,
+        Func<NDExpr, NDExpr> stepLeaf)
     {
-        protected override NDExpr PropagateGradient(NDExpr upstream) => original.PropagateGradient(upstream);
+        // The inputs of a rule are already numbered when we finish its forward node. A callback
+        // can also refer to Definition, its output, or other nodes of the original step. Rewrite
+        // its result only when differentiating, using the completed map and fresh pass-local state.
+        NDExpr StepNode(NDExpr original) => numbered.TryGet(original, out var step) ? step : null;
+
+        GradientRule BindRule(GradientRule rule)
+        {
+            var input = rule.Input;
+            var mapped = input.IsLeaf ? stepLeaf(input) : StepNode(input);
+            return new GradientRule(mapped ?? input, (upstream, _) =>
+            {
+                var contribution = rule.Contribution(upstream, this);
+                if (contribution is null || ReferenceEquals(contribution, upstream))
+                    return contribution;
+                return contribution.BindArrays(new NDExprBindContext
+                {
+                    KeepsLeaves = true,
+                    NodeInstead = StepNode,
+                    LeafRewrite = stepLeaf
+                });
+            });
+        }
+
+        return new ScanDefinition(body, Array.ConvertAll(rules, BindRule));
     }
 
     // Keep the original graph for inspection and reverse mode. Compile the definition graph,

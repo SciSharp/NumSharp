@@ -75,7 +75,9 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
 - Compile and print the expanded graph. A single binding context with `KeepsLeaves` preserves shared nodes, embedded
   arrays, literals and delegate targets. Never expand tuple outputs separately, as they can share a side effect.
   `NDExprContent.Extension` lets native graphs bypass the weak tables. A scan numbers its step before differentiation,
-  so `KeepsGradientEdges` carries each override to its numbered definition.
+  so `BindScanGradient` maps both the rule inputs and the callback result to that step. Use `ScanLeaf` for arrays and
+  `Prev`, and the completed `Rebuilt` map for intermediate expressions. A hoisted operand retains its own rules.
+  The callback runs during differentiation and gets a fresh binding context on every call.
 - See `NDExprInheritanceTests` and `examples/NDExprExtensions.cs` for C# 14 static extensions on `NDExpr` and `np`.
 
 ## Nodes: one value, however many read it

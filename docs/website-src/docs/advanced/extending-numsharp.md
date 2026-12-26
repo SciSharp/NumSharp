@@ -151,6 +151,8 @@ using var reversed = reversedLoss.Backward(x)[0];    // [-2. -4. -6.]
 
 The forward value stays 14. The reverse pass combines incoming gradients before calling the override. Its argument may be a broadcastable scalar. Return a symbolic contribution, or `null` to stop this path. The reverse pass then differentiates the definition, so include each derivative only once. For a separate derivative per input, use [`NDExpr.CustomGradient`](../NDIter.md#inspecting-and-differentiating-graphs) inside the definition.
 
+Inside `NDExpr.Scan`, a reverse rule sees the value of `Definition` at the current step. For example, suppose the definition is `NDExpr.Prev + x` and the override returns `upstream * Definition`. For input `[1, 2, 3]` and initial value zero, the scan produces `[1, 3, 6]`. Differentiating the sum with that custom rule gives `[22, 21, 6]`. Working backwards, the last step contributes 6, the middle step contributes `3 * (1 + 6)`, and the first contributes `1 * (1 + 21)`.
+
 The subclass contract is symbolic. Use `NDExpr.Call` in a definition for a scalar function that needs your own code. An override of the low-level IL emission methods does not replace the definition used by `np.evaluate`.
 
 Run the complete example from the repository root with the .NET 10 SDK.

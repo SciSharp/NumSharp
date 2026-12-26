@@ -159,8 +159,8 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public bool KeepsLeaves;
 
-        /// <summary>A scan needs its numbered step graph for differentiation as well as execution.</summary>
-        public bool KeepsGradientEdges;
+        /// <summary>Resolve an existing scan input when binding a reverse rule, without adding a new operand.</summary>
+        public Func<NDExpr, NDExpr> ScanLeaf;
 
         /// <summary>
         /// A rewrite hook for a pass over an already-bound tree (null in ordinary binding): called for every node but the
@@ -447,7 +447,14 @@ namespace NumSharp.Backends.Iteration
             NDExprStack.Descend();
             if (ctx.Rebuilt.TryGet(this, out var done))
                 return done;
-            var bound = ctx.NodeInstead?.Invoke(this) ?? BindNode(ctx);
+            var bound = ctx.NodeInstead?.Invoke(this);
+            if (bound is null)
+            {
+                bound = BindNode(ctx);
+                // A hoisted statement already carries its own rules outside the scan.
+                if (ctx.ScanLeaf is not null && Derivatives.TryGetValue(this, out var rules))
+                    bound = BindScanGradient(bound, rules, ctx.Rebuilt, ctx.ScanLeaf);
+            }
             if (ctx.NodeRewrite is not null)
                 bound = ctx.NodeRewrite(this, bound) ?? bound;
             ctx.Rebuilt.Set(this, bound);
@@ -457,11 +464,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>One node's part of <see cref="BindArrays"/>.</summary>
         /// <param name="ctx">The binding pass.</param>
         /// <returns>This node over its bound operands: itself when none of them changed.</returns>
-        internal virtual NDExpr BindNode(NDExprBindContext ctx)
-        {
-            var body = Definition.BindArrays(ctx);
-            return ctx.KeepsGradientEdges ? new ScanDefinition(body, this) : body;
-        }
+        internal virtual NDExpr BindNode(NDExprBindContext ctx) => Definition.BindArrays(ctx);
     }
 
     public sealed partial class InputNode
