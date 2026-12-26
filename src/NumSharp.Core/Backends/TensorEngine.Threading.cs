@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 
 namespace NumSharp
 {
@@ -112,7 +113,9 @@ namespace NumSharp
             /// <param name="applier">
             ///     Invoked after every value change (and once, at registration, with a source-of-truth env
             ///     value) to push the count where it takes effect — a managed field, a native
-            ///     <c>set_num_threads</c>, the CRT env, etc.
+            ///     <c>set_num_threads</c>, the CRT env, etc. If an applier changes another setting,
+            ///     its callback runs after the current callback returns. A superseded value may
+            ///     be skipped before its callback starts.
             /// </param>
             /// <returns>The registered (or upgraded) knob.</returns>
             public static Variable Register(string name, string envVar = null, Func<int?> reader = null, Action<int?> applier = null)
@@ -121,7 +124,7 @@ namespace NumSharp
                     throw new ArgumentException("Threading variable name must be non-empty.", nameof(name));
 
                 Variable v;
-                Action<int?> seedApplier = null;
+                long revision = 0;
                 int? seedValue = null;
 
                 lock (_gate)
@@ -147,7 +150,7 @@ namespace NumSharp
                         {
                             v.Cached = parsed;
                             v.IsEnvSourced = true;
-                            seedApplier = v.Applier;
+                            revision = ++v.Revision;
                             seedValue = parsed;
                         }
                     }
@@ -155,7 +158,8 @@ namespace NumSharp
 
                 // Push the source-of-truth value to the applier OUTSIDE the lock — an applier may call
                 // into native code (or back into this class) and must not run under _gate.
-                seedApplier?.Invoke(seedValue);
+                if (seedValue.HasValue)
+                    Publish(v, revision, seedValue);
 
                 return v;
             }
@@ -201,17 +205,7 @@ namespace NumSharp
             ///     Modules use this to suggest a value without overriding what the user configured.
             /// </summary>
             public static bool TrySetDefault(string name, int? threads)
-            {
-                var v = Get(name);
-                lock (_gate)
-                {
-                    if (v.IsEnvSourced || v.IsExplicitlySet)
-                        return false;
-                }
-
-                Apply(v, threads);
-                return true;
-            }
+                => Apply(Get(name), threads, onlyIfUnset: true);
 
             /// <summary>
             ///     Sets every registered knob to <paramref name="threads"/> — a deliberate override of all
@@ -223,11 +217,14 @@ namespace NumSharp
                     Apply(v, threads);
             }
 
-            private static void Apply(Variable v, int? threads)
+            private static bool Apply(Variable v, int? threads, bool onlyIfUnset = false)
             {
-                Action<int?> applier;
+                long revision;
                 lock (_gate)
                 {
+                    // Claim the default and commit the value in one operation.
+                    if (onlyIfUnset && (v.IsEnvSourced || v.IsExplicitlySet))
+                        return false;
                     if (v.EnvVar != null)
                         // Process scope ONLY — the persistent User / Machine environment is never touched.
                         Environment.SetEnvironmentVariable(
@@ -237,10 +234,71 @@ namespace NumSharp
 
                     v.Cached = threads;
                     v.IsExplicitlySet = true;
-                    applier = v.Applier;
+                    revision = ++v.Revision;
                 }
 
-                applier?.Invoke(threads);
+                Publish(v, revision, threads);
+                return true;
+            }
+
+            [ThreadStatic] private static bool _inApplier;
+            [ThreadStatic] private static Queue<(Variable Variable, long Revision, int? Value)> _deferred;
+
+            private static void Publish(Variable v, long revision, int? value)
+            {
+                // A module can set another module's limit from its callback. Commit that change
+                // immediately, then deliver it after releasing the first module's gate. Two
+                // modules that set each other's limits can never hold each other's gates.
+                if (_inApplier)
+                {
+                    (_deferred ??= new()).Enqueue((v, revision, value));
+                    return;
+                }
+
+                _inApplier = true;
+                try
+                {
+                    ExceptionDispatchInfo failure = null;
+                    while (true)
+                    {
+                        try
+                        {
+                            Deliver(v, revision, value);
+                        }
+                        catch (Exception ex)
+                        {
+                            // Apply changes already committed by the callback even if it failed.
+                            failure ??= ExceptionDispatchInfo.Capture(ex);
+                        }
+                        if (_deferred is not { Count: > 0 })
+                            break;
+                        (v, revision, value) = _deferred.Dequeue();
+                    }
+                    failure?.Throw();
+                }
+                finally
+                {
+                    _deferred = null;
+                    _inApplier = false;
+                }
+            }
+
+            private static void Deliver(Variable v, long revision, int? value)
+            {
+                // Serialize side effects for this variable only. A writer that was descheduled
+                // after committing must not overwrite a newer value. No registry lock is held
+                // while waiting for a previous callback or calling into a module.
+                lock (v.ApplyGate)
+                {
+                    Action<int?> applier;
+                    lock (_gate)
+                    {
+                        if (v.Revision != revision)
+                            return;
+                        applier = v.Applier;
+                    }
+                    applier?.Invoke(value);
+                }
             }
 
             private static int? ParseThreads(string raw)
@@ -276,6 +334,8 @@ namespace NumSharp
                 internal Func<int?> Reader;
                 internal Action<int?> Applier;
                 internal int? Cached;
+                internal readonly object ApplyGate = new();
+                internal long Revision;
 
                 /// <summary>
                 ///     The current thread count (null = unset / auto). A knob with a live
@@ -287,18 +347,14 @@ namespace NumSharp
                 {
                     get
                     {
-                        if (Reader != null)
-                            return Reader();
-
-                        if (EnvVar != null)
+                        Func<int?> reader;
+                        lock (_gate)
                         {
-                            var raw = Environment.GetEnvironmentVariable(EnvVar);
-                            if (!string.IsNullOrWhiteSpace(raw) &&
-                                int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n))
-                                return n;
+                            reader = Reader;
+                            if (reader == null)
+                                return EnvVar == null ? Cached : ParseThreads(Environment.GetEnvironmentVariable(EnvVar)) ?? Cached;
                         }
-
-                        return Cached;
+                        return reader();
                     }
                 }
 
