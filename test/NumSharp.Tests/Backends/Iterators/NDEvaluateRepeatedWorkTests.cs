@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
+using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Tests.Backends.Iterators
 {
@@ -712,7 +713,9 @@ namespace NumSharp.Tests.Backends.Iterators
             var results = several ? np.evaluate(new[] { h + 1, middle * 3 }) : new[] { np.evaluate(h + 1) };
             using var scope = new AssertionScope();
             places.Should().HaveCount(40);
-            places.Distinct().Count().Should().BeLessThan(8, "each layer reads the one before it and no other");
+            // With guard pages every buffer is new memory from the system, which alone decides whether an address comes back.
+            if (!SizeBucketedBufferPool.GuardPagesEnabled)
+                places.Distinct().Count().Should().BeLessThan(8, "each layer reads the one before it and no other");
             Exactly(results[0]).Should().Be(Exactly(np.add(x, 1)));
             if (several)
                 Exactly(results[1]).Should().Be(Exactly(np.multiply(x, 3)));
