@@ -49,6 +49,12 @@ numerics exist WITHOUT a backend depends on what a portable managed algorithm co
 
 ## NumPy behaviours to keep
 
+- A product's result is memory nobody cleared, in the 2-D route and over a stack (`BatchedMatmul`): every kernel and every
+  BLAS call (beta = 0) writes each element. Only a product over an inner dimension of 0, which nobody computes, is
+  allocated as zeros. Zeroing cost a stack of small matrices up to a tenth of its products. Folding a stack into one
+  larger `gemm` is no way to speed it up: scipy-openblas' kernels for small matrices are faster than the packed ones
+  (16 products of (32, 64) by (64, 64): 30 us, one of (512, 64): 47 us), and which kernel ran shows in the bits. Gate:
+  `LinearAlgebra/np.matmul.StackMemory.Test.cs`.
 - `np.inner` reports `b`'s shape already transposed: it is `matrixproduct(a, swapaxes(b,-1,-2))`, so
   `np.inner(ones((2,3)), ones((3,2)))` raises "shapes (2,3) and (2,3) not aligned".
 - `np.vdot`'s length mismatch is a RESHAPE error, and its own length check is dead code: `array_vdot` flattens both

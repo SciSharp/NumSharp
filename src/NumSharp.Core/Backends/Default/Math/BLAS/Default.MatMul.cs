@@ -105,12 +105,13 @@ namespace NumSharp.Backends
 
             var resultType = np._FindCommonArrayType(lhs.GetTypeCode, rhs.GetTypeCode);
             var resultShape = new Shape(batch.Concat(new[] { n, m }).ToArray(), copy: false);
-            // fillZeros is the ctor default, but it is spelled out because the k == 0 branch below
-            // RELIES on it: there, no kernel runs and this allocation is the only thing that ever
-            // writes the result. (The ordinary path does not need it — every 2-D kernel clears C
-            // before accumulating, exactly as NumPy's matmul_inner_noblas stores 0 before its
-            // summation loop.)
-            var ret = NewArray(resultType, resultShape, fillZeros: true);
+            // Zeroed only for k == 0, whose branch below RELIES on it: there, no kernel runs and this
+            // allocation is the only thing that ever writes the result. Every other product writes each
+            // cell of its matrix, whoever computes it (a BLAS with beta = 0; a kernel that clears C
+            // before accumulating, as NumPy's matmul_inner_noblas stores 0 before its summation loop),
+            // as in the 2-D route. Zeroed memory is new pages, which cost more than the products of a
+            // stack of small matrices: (16, 32, 64) @ (64, 64) took 45 us, 30 of them in the library.
+            var ret = NewArray(resultType, resultShape, fillZeros: k == 0);
 
             // An external BLAS, when one is installed — offered the WHOLE stack first. The trailing
             // strides are identical for every element of it, so a backend can hoist its route
