@@ -81,8 +81,9 @@ paths:
 - `a[mask] = v` with a mask whose bytes lie side by side goes through `SelectedElements.Fill` (one value) and `.Assign` (as many
   as are selected), 32 mask bytes at a time (`Backends/Kernels/SelectedElements.cs`): a test per element mispredicts at half the
   elements of a scattered mask, 5 ns each. An element that is not selected is never written, not even with its own value, and no
-  value behind the last one is read. A stepped mask keeps the loop with a test per element. Gate:
-  `Selection/MaskAssignmentTests.cs`, `NarrowKernelFenceTests`.
+  value behind the last one is read. A stepped mask keeps the loop with a test per element. A dense array under a dense mask of
+  its own shape skips the iterator, too (`BooleanMaskSetRun`): over ten elements the iterator and the arrays made for the value
+  were two thirds of the call. Gate: `Selection/MaskAssignmentTests.cs`, `NarrowKernelFenceTests`.
 - `np.take` along the last axis of four rows or more goes through `Backends/Kernels/RowGather.cs`: the indices are resolved once, by the mode's rule and
   with its error, and each row is loads and stores of 1 to 16 bytes (a million float32: 0.6 ms, was 1.7). Other axes and widths keep
   `DirectILKernelGenerator.Take.cs`, a flat take `.GatherFlat.cs`. Gate: `Backends/Kernels/RowGatherTests.cs`.

@@ -111,6 +111,30 @@ namespace NumSharp.Tests.Selection
                     }
         }
 
+        /// <summary>Values that lie in the array itself (in front of the places written, at them, behind them, backwards, two apart) or apart from it, and
+        ///     of its dtype or another: all are read before the first is written. The array is a dense view that begins inside its buffer.</summary>
+        [TestMethod]
+        public void Setter_OfValuesFromTheArrayItself()
+        {
+            foreach (int count in new[] { 10, 100, 3000 })
+            {
+                long[] plain = Enumerable.Range(0, 3 * count).Select(i => 7L * i).ToArray();
+                bool[] hit = Enumerable.Range(0, count).Select(i => i % 3 != 1).ToArray();
+                int selected = hit.Count(h => h);
+                foreach (var (first, step) in new[] { (count - 5, 1), (count, 1), (count + 3, 1), (count + selected - 1, -1), (0, 2), (2 * count, 1) })
+                    foreach (bool converted in new[] { false, true })
+                    {
+                        NDArray all = np.array(plain), part = all[$"{count}:{2 * count}"], values = all[$"{first}:{first + step * selected}:{step}"];
+                        part[np.array(hit)] = converted ? values.astype(np.float64) + 0.75 : values;
+                        long[] expected = (long[])plain.Clone();
+                        for (int i = 0, k = 0; i < count; i++)
+                            if (hit[i])
+                                expected[count + i] = plain[first + step * k++];
+                        all.ToArray<long>().Should().Equal(expected, $"{count} elements, values from {first} by {step}, converted {converted}");
+                    }
+            }
+        }
+
         /// <summary>Bytes no two neighbours of which are equal.</summary>
         /// <param name="bytes">How many.</param>
         /// <param name="seed">Which.</param>

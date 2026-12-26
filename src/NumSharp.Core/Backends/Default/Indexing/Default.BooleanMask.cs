@@ -1,6 +1,7 @@
-using System.Runtime.CompilerServices;
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 using NumSharp.Generic;
@@ -53,7 +54,7 @@ namespace NumSharp.Backends
             for (int d = leadNdim; d < arr.ndim; d++)
                 blockSize *= arr.Shape.dimensions[d];
 
-            long trueCount = CountMaskTrue(mask.MakeGeneric<bool>());
+            long trueCount = CountMaskTrue(mask);
 
             if (trueCount == 0)
                 return NewArray(arr.dtype, BooleanMaskResultShape(0, arr, leadNdim), true);
@@ -79,7 +80,7 @@ namespace NumSharp.Backends
             if (blockSize == 1 && simd && arr.Shape.IsContiguous && mask.Shape.IsContiguous)
             {
                 // SIMD fast path: contiguous full element mask.
-                BooleanMaskSimdFill(arr, mask.MakeGeneric<bool>(), result);
+                BooleanMaskSimdFill(arr, mask, result);
             }
             else
             {
@@ -148,7 +149,7 @@ namespace NumSharp.Backends
             for (int d = leadNdim; d < arr.ndim; d++)
                 blockSize *= arr.Shape.dimensions[d];
 
-            long trueCount = CountMaskTrue(mask.MakeGeneric<bool>());
+            long trueCount = CountMaskTrue(mask);
             if (ownShapeMask)
             {
                 // array_assign_boolean_subscript: `if (PyArray_NDIM(v) > 0 && PyArray_DIMS(v)[0] != 1)` the length
@@ -185,6 +186,15 @@ namespace NumSharp.Backends
             // materialize a contiguous arr-dtype buffer consumed in C-order
             // (== NumPy selection order). Both forms are offset-0 contiguous.
             bool splat = value.size == 1;
+
+            // A dense array and a dense mask of its shape are one run. No iterator has to be set up for it, which takes longer than the run
+            // itself for up to some thousand elements. The iterator also refuses a read-only array, so one that gets here is left to it.
+            if (ownShapeMask && arr.Shape.IsContiguous && mask.Shape.IsContiguous && arr.Shape.IsWriteable)
+            {
+                BooleanMaskSetRun(arr, mask, value, splat);
+                return;
+            }
+
             NDArray vflat = splat
                 ? MaterializeMaskValue(value, value.Shape, arr)
                 : MaterializeMaskValue(value, BooleanMaskResultShape(trueCount, arr, leadNdim), arr);
@@ -198,7 +208,10 @@ namespace NumSharp.Backends
         // ---------------------------------------------------------------------
 
         /// <summary>Count True values in a mask, layout-aware (SIMD when contiguous, else NDIter).</summary>
-        private static unsafe long CountMaskTrue(NDArray<bool> mask)
+        /// <param name="mask">The mask: a bool array, typed or not. A typed alias made for this call would cost more than counting some hundred
+        ///     elements.</param>
+        /// <returns>How many are True.</returns>
+        private static unsafe long CountMaskTrue(NDArray mask)
         {
             if (DirectILKernelGenerator.Enabled && DirectILKernelGenerator.VectorBits > 0 && mask.Shape.IsContiguous)
             {
@@ -255,8 +268,42 @@ namespace NumSharp.Backends
             return flat;
         }
 
+        /// <summary>Assigns into a dense array through a dense mask of its own shape.</summary>
+        /// <param name="arr">The array, C-contiguous and writeable, of a numeric dtype.</param>
+        /// <param name="mask">The mask, C-contiguous and of the same shape.</param>
+        /// <param name="value">One value for all, or one for each True element in one dimension; of any numeric dtype.</param>
+        /// <param name="splat">Whether it is one value for all.</param>
+        /// <remarks>
+        ///     What is assigned is read before the first element is written, because it may lie in the array itself: one value goes into a
+        ///     register, and several are copied unless their memory is apart from the array's.
+        /// </remarks>
+        [NDScopedCovered] // only called by the [NDScoped] setter, whose scope takes the converted value and keeps the operands
+        private static unsafe void BooleanMaskSetRun(NDArray arr, NDArray mask, NDArray value, bool splat)
+        {
+            int size = arr.dtypesize;
+            byte* to = (byte*)arr.Address + arr.Shape.offset * size, which = (byte*)mask.Address + mask.Shape.offset;
+            if (splat)
+            {
+                if (value.typecode != arr.typecode)
+                    value = value.astype(arr.typecode);
+                Vector128<byte> one = default;
+                Buffer.MemoryCopy((byte*)value.Address + value.Shape.offset * size, &one, sizeof(Vector128<byte>), size);
+                SelectedElements.Fill(to, size, (byte*)&one, size, which, arr.size);
+                return;
+            }
+
+            if (value.typecode != arr.typecode)
+                value = value.astype(arr.typecode);   // a fresh array, so it can't overlap
+            if (!value.Shape.IsContiguous || NDMemOverlap.SolveMayShareMemory(arr, value, 0) != MemOverlap.No)
+                value = value.flatten();
+            SelectedElements.Assign(to, size, (byte*)value.Address + value.Shape.offset * size, value.size, size, which, arr.size);
+        }
+
         /// <summary>SIMD-optimized fill for a contiguous full element mask.</summary>
-        private unsafe void BooleanMaskSimdFill(NDArray arr, NDArray<bool> mask, NDArray result)
+        /// <param name="arr">The array, C-contiguous.</param>
+        /// <param name="mask">The mask: a bool array of the same shape, C-contiguous.</param>
+        /// <param name="result">Receives the selected elements, side by side: as many as the mask has True ones.</param>
+        private unsafe void BooleanMaskSimdFill(NDArray arr, NDArray mask, NDArray result)
         {
             long size = arr.size;
             // Offset-hardened base pointers (offset == 0 for contiguous arrays today).
