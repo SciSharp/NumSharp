@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using NumSharp.Backends.Kernels;
+using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Backends.Iteration;
 
@@ -412,11 +415,25 @@ public abstract partial class NDExpr
         /// <inheritdoc/>
         protected override NDArray Compute(TensorEngine engine, NDArray[] operands)
         {
-            using var at = operands[0].astype(DType.Int64, order: 'C');
-            using var values = operands[1].copy();
-            var result = new NDArray(values.dtype, new Shape(_dims, copy: false), true, engine);
+            // Both operands are read in logical C order. Borrow dense inputs, including offset slices.
+            var indices = operands[0];
+            using var indexCopy = indices.Shape.IsContiguous && indices.typecode is NPTypeCode.Int32 or NPTypeCode.Int64
+                ? null : indices.astype(DType.Int64, order: 'C');
+            using var valueCopy = operands[1].Shape.IsContiguous ? null : operands[1].copy();
+            var at = indexCopy ?? indices;
+            var values = valueCopy ?? operands[1];
+            var shape = new Shape(_dims, copy: false);
+            // Windows gives a large zeroed table fresh pages on every step. When the batch is at least
+            // half the table, clear a pooled buffer once instead of faulting pages in random order.
+            // Sparse look-ups keep demand-zero pages, so untouched rows need no physical storage.
+            long bytes = checked(shape.size * values.dtypesize);
+            bool clear = !AlongLast && OsVirtualMemory.IsSupported && values.size >= shape.size / 2 &&
+                         bytes is >= OsVirtualMemory.ThresholdBytes and < SizeBucketedBufferPool.MaxPoolableBytes;
+            var result = new NDArray(values.dtype, shape, fillZeros: !clear, engine);
             try
             {
+                if (clear)
+                    result.Unsafe.Bytes().Clear();
                 switch (values.typecode)
                 {
                     case NPTypeCode.Double: Add<double>(result, at, values); break;
@@ -434,24 +451,49 @@ public abstract partial class NDExpr
             }
         }
 
-        // The adjoint of gather must sum repeated indices. The input buffers are dense copies.
-        private void Add<T>(NDArray result, NDArray at, NDArray values) where T : unmanaged, INumber<T>
+        // Like np.add.at, visit repeated indices in order. Only the columns within one row are independent.
+        [NDAnchored, MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private unsafe void Add<T>(NDArray result, NDArray at, NDArray values) where T : unmanaged, INumber<T>
         {
             long rows = AlongLast ? _dims[^1] : _dims[0];
-            long width = AlongLast ? 1 : _dims.Skip(1).Aggregate(1L, (x, y) => checked(x * y));
+            long width = 1;
+            for (int axis = 1; !AlongLast && axis < _dims.Length; axis++)
+                width = checked(width * _dims[axis]);
             long picksPerRow = AlongLast ? at.Shape.dimensions[^1] : 1;
-            if (checked(at.size * width) != values.size ||
-                (AlongLast && picksPerRow != 0 && checked(at.size / picksPerRow * rows) != result.size))
+            long count = at.size;
+            if (checked(count * width) != values.size ||
+                (AlongLast && picksPerRow != 0 && checked(count / picksPerRow * rows) != result.size))
                 throw new ArgumentException("Inconsistent gather gradient dimensions.");
-            for (long i = 0; i < at.size; i++)
+            if (count == 0)
+                return;
+
+            // The same contiguous add as np.add(out=...), including its scalar tail and NaN operand order.
+            // Pick and one-dimensional Take add just one value per index, so avoid a kernel call for each.
+            var type = values.typecode;
+            var addRow = width > 1 && DirectILKernelGenerator.Enabled
+                ? DirectILKernelGenerator.GetMixedTypeKernel(new MixedTypeKernelKey(type, type, type, BinaryOp.Add, ExecutionPath.SimdFull))
+                : null;
+            int* at32 = at.typecode == NPTypeCode.Int32 ? at.Unsafe.Pointer<int>() : null;
+            long* at64 = at32 == null ? at.Unsafe.Pointer<long>() : null;
+            T* source = values.Unsafe.Pointer<T>();
+            T* target = result.Unsafe.Pointer<T>();
+            for (long i = 0; i < count; i++, source += width)
             {
-                long index = at.GetAtIndex<long>(i);
+                long index = at32 != null ? at32[i] : at64[i];
                 long row = index < 0 ? index + rows : index;
                 if ((ulong)row >= (ulong)rows)
                     throw new IndexOutOfRangeException(FormattableString.Invariant($"index {index} is out of bounds for axis with size {rows}"));
-                long dest = AlongLast ? i / picksPerRow * rows + row : row * width;
-                for (long j = 0; j < width; j++)
-                    result.SetAtIndex<T>(result.GetAtIndex<T>(dest + j) + values.GetAtIndex<T>(i * width + j), dest + j);
+                T* dest = target + (AlongLast ? i / picksPerRow * rows + row : row * width);
+                if (addRow != null)
+                    addRow(dest, source, dest, null, null, null, 1, width);
+                else
+                {
+                    for (long j = 0; j < width; j++)
+                    {
+                        T value = source[j];
+                        dest[j] = T.IsNaN(value) ? value + value : dest[j] + value;
+                    }
+                }
             }
         }
     }
