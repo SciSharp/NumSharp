@@ -122,8 +122,13 @@ namespace NumSharp.Backends.Kernels
 #if NET8_0
             if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Int64 or NPTypeCode.UInt64 &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
-                System.Runtime.Intrinsics.X86.Avx2.IsSupported && !System.Runtime.Intrinsics.X86.Avx512DQ.VL.IsSupported)
-                return Int64Multiply.Kernel(key.Path);
+                System.Runtime.Intrinsics.X86.Sse2.IsSupported && !System.Runtime.Intrinsics.X86.Avx512DQ.VL.IsSupported &&
+                VectorBits is 128 or 256)
+            {
+                // A 128-bit preference can still allow the faster four-product AVX2 group.
+                int bits = System.Runtime.Intrinsics.X86.Avx2.IsSupported ? 256 : 128;
+                return GenerateDenseIntegerKernel(key, new DenseIntegerPlan(bits));
+            }
 #endif
             if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Byte or NPTypeCode.SByte &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
@@ -143,7 +148,9 @@ namespace NumSharp.Backends.Kernels
             if (key.Op is BinaryOp.Mod or BinaryOp.FloorDivide && key.IsSameType &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
                 DivisionSupported(key.ResultType))
-                return DivisionKernel(key.ResultType, key.Op == BinaryOp.Mod, key.Path);
+                return key.ResultType is NPTypeCode.Int32 or NPTypeCode.UInt32
+                    ? GenerateDenseIntegerKernel(key, Division32Plan(key.ResultType))
+                    : DivisionKernel(key.ResultType, key.Op == BinaryOp.Mod, key.Path);
 
             // f16 elementwise min/max family — the comparison is defined on the raw bit
             // pattern (sign-magnitude order), so (Half,Half)→Half maximum/minimum/fmax/fmin
@@ -220,7 +227,7 @@ namespace NumSharp.Backends.Kernels
             int resultSize = GetTypeSize(key.ResultType);
 
             // Can only use SIMD for same-type, supported types, and supported operations
-            // Mod doesn't have SIMD support (no Vector256 modulo operator)
+            // Dense integer division and remainder are dispatched before this general loop.
             bool canSimd = key.IsSameType && CanUseSimdBinary(key.Op, key.ResultType);
 
             if (canSimd)
@@ -245,7 +252,7 @@ namespace NumSharp.Backends.Kernels
             // BitwiseAnd, BitwiseOr, BitwiseXor use Vector256.BitwiseAnd/Or/Xor
             // Maximum/Minimum/FMax/FMin emit width-adaptive min/max (EmitVectorMinOrMax /
             //   EmitVectorFMinOrFMax) — float/double NaN-aware, integers bare hardware min/max.
-            // Mod requires scalar implementation
+            // The general vector body does not implement remainder.
             return op == BinaryOp.Add || op == BinaryOp.Subtract ||
                    op == BinaryOp.Multiply || op == BinaryOp.Divide ||
                    op == BinaryOp.BitwiseAnd || op == BinaryOp.BitwiseOr || op == BinaryOp.BitwiseXor ||

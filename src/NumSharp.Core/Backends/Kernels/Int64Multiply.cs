@@ -1,4 +1,3 @@
-using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -6,8 +5,25 @@ using System.Runtime.Intrinsics.X86;
 namespace NumSharp.Backends.Kernels;
 
 /// <summary>Signed and unsigned products have the same low 64 bits.</summary>
-internal static unsafe class Int64Multiply
+internal static class Int64Multiply
 {
+#if NET8_0
+    // SSE2 multiplies the even 32-bit lanes. Only the low product and the
+    // two cross products contribute to the low 64 bits of each result.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<ulong> Low(Vector128<ulong> a, Vector128<ulong> b)
+    {
+        var low = Sse2.Multiply(a.AsUInt32(), b.AsUInt32());
+        var cross = Sse2.Multiply(Sse2.ShiftRightLogical(a, 32).AsUInt32(), b.AsUInt32())
+                  + Sse2.Multiply(a.AsUInt32(), Sse2.ShiftRightLogical(b, 32).AsUInt32());
+        return low + Sse2.ShiftLeftLogical(cross, 32);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<long> Low(Vector128<long> a, Vector128<long> b)
+        => Low(a.AsUInt64(), b.AsUInt64()).AsInt64();
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Vector256<ulong> Low(Vector256<ulong> a, Vector256<ulong> b)
     {
@@ -35,42 +51,4 @@ internal static unsafe class Int64Multiply
     /// <returns>The products modulo 2^64.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Vector256<long> Low(Vector256<long> a, Vector256<long> b) => Low(a.AsUInt64(), b.AsUInt64()).AsInt64();
-
-#if NET8_0
-    internal static MixedTypeKernel Kernel(ExecutionPath path) => path switch
-    {
-        ExecutionPath.SimdFull => (a, b, dst, _, _, _, _, n) => Pairs((ulong*)a, (ulong*)b, (ulong*)dst, n),
-        ExecutionPath.SimdScalarLeft => (a, b, dst, _, _, _, _, n) => Scale((ulong*)b, (ulong*)a, (ulong*)dst, n),
-        ExecutionPath.SimdScalarRight => (a, b, dst, _, _, _, _, n) => Scale((ulong*)a, (ulong*)b, (ulong*)dst, n),
-        _ => throw new NotSupportedException()
-    };
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Pairs(ulong* a, ulong* b, ulong* dst, long n)
-    {
-        long i = 0;
-        for (; i <= n - 4; i += 4)
-            Low(Vector256.Load(a + i), Vector256.Load(b + i)).Store(dst + i);
-        for (; i < n; i++) dst[i] = unchecked(a[i] * b[i]);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Scale(ulong* a, ulong* scalar, ulong* dst, long n)
-    {
-        if (n == 0) return;
-        ulong factor = *scalar;
-        var scale = Vector256.Create(factor);
-        long i = 0;
-        if (factor == 2)
-            for (; i <= n - 4; i += 4)
-            {
-                var x = Vector256.Load(a + i);
-                (x + x).Store(dst + i);
-            }
-        else
-            for (; i <= n - 4; i += 4)
-                Low(Vector256.Load(a + i), scale).Store(dst + i);
-        for (; i < n; i++) dst[i] = unchecked(a[i] * factor);
-    }
-#endif
 }

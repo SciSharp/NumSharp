@@ -24,6 +24,16 @@ Execution paths:
 2. ScalarFull: both contiguous, a non-SIMD dtype (Decimal) → a scalar loop.
 3. General: strided or broadcast → coordinate-based iteration.
 
+`GenerateDenseIntegerKernel` emits the same-dtype loop for contiguous pairs and either scalar position. It snapshots
+the scalar once and handles the tail with the scalar emitter. `DenseIntegerPlan.InputBits` counts the input bits in
+a complete arithmetic group. The group can differ from the runtime's preferred vector width.
+- On .NET 8 x86 without AVX-512DQ.VL, the 64-bit product uses packed partial products on SSE2 or AVX2. A factor of
+  two selects addition before entering the loop. The shared operator cache also serves reversed and fused kernels.
+- For 32-bit floor division and remainder, AVX-512F widens eight inputs to doubles directly. AVX2 with FMA processes
+  two groups of four. Both keep the wider arithmetic when the runtime prefers narrower vectors. The four-input
+  fallback uses AVX or two SSE2 pairs. Without SSE4.1, signed division corrects truncation using the remainder.
+  Arm64 and disabled intrinsics keep scalar division. See `DenseIntegerKernelTests` for overflow, zeros and bounds.
+
 ## `ILKernelGenerator`: NDIter-driven per-chunk kernels
 
 `src/NumSharp.Core/Backends/Kernels/ILKernelGenerator*.cs` (the folder root, not `Direct/`): `np.where`, the flat and

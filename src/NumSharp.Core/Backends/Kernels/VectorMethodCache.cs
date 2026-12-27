@@ -463,7 +463,7 @@ namespace NumSharp.Backends.Kernels
                         return closed;
                 }
 
-            return Environment.Version.Major < 9 && simdBits == 256 && type is TypeCode.Int64 or TypeCode.UInt64
+            return Environment.Version.Major < 9 && simdBits is 128 or 256 && type is TypeCode.Int64 or TypeCode.UInt64
                 ? typeof(Int64Multiply).GetMethod(nameof(Int64Multiply.Low), BindingFlags.NonPublic | BindingFlags.Static, binder: null, types: new[] { V(simdBits, elem), V(simdBits, elem) }, modifiers: null)
                 : null;
         }

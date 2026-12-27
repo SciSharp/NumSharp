@@ -9,10 +9,14 @@ namespace NumSharp.Backends.Kernels;
 
 public static partial class DirectILKernelGenerator
 {
-    private static bool DivisionSupported(NPTypeCode type) => Avx2.IsSupported && Fma.IsSupported &&
-        type is NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char
-            or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64
-            or NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double;
+    private static bool DivisionSupported(NPTypeCode type) => type switch
+    {
+        NPTypeCode.Int32 or NPTypeCode.UInt32 => Division32Plan(type).InputBits != 0,
+        NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char
+            or NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double
+            => Avx2.IsSupported && Fma.IsSupported,
+        _ => false
+    };
 
     private static unsafe MixedTypeKernel DivisionKernel(NPTypeCode type, bool mod, ExecutionPath path)
     {
@@ -24,8 +28,6 @@ public static partial class DirectILKernelGenerator
             NPTypeCode.Byte => Integers<byte>(),
             NPTypeCode.Int16 => Integers<short>(),
             NPTypeCode.UInt16 or NPTypeCode.Char => Integers<ushort>(),
-            NPTypeCode.Int32 => Integers<int>(),
-            NPTypeCode.UInt32 => Integers<uint>(),
             NPTypeCode.Int64 => Integers<long>(),
             NPTypeCode.UInt64 => Integers<ulong>(),
             NPTypeCode.Half => (a, b, d, _, _, _, _, n) => HalfDivision((Half*)a, (Half*)b, (Half*)d, n, sa, sb, mod),
@@ -91,34 +93,6 @@ public static partial class DirectILKernelGenerator
         return Vector256.AndNot((value + offset).AsInt64() - bias, Vector256.Equals(b, Vector256<long>.Zero));
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<int> DivideDWords(Vector256<int> a, Vector256<int> b, bool signed, bool mod)
-    {
-        if (Avx512F.IsSupported)
-        {
-            var x = signed ? Avx512F.ConvertToVector512Double(a) : Avx512F.ConvertToVector512Double(a.AsUInt32());
-            var y = signed ? Avx512F.ConvertToVector512Double(b) : Avx512F.ConvertToVector512Double(b.AsUInt32());
-            var q = Avx512F.RoundScale(x / y, 1);
-            var value = mod ? Avx512F.FusedMultiplyAddNegated(q, y, x) : q;
-            var result = signed ? Avx512F.ConvertToVector256Int32WithTruncation(value)
-                : Avx512F.ConvertToVector256UInt32WithTruncation(value).AsInt32();
-            return Vector256.AndNot(result, Vector256.Equals(b, Vector256<int>.Zero));
-        }
-        if (signed)
-        {
-            var (al, ah) = Vector256.Widen(a);
-            var (bl, bh) = Vector256.Widen(b);
-            return Vector256.Narrow(DivideLongs(al, bl, mod), DivideLongs(ah, bh, mod));
-        }
-        else
-        {
-            var (al, ah) = Vector256.Widen(a.AsUInt32());
-            var (bl, bh) = Vector256.Widen(b.AsUInt32());
-            return Vector256.Narrow(DivideLongs(al.AsInt64(), bl.AsInt64(), mod),
-                DivideLongs(ah.AsInt64(), bh.AsInt64(), mod));
-        }
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static unsafe void IntegerDivision<T>(T* a, T* b, T* dst, long n, int sa, int sb, bool mod)
         where T : unmanaged, IBinaryInteger<T>
@@ -139,8 +113,6 @@ public static partial class DirectILKernelGenerator
                 if (Vector256.GreaterThanOrEqualAny(ax | ay, Vector256.Create(DivisionLimit))) break;
                 DivideLongs(x.AsInt64(), y.AsInt64(), mod).Store((long*)dst + i);
             }
-            else if (sizeof(T) == 4)
-                DivideDWords(x.AsInt32(), y.AsInt32(), signed, mod).Store((int*)dst + i);
             else if (sizeof(T) == 2)
                 DivideWords(x.AsInt16(), y.AsInt16(), signed, mod).Store((short*)dst + i);
             else
