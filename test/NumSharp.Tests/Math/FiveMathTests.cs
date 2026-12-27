@@ -13,6 +13,10 @@ namespace NumSharp.Tests.Math
         {
             // NumPy 2.5.4: atan2(0, -0) = pi, sign(-0) = +0. Only angle
             // quiets signaling NaNs. Cover both the vector body and the tail.
+            CheckBits(new ushort[] { 0, 1, 0x8000, 0x8001, 0x7e34, 0xfe34, 0x7c01, 0xfc02, 0xfc00, 0x7c00 },
+                new ushort[] { 0, 0, 0x4248, 0x4248, 0x7e34, 0xfe34, 0x7e01, 0xfe02, 0x4248, 0 },
+                new ushort[] { 0, 0x3c00, 0, 0xbc00, 0x7e34, 0xfe34, 0x7c01, 0xfc02, 0xbc00, 0x3c00 },
+                NPTypeCode.Half);
             CheckBits(new uint[] { 0, 1, 0x80000000, 0x80000001, 0x7fc01234, 0xffc0cafe,
                     0x7f800001, 0xff800002, 0xff800000, 0x7f800000 },
                 new uint[] { 0, 0, 0x40490fdb, 0x40490fdb, 0x7fc01234, 0xffc0cafe,

@@ -60,6 +60,9 @@ namespace NumSharp.Backends.Kernels
             // Specialized emitters for ops that can't be expressed as a single container call.
             switch (op)
             {
+                case UnaryOp.Sign:
+                    EmitVectorSign(il, new VectorLane(VectorBits, type), type);
+                    return;
                 // 'positive' is identity at every numeric dtype — the loaded vector already IS the
                 // result (same contract as EmitUnaryScalarOperation's Positive branch), so emit
                 // nothing: the SIMD loop becomes a pure load→store copy. This is what lets a strided

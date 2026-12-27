@@ -695,63 +695,19 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Emit sign operation with optimized bitwise implementation for integers.
-        /// For signed integers: sign(x) = (x >> (bits-1)) | ((-x) >> (bits-1) &amp; 1)
-        ///   This produces: -1 for negative, 0 for zero, 1 for positive
-        /// For unsigned integers: sign(x) = (x != 0) ? 1 : 0
-        /// For float/double: use Math.Sign/MathF.Sign with NaN handling
-        /// NumPy: sign(NaN) returns NaN, but .NET Math.Sign throws ArithmeticException.
+        /// Signed integers use (x > 0) - (x < 0), unsigned integers use x != 0.
+        /// Floating-point inputs preserve the exact NaN bits and map both zero signs to +0.
         /// </summary>
         private static void EmitSignCall(ILGenerator il, NPTypeCode type)
         {
             switch (type)
             {
                 case NPTypeCode.Single:
-                    {
-                        // NumPy: sign(NaN) = NaN. .NET MathF.Sign(NaN) throws.
-                        // Check for NaN first: if (float.IsNaN(x)) return x; else return MathF.Sign(x);
-                        var lblNotNaN = il.DefineLabel();
-                        var lblEnd = il.DefineLabel();
-
-                        il.Emit(OpCodes.Dup);  // duplicate for NaN check
-                        il.EmitCall(OpCodes.Call, CachedMethods.FloatIsNaN, null);
-                        il.Emit(OpCodes.Brfalse, lblNotNaN);
-
-                        // Is NaN - value is already on stack, jump to end
-                        il.Emit(OpCodes.Br, lblEnd);
-
-                        il.MarkLabel(lblNotNaN);
-                        // Not NaN - call MathF.Sign
-                        il.EmitCall(OpCodes.Call, CachedMethods.MathFSign, null);
-                        il.Emit(OpCodes.Conv_R4);
-
-                        il.MarkLabel(lblEnd);
-                    }
+                    il.EmitCall(OpCodes.Call, GetHelper(nameof(SignSingle)), null);
                     break;
-
                 case NPTypeCode.Double:
-                    {
-                        // NumPy: sign(NaN) = NaN. .NET Math.Sign(NaN) throws.
-                        // Check for NaN first: if (double.IsNaN(x)) return x; else return Math.Sign(x);
-                        var lblNotNaN = il.DefineLabel();
-                        var lblEnd = il.DefineLabel();
-
-                        il.Emit(OpCodes.Dup);  // duplicate for NaN check
-                        il.EmitCall(OpCodes.Call, CachedMethods.DoubleIsNaN, null);
-                        il.Emit(OpCodes.Brfalse, lblNotNaN);
-
-                        // Is NaN - value is already on stack, jump to end
-                        il.Emit(OpCodes.Br, lblEnd);
-
-                        il.MarkLabel(lblNotNaN);
-                        // Not NaN - call Math.Sign
-                        il.EmitCall(OpCodes.Call, CachedMethods.MathSignDouble, null);
-                        il.Emit(OpCodes.Conv_R8);
-
-                        il.MarkLabel(lblEnd);
-                    }
+                    il.EmitCall(OpCodes.Call, GetHelper(nameof(SignDouble)), null);
                     break;
-
                 case NPTypeCode.Decimal:
                     {
                         // Decimal has its own Sign method that returns int
@@ -772,133 +728,34 @@ namespace NumSharp.Backends.Kernels
                 case NPTypeCode.Char:
                     // For unsigned: sign(x) = (x != 0) ? 1 : 0
                     // Stack: x
-                    il.Emit(OpCodes.Ldc_I4_0);      // x, 0
+                    EmitLaneConstant(il, type == NPTypeCode.UInt64 ? typeof(long) : typeof(int), 0);
                     il.Emit(OpCodes.Cgt_Un);        // (x > 0) as 0 or 1
                     // Convert back to original type
                     EmitConvertFromInt(il, type);
                     break;
 
                 case NPTypeCode.SByte:
-                    // sign(x) = (x > 0) - (x < 0)
-                    // Stack: x
-                    {
-                        var locX = il.DeclareLocal(typeof(int));
-                        il.Emit(OpCodes.Stloc, locX);   // save x
-
-                        // (x > 0) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // x
-                        il.Emit(OpCodes.Ldc_I4_0);      // x, 0
-                        il.Emit(OpCodes.Cgt);           // (x > 0) as 0 or 1
-
-                        // (x < 0) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // (x>0), x
-                        il.Emit(OpCodes.Ldc_I4_0);      // (x>0), x, 0
-                        il.Emit(OpCodes.Clt);           // (x>0), (x<0)
-
-                        // result = (x > 0) - (x < 0)
-                        il.Emit(OpCodes.Sub);           // (x>0) - (x<0) = -1, 0, or 1
-                        il.Emit(OpCodes.Conv_I1);       // Convert to sbyte
-                    }
-                    break;
-
                 case NPTypeCode.Int16:
-                    // sign(x) = (x >> 15) | ((int)(-x) >> 31 & 1)
-                    // Simplified: (x > 0) - (x < 0)
-                    // Stack: x
-                    {
-                        var locX = il.DeclareLocal(typeof(int));
-                        il.Emit(OpCodes.Stloc, locX);   // save x
-
-                        // (x > 0) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // x
-                        il.Emit(OpCodes.Ldc_I4_0);      // x, 0
-                        il.Emit(OpCodes.Cgt);           // (x > 0) as 0 or 1
-
-                        // (x < 0) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // (x>0), x
-                        il.Emit(OpCodes.Ldc_I4_0);      // (x>0), x, 0
-                        il.Emit(OpCodes.Clt);           // (x>0), (x<0)
-
-                        // result = (x > 0) - (x < 0)
-                        il.Emit(OpCodes.Sub);           // (x>0) - (x<0) = -1, 0, or 1
-                        il.Emit(OpCodes.Conv_I2);       // Convert to short
-                    }
-                    break;
-
                 case NPTypeCode.Int32:
-                    // sign(x) = (x > 0) - (x < 0)
-                    // Stack: x
-                    {
-                        var locX = il.DeclareLocal(typeof(int));
-                        il.Emit(OpCodes.Stloc, locX);   // save x
-
-                        // (x > 0) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // x
-                        il.Emit(OpCodes.Ldc_I4_0);      // x, 0
-                        il.Emit(OpCodes.Cgt);           // (x > 0) as 0 or 1
-
-                        // (x < 0) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // (x>0), x
-                        il.Emit(OpCodes.Ldc_I4_0);      // (x>0), x, 0
-                        il.Emit(OpCodes.Clt);           // (x>0), (x<0)
-
-                        // result = (x > 0) - (x < 0)
-                        il.Emit(OpCodes.Sub);           // (x>0) - (x<0) = -1, 0, or 1
-                    }
-                    break;
-
                 case NPTypeCode.Int64:
-                    // sign(x) = (x > 0) - (x < 0)
-                    // Stack: x (as int64)
-                    {
-                        var locX = il.DeclareLocal(typeof(long));
-                        il.Emit(OpCodes.Stloc, locX);   // save x
-
-                        // (x > 0L) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // x
-                        il.Emit(OpCodes.Ldc_I8, 0L);    // x, 0L
-                        il.Emit(OpCodes.Cgt);           // (x > 0) as 0 or 1
-
-                        // (x < 0L) ? 1 : 0
-                        il.Emit(OpCodes.Ldloc, locX);   // (x>0), x
-                        il.Emit(OpCodes.Ldc_I8, 0L);    // (x>0), x, 0L
-                        il.Emit(OpCodes.Clt);           // (x>0), (x<0)
-
-                        // result = (x > 0) - (x < 0), then convert to long
-                        il.Emit(OpCodes.Sub);           // (x>0) - (x<0) = -1, 0, or 1 (as int32)
-                        il.Emit(OpCodes.Conv_I8);       // Convert to long
-                    }
+                {
+                    // Narrow values have already been sign-extended on the IL stack.
+                    Type stackType = type == NPTypeCode.Int64 ? typeof(long) : typeof(int);
+                    var x = il.DeclareLocal(stackType);
+                    il.Emit(OpCodes.Stloc, x);
+                    il.Emit(OpCodes.Ldloc, x);
+                    EmitLaneConstant(il, stackType, 0);
+                    il.Emit(OpCodes.Cgt);
+                    il.Emit(OpCodes.Ldloc, x);
+                    EmitLaneConstant(il, stackType, 0);
+                    il.Emit(OpCodes.Clt);
+                    il.Emit(OpCodes.Sub);
+                    EmitConvertFromInt(il, type);
                     break;
+                }
 
                 case NPTypeCode.Half:
-                    {
-                        // NumPy: sign(NaN) = NaN. Half.IsNaN check.
-                        var lblNotNaN = il.DefineLabel();
-                        var lblEnd = il.DefineLabel();
-
-                        // Store Half value
-                        var locX = il.DeclareLocal(typeof(Half));
-                        il.Emit(OpCodes.Stloc, locX);
-
-                        // Check for NaN
-                        il.Emit(OpCodes.Ldloc, locX);
-                        il.EmitCall(OpCodes.Call, CachedMethods.HalfIsNaN, null);
-                        il.Emit(OpCodes.Brfalse, lblNotNaN);
-
-                        // Is NaN - return NaN
-                        il.EmitCall(OpCodes.Call, CachedMethods.HalfNaN, null);
-                        il.Emit(OpCodes.Br, lblEnd);
-
-                        il.MarkLabel(lblNotNaN);
-                        // Convert to double, call Math.Sign, convert back to Half
-                        il.Emit(OpCodes.Ldloc, locX);
-                        il.EmitCall(OpCodes.Call, CachedMethods.HalfToDouble, null);
-                        il.EmitCall(OpCodes.Call, CachedMethods.MathSignDouble, null);
-                        il.Emit(OpCodes.Conv_R8);
-                        il.EmitCall(OpCodes.Call, CachedMethods.DoubleToHalf, null);
-
-                        il.MarkLabel(lblEnd);
-                    }
+                    il.EmitCall(OpCodes.Call, GetHelper(nameof(HalfSignHelper)), null);
                     break;
 
                 case NPTypeCode.Complex:

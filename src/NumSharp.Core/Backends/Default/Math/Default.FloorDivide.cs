@@ -31,6 +31,10 @@ namespace NumSharp.Backends
         /// <exception cref="IncorrectShapeException">The inputs do not broadcast together.</exception>
         public override NDArray FloorDivide(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs.GetTypeCode is NPTypeCode.Int32 or NPTypeCode.UInt32 &&
+                TryPlainBinary(lhs, rhs, BinaryOp.FloorDivide, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "floor_divide", lhs, rhs, @out, where);
 
             // floor_divide registers integer and float loops only (no '??->?', no complex): a bool or complex dtype=

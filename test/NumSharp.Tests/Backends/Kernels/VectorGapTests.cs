@@ -97,8 +97,13 @@ namespace NumSharp.Tests.Backends.Kernels
                          (typeof(long), Sse2.IsSupported && Environment.Version.Major < 9 ? typeof(Int64Multiply) : null), (typeof(ulong), Sse2.IsSupported && Environment.Version.Major < 9 ? typeof(Int64Multiply) : null),
                      })
             {
-                VectorMethodCache.Operator(256, type, "op_Multiply").DeclaringType.Should().Be(own ?? typeof(Vector256<>).MakeGenericType(type), "{0}", type.Name);
-                VectorMethodCache.MultiplyVectorVector(256, type).DeclaringType.Should().Be(own ?? typeof(Vector256), "{0}", type.Name);
+                foreach (int bits in new[] { 128, 256 })
+                {
+                    VectorMethodCache.Operator(bits, type, "op_Multiply").DeclaringType.Should().Be(
+                        own ?? VectorMethodCache.V(bits, type), "{0} at {1} bits", type.Name, bits);
+                    VectorMethodCache.MultiplyVectorVector(bits, type).DeclaringType.Should().Be(
+                        own ?? VectorMethodCache.Container(bits), "{0} at {1} bits", type.Name, bits);
+                }
             }
         }
 

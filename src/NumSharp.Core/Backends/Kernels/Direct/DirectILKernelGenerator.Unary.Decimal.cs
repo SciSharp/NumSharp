@@ -713,7 +713,7 @@ namespace NumSharp.Backends.Kernels
         /// every other value maps to ±1. Matches NumPy 2.4.2 byte-for-byte over all 65 536 f16 inputs
         /// (the previous form returned the canonical <c>Half.NaN</c>, which diverged on every NaN
         /// input — an excused-but-real difference now closed) and is bit-identical to the SIMD
-        /// <see cref="HalfSignContiguous"/> fast path.
+        /// <see cref="EmitVectorSign"/> fast path.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private static Half HalfSignHelper(Half value)
@@ -722,63 +722,7 @@ namespace NumSharp.Backends.Kernels
             ushort mag = (ushort)(bits & 0x7fff);
             if (mag > 0x7c00) return value;                     // NaN → input unchanged
             if (mag == 0) return Half.Zero;                     // ±0 → +0
-            return (bits & 0x8000) != 0 ? (Half)(-1.0) : (Half)1.0;
-        }
-
-        /// <summary>
-        /// Whole-array SIMD Half <c>sign</c> — the contiguous fast path (<see cref="UnaryKernel"/>
-        /// signature). np.sign on float16 is defined entirely on the bit pattern, so — unlike every
-        /// other Half math op — it needs <b>no</b> float32 round-trip and vectorizes directly over the
-        /// raw <c>ushort</c> lanes: 16 elements per <c>Vector256&lt;ushort&gt;</c> iteration, a
-        /// branchless <c>NaN → input</c> / <c>±0 → +0</c> / <c>±normal → ±1</c> select chain, scalar
-        /// tail via <see cref="HalfSignHelper"/>. This is the one degraded f16 op that can actually
-        /// beat NumPy (whose speed elsewhere comes from vectorized F16C conversions this runtime does
-        /// not expose): here there is nothing to convert. Byte-identical to NumPy 2.4.2 over all
-        /// 65 536 inputs. Falls back to the scalar helper when SIMD is unavailable.
-        /// </summary>
-        private static unsafe void HalfSignContiguous(
-            void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
-        {
-            ushort* pi = (ushort*)input;
-            ushort* po = (ushort*)output;
-            long n = totalSize;
-            long i = 0;
-
-            // Direct AVX2 (not the generic Vector256.* API): its unsigned ushort GreaterThan /
-            // ConditionalSelect did NOT lower to single instructions here — the kernel measured ~30×
-            // slower than these intrinsics. `mag` and 0x7c00 are both ≤ 0x7fff, so the signed
-            // CompareGreaterThan is sign-safe; BlendVariable selects per byte on all-ones/all-zeros
-            // lane masks. Same primitive style as the Cast.Half kernels.
-            if (Avx2.IsSupported)
-            {
-                var m7f  = Vector256.Create((short)0x7fff);
-                var m80  = Vector256.Create(unchecked((short)0x8000));
-                var vinf = Vector256.Create((short)0x7c00);              // f16 +inf; mag > it ⇒ NaN
-                var vp1  = Vector256.Create(unchecked((short)0x3c00));   // f16 +1
-                var vn1  = Vector256.Create(unchecked((short)0xbc00));   // f16 -1
-                var vz   = Vector256<short>.Zero;
-                for (; i + 16 <= n; i += 16)
-                {
-                    var b      = Avx.LoadVector256((short*)(pi + i));
-                    var mag    = Avx2.And(b, m7f);
-                    var isNan  = Avx2.CompareGreaterThan(mag, vinf);     // mag,vinf ≤ 0x7fff: sign-safe
-                    var isZero = Avx2.CompareEqual(mag, vz);
-                    var neg    = Avx2.CompareEqual(Avx2.And(b, m80), m80);
-                    var r = Avx2.BlendVariable(vp1.AsByte(), vn1.AsByte(), neg.AsByte());   // ±1
-                    r = Avx2.BlendVariable(r, vz.AsByte(), isZero.AsByte());                // ±0 → +0
-                    r = Avx2.BlendVariable(r, b.AsByte(), isNan.AsByte());                  // NaN → input
-                    Avx.Store((short*)(po + i), r.AsInt16());
-                }
-            }
-
-            for (; i < n; i++)
-            {
-                ushort bits = pi[i];
-                ushort mag = (ushort)(bits & 0x7fff);
-                po[i] = mag > 0x7c00 ? bits
-                      : mag == 0 ? (ushort)0
-                      : (bits & 0x8000) != 0 ? (ushort)0xbc00 : (ushort)0x3c00;
-            }
+            return BitConverter.UInt16BitsToHalf((ushort)((bits & 0x8000) | 0x3c00));
         }
 
         /// <summary>

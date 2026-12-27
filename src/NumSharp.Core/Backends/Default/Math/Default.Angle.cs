@@ -102,7 +102,7 @@ namespace NumSharp.Backends
                     dst[i] = Math.Atan2(src[i].Imaginary, src[i].Real);
             }
             else if (!zero)
-                Kernels.RealSign.Angle(input, (byte*)z.Address + shape.offset * z.dtypesize, result.Address, shape.size);
+                Kernels.DirectILKernelGenerator.RealAngle(input, (byte*)z.Address + shape.offset * z.dtypesize, result.Address, shape.size);
             GC.KeepAlive(z);
             return result;
         }

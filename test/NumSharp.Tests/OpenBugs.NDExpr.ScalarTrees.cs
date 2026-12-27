@@ -1,6 +1,7 @@
 using System;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
+using NumSharp.Utilities;
 using NumSharp.Tests.Backends.Iterators;
 
 namespace NumSharp.Tests
@@ -54,9 +55,8 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Regression pin (fixed 2026-12-23): one node without a vector body costs its own time, not the tree's. It is computed by
-        ///     the engine's loop for the function, and the nine operations around it stay in one vector kernel. A single Sign made the
-        ///     tree 17 times slower than computing it with np.sign and fusing the rest.
+        ///     Hypot uses its engine loop and leaves the surrounding polynomial in one
+        ///     vector kernel. Sign has a vector body and joins the polynomial itself.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception when the rest of the tree is not computed in
         ///     vectors, or for a wrong value.</exception>
@@ -70,9 +70,9 @@ namespace NumSharp.Tests
             NDArray Value(NDArray x, NDArray y, NDArray node) => np.add(np.evaluate((((0.21 * (NDExpr)x + 0.3) * x + 0.4) * x + 0.5) * x * y), node);
             using (new AssertionScope())
             {
-                ShouldRunAs("EV", "a float32 polynomial plus sign(y)", Around(x4, y4, NDExpr.Sign(y4)), () => Value(x4, y4, np.sign(y4)));
-                ShouldRunAs("EV", "a float32 polynomial plus hypot(x, y)", Around(x4, y4, NDExpr.Hypot(x4, y4)), () => Value(x4, y4, np.hypot(x4, y4)));
-                ShouldRunAs("EV", "a float64 polynomial plus sign(y)", Around(x8, y8, NDExpr.Sign(y8)), () => Value(x8, y8, np.sign(y8)));
+                ShouldRunAs("V", "a float32 polynomial plus sign(y)", Around(x4, y4, NDExpr.Sign(y4)), () => Value(x4, y4, np.sign(y4)));
+                ShouldRunAs(NDHypotMath.SimdAvailable ? "EV" : "sV", "a float32 polynomial plus hypot(x, y)", Around(x4, y4, NDExpr.Hypot(x4, y4)), () => Value(x4, y4, np.hypot(x4, y4)));
+                ShouldRunAs("V", "a float64 polynomial plus sign(y)", Around(x8, y8, NDExpr.Sign(y8)), () => Value(x8, y8, np.sign(y8)));
             }
         }
 

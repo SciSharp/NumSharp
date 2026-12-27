@@ -1379,27 +1379,18 @@ namespace NumSharp.Backends.Kernels
         /// same dtype set NumPy's npyv_loadn gathers. Other dtypes/widths keep
         /// the scalar-strided fallback.
         /// </summary>
+        internal static bool HasInnerLoopGather(NPTypeCode dtype)
+            => VectorBits == 256 && Avx2.IsSupported &&
+               dtype is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Single
+                     or NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Double;
+
         private static bool TryGetGatherSupport(NPTypeCode dtype, out GatherSupport support)
         {
             support = default;
-            if (VectorBits != 256 || !Avx2.IsSupported)
+            if (!HasInnerLoopGather(dtype))
                 return false;
 
-            Type clrType;
-            switch (dtype)
-            {
-                case NPTypeCode.Int32:
-                case NPTypeCode.UInt32:
-                case NPTypeCode.Single:
-                case NPTypeCode.Int64:
-                case NPTypeCode.UInt64:
-                case NPTypeCode.Double:
-                    clrType = GetClrType(dtype);
-                    break;
-                default:
-                    return false;
-            }
-
+            Type clrType = GetClrType(dtype);
             bool is32 = GetTypeSize(dtype) == 4;
             int lanes = is32 ? 8 : 4;
             Type idxVecType = is32 ? typeof(Vector256<int>) : typeof(Vector128<int>);
