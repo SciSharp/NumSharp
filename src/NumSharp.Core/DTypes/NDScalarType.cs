@@ -651,7 +651,7 @@ namespace NumSharp
         /// <returns>The descriptor.</returns>
         /// <exception cref="TypeError">This class is abstract (NumPy's per-class text).</exception>
         /// <exception cref="NotSupportedException">This class (or the NumPy class of this built-in class) has no NumSharp dtype.</exception>
-        public DType ToDescriptor()
+        internal DType ToDescriptor()
         {
             switch (_kind)
             {
@@ -778,7 +778,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="other">The candidate base; null is no class's base.</param>
         /// <returns>True when <paramref name="other"/> appears in this class's MRO.</returns>
-        public bool IsSubclassOf(NDScalarType other)
+        internal bool IsSubclassOf(NDScalarType other)
         {
             if (other is null)
                 return false;
@@ -828,7 +828,7 @@ namespace NumSharp
         ///     enum onto its underlying integer type; the exact-type check (<see cref="DTypeMeta.is_known_scalar_type"/>)
         ///     keeps an enum, which no dtype stores, out of the integer classes.
         /// </remarks>
-        public static NDScalarType OfElementType(Type type)
+        internal static NDScalarType OfElementType(Type type)
         {
             var meta = DTypeRegistry.FromScalarType(type);
             if (meta is null || meta._abstract || !meta.is_known_scalar_type(type))

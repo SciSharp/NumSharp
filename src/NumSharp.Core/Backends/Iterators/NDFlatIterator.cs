@@ -24,9 +24,11 @@ namespace NumSharp.Backends.Iteration
     {
         private readonly NDArray _view;
 
-        /// <summary>Iterate a borrowed view in C order. The caller keeps the view alive for the enumeration.</summary>
+        /// <summary>Iterate a borrowed view in C order. The caller keeps the view alive for the enumeration. Outside the library
+        ///     <see cref="np.Broadcast.iters"/> hands these out.</summary>
         /// <param name="broadcastView">An operand already broadcast to the target (result) shape.</param>
-        public NDFlatIterator(NDArray broadcastView)
+        /// <exception cref="System.ArgumentNullException"><paramref name="broadcastView"/> is null.</exception>
+        internal NDFlatIterator(NDArray broadcastView)
         {
             _view = broadcastView ?? throw new System.ArgumentNullException(nameof(broadcastView));
         }

@@ -327,6 +327,12 @@ namespace NumSharp.Tests.Creation
         // Object / iterator surface
         // ================================================================
 
+        /// <summary>The iterator refuses a missing view when it is built, not at the first element, where the stack no longer says who
+        ///     forgot it.</summary>
+        [TestMethod]
+        public void NDFlatIterator_WithoutAView_IsRefusedAtOnce()
+            => Assert.ThrowsExactly<ArgumentNullException>(() => new NumSharp.Backends.Iteration.NDFlatIterator(null));
+
         /// <summary>NDFlatIterator.size and the broadcast size agree; iters.Length == numiter == 2.</summary>
         [TestMethod]
         public void Iters_Size_And_Count()

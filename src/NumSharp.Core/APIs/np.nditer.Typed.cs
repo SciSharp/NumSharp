@@ -119,8 +119,16 @@ namespace NumSharp
             private readonly bool _writeable;
             private readonly NPY_ORDER _order;
 
-            /// <summary>Iterate by reference in the given order, using memory order by default.</summary>
-            public NDRefIter(NDArray op, bool writeable = false, char order = 'K')
+            /// <summary>Iterate by reference in the given order. A program outside the library calls <c>np.nditer&lt;T&gt;(op)</c>, which
+            ///     reads only and in memory order unless it is told otherwise.</summary>
+            /// <param name="op">The array, borrowed for the walk.</param>
+            /// <param name="writeable">Whether the references may be written through.</param>
+            /// <param name="order">NumPy's order letter, in either case: <c>C</c>, <c>F</c>, <c>A</c> or <c>K</c>.</param>
+            /// <exception cref="ArgumentNullException"><paramref name="op"/> is null.</exception>
+            /// <exception cref="ArgumentException"><paramref name="op"/> holds another type than <typeparamref name="T"/> (a reference
+            ///     cannot convert), or it is read-only and <paramref name="writeable"/> is set.</exception>
+            /// <exception cref="ValueError"><paramref name="order"/> is none of NumPy's four letters.</exception>
+            internal NDRefIter(NDArray op, bool writeable, char order)
             {
                 TypedIterHelpers.Validate<T>(op, writeable, nameof(op));
                 _op = op;
@@ -230,8 +238,17 @@ namespace NumSharp
             private readonly bool _writeable;
             private readonly NPY_ORDER _order;
 
-            /// <summary>Iterate contiguous spans in the given order. Each inner loop must have unit stride.</summary>
-            public NDChunkIter(NDArray op, bool writeable = false, char order = 'K')
+            /// <summary>Iterate contiguous spans in the given order. A program outside the library calls
+            ///     <c>np.nditer_chunks&lt;T&gt;(op)</c>. Each inner loop must have unit stride, which <see cref="GetEnumerator"/> checks and
+            ///     this constructor does not.</summary>
+            /// <param name="op">The array, borrowed for the walk.</param>
+            /// <param name="writeable">Whether the spans may be written through.</param>
+            /// <param name="order">NumPy's order letter, in either case: <c>C</c>, <c>F</c>, <c>A</c> or <c>K</c>.</param>
+            /// <exception cref="ArgumentNullException"><paramref name="op"/> is null.</exception>
+            /// <exception cref="ArgumentException"><paramref name="op"/> holds another type than <typeparamref name="T"/> (a reference
+            ///     cannot convert), or it is read-only and <paramref name="writeable"/> is set.</exception>
+            /// <exception cref="ValueError"><paramref name="order"/> is none of NumPy's four letters.</exception>
+            internal NDChunkIter(NDArray op, bool writeable, char order)
             {
                 TypedIterHelpers.Validate<T>(op, writeable, nameof(op));
                 _op = op;
