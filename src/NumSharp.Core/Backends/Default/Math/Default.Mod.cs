@@ -33,6 +33,10 @@ namespace NumSharp.Backends
         /// <exception cref="IncorrectShapeException">The inputs do not broadcast together.</exception>
         public override NDArray Mod(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs.GetTypeCode is NPTypeCode.Int32 or NPTypeCode.UInt32 &&
+                TryPlainBinary(lhs, rhs, BinaryOp.Mod, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "remainder", lhs, rhs, @out, where);
 
             // remainder registers integer and float loops only (no '??->?', no complex): a bool or complex dtype= request
