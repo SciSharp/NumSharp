@@ -298,7 +298,10 @@ Every operand layout and dtype pair runs the vector kernels, for the operators a
   rows is compared per call, instead of one call (and one scalar tail) per row. Above 2,048 bytes a row, or with fewer
   than 16 rows, the block's copy costs more than the calls it saves.
 - Kernels (`Direct/`): the comparison vector kernels (`EmitComparisonBroadcastSimdLoop` for array-against-scalar, with the
-  scalar broadcast once; four masks stored packed on AVX2 hosts, `EmitMasksToBools`, NumPy's `npyv_pack_b8_*`); complex128
+  scalar broadcast once). `EmitMasksToBools` packs four masks at the active width. At 256 bits AVX2 handles
+  packing directly. For 64-bit lanes at 128 or 512 bits BMI2 extraction is faster than three narrowing stages.
+  Other combinations use ordered narrowing.
+- Complex128 comparisons
   (`DirectILKernelGenerator.Comparison.Complex.cs`: four elements a step, two loads split into real and imaginary lanes
   with `vunpcklpd` / `vunpckhpd`, NumPy's `CLT` rule (a NaN in an imaginary part makes the ordered operators False), mask
   bits to bytes by `pdep` or integer arithmetic without BMI2; `>` is `<` with the operands exchanged, `!=` the complement

@@ -800,12 +800,12 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `FusedLoopSource.WatchedBody`, compares each vector with itself before storing it, and leaves one with a NaN and the next 31 to
   `VectorBody`), KEPT (the rest). A node that can make a NUMBER from a NaN's sign or payload (signbit, copysign, a call) must have
   `ShowsTheBitsOfANaN`, which is the default: a new node that doesn't overrides it, and is added to `NDEvaluateNaNTests`.
-- On a host where .NET uses 512-bit vectors by itself (Ice Lake and later, Zen 4 and 5) a formula with a bool operand or result has
-  a vector body like any other (`FusedBoolLanesAvailable`; element by element until 2026-12); only the mixed-width plan and float16
-  need 256 bits. `DOTNET_PreferredVectorBitWidth=512` reproduces such a host on any processor with AVX-512.
+- Fused float16 arithmetic carries raw ushort lanes at 128, 256 or 512 bits. Each arithmetic node widens,
+  computes and rounds back to float16 before its parent uses the result. The emitter selects the AVX2
+  helper where available or the portable 128-bit helper and combines the groups in lane order.
 - The fused kernel vectorizes under one of three plans (`NDExpr.Vector.cs`, `NDExprVectorPlan.TryPlan`): UNIFORM (one
   non-bool dtype W; a Boolean node rides as a `Vector<W>` lane mask), MIXED-WIDTH (no Boolean node; half-lane dtypes
-  widen exactly into the root's lane; 256-bit AVX2) and SAME-WIDTH (every non-bool dtype of one element size: each node
+  widen exactly into the root's lane at 128, 256 or 512 bits) and SAME-WIDTH (every non-bool dtype of one element size: each node
   computes at its own dtype, a mask crosses dtypes by reinterpretation — `Where(int64 >= 0, float64, 0)`). None of them has a
   value edge between two dtypes of one size (int64 → float64 rounds): such a tree is divided by the way of its nodes, as one
   with a function without a vector body is (above). An element kernel's `Where` BRANCHES (a random mask mispredicts half the

@@ -647,8 +647,8 @@ namespace NumSharp.Backends.Kernels
         ///     extract returns 64 bits: a 32-bit local would drop lanes 32-63.</item>
         ///     <item><b>No BMI2</b> (ARM, old x86): one shift-and-store per lane.</item>
         ///     </list>
-        ///     The 4×-unrolled loops store four masks together through <see cref="EmitMasksToBools"/>, which packs them on
-        ///     AVX2 hosts; this single-mask form serves their one-vector remainder loops and the other widths.
+        ///     The unrolled loops pass four masks to <see cref="EmitMasksToBools"/>. This single-mask form also serves
+        ///     the remainder and the cases where extracting lane bits costs less than narrowing.
         /// </remarks>
         private static void EmitMaskToBoolExtraction(ILGenerator il, NPTypeCode type,
             int vectorCount, LocalBuilder locI, LocalBuilder locMask)
@@ -774,16 +774,27 @@ namespace NumSharp.Backends.Kernels
         ///     saturating packs narrow the all-ones / all-zeros lanes to bytes, a permute undoes AVX2's per-128-bit-half
         ///     packing order, an AND with 1 makes the bytes 0/1, and one vector store writes them. Measured over 100K
         ///     elements against the per-vector PDEP store: float32 7.05 → 5.15 µs, float64 14.7 → 9.95 µs, int16 6.8 →
-        ///     3.8 µs. Every other case stores each mask through <see cref="EmitMaskToBoolExtraction"/>.
+        ///     3.8 µs. At other widths, narrow adjacent pairs in logical lane order. A partial batch
+        ///     still uses <see cref="EmitMaskToBoolExtraction"/>.
         /// </remarks>
         private static void EmitMasksToBools(ILGenerator il, NPTypeCode type, int vectorCount, LocalBuilder locI,
             LocalBuilder[] masks)
         {
             int laneBytes = type == NPTypeCode.Boolean ? 1 : GetTypeSize(type);
-            if (ComparisonPackIntrinsics.Available && masks.Length == 4 && laneBytes >= 2)
+            if (masks.Length == 4 && laneBytes >= 2)
             {
-                EmitPackedMasksToBools(il, type, laneBytes, vectorCount, locI, masks);
-                return;
+                if (ComparisonPackIntrinsics.Available)
+                {
+                    EmitPackedMasksToBools(il, type, laneBytes, vectorCount, locI, masks);
+                    return;
+                }
+                // With BMI2, extracting the few 64-bit lanes is faster than
+                // three stages of narrowing at 128 and 512 bits.
+                if (laneBytes != 8 || s_bmi2X64Pdep == null)
+                {
+                    EmitNarrowedMasks(il, type, laneBytes, vectorCount, locI, masks);
+                    return;
+                }
             }
 
             for (int n = 0; n < masks.Length; n++)
@@ -799,6 +810,50 @@ namespace NumSharp.Backends.Kernels
                 EmitMaskToBoolExtraction(il, type, vectorCount, locIOffset, masks[n]);
             }
         }
+
+        // A comparison lane is either all zero or all ones. Narrowing therefore
+        // preserves its truth value without signed conversion or saturation.
+        private static void EmitNarrowedMasks(ILGenerator il, NPTypeCode type, int laneBytes,
+            int lanes, LocalBuilder first, LocalBuilder[] masks)
+        {
+            int bits = VectorBits;
+            Type element = GetClrType(type);
+            Type unsigned = laneBytes == 2 ? typeof(ushort) : laneBytes == 4 ? typeof(uint) : typeof(ulong);
+
+            void Pair(int index)
+            {
+                for (int i = index; i < index + 2; i++)
+                {
+                    il.Emit(OpCodes.Ldloc, masks[i]);
+                    if (element != unsigned)
+                        il.EmitCall(OpCodes.Call, VectorMethodCache.As(bits, element, unsigned), null);
+                }
+                il.EmitCall(OpCodes.Call, VectorMethodCache.Narrow(bits, unsigned), null);
+            }
+
+            // Four masks produce two, one, or half a register of bool bytes.
+            for (int i = 0; i < 4; i += laneBytes == 2 ? 2 : 4)
+            {
+                Pair(i);
+                if (laneBytes != 2)
+                {
+                    Pair(i + 2);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.Narrow(bits,
+                        laneBytes == 4 ? typeof(ushort) : typeof(uint)), null);
+                }
+
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldloc, first);
+                if (i != 0)
+                {
+                    il.Emit(OpCodes.Ldc_I8, (long)i * lanes);
+                    il.Emit(OpCodes.Add);
+                }
+                il.Emit(OpCodes.Add);
+                EmitStoreMaskAsBool(il, laneBytes == 8 ? NPTypeCode.UInt16 : NPTypeCode.Byte);
+            }
+        }
+
 
         /// <summary>
         ///     The AVX2 packed store of four 256-bit masks (see <see cref="EmitMasksToBools"/>).
@@ -933,9 +988,8 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        ///     The AVX2 intrinsics <see cref="EmitPackedMasksToBools"/> calls, resolved once. <see cref="Available"/> is
-        ///     false on any host whose kernels are not 256-bit AVX2 (128-bit, AVX-512 and ARM hosts store each mask
-        ///     through <see cref="EmitMaskToBoolExtraction"/>), and the instance is then never built.
+        ///     Intrinsics for the AVX2 permutation schedule. Other widths use
+        ///     <see cref="EmitNarrowedMasks"/> and never resolve these handles.
         /// </summary>
         private sealed class ComparisonPackIntrinsics
         {
@@ -1149,8 +1203,8 @@ namespace NumSharp.Backends.Kernels
         /// <remarks>
         ///     The vector compare is the one the same-dtype <c>SimdFull</c> kernel uses (<see cref="EmitVectorComparison"/>):
         ///     ordered float compares, so a NaN lane is False except under <c>!=</c>, and bool lanes compared by truth value.
-        ///     The four masks of the unrolled body become result bytes through <see cref="EmitMasksToBools"/> (packed on
-        ///     AVX2 hosts), the remainder's single mask through <see cref="EmitMaskToBoolExtraction"/>. Each vector is a
+        ///     The four masks of the unrolled body become result bytes through <see cref="EmitMasksToBools"/> and
+        ///     the remainder's single mask through <see cref="EmitMaskToBoolExtraction"/>. Each vector is a
         ///     full load from a contiguous run, so the loops stop while a whole vector still fits and never read past the
         ///     array.
         /// </remarks>

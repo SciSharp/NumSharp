@@ -49,7 +49,7 @@ namespace NumSharp.Backends.Iteration
         internal const int SlotBytes = 16;
 
         /// <summary><c>BitConverter.HalfToUInt16Bits</c> — reinterprets a f16 parameter's <see cref="Half"/>
-        /// struct to its raw bits for the Vector256&lt;ushort&gt; lane a Half tree broadcasts (see <see cref="EmitPrologue"/>).</summary>
+        /// struct to its raw bits for the unsigned 16-bit lane a Half tree broadcasts (see <see cref="EmitPrologue"/>).</summary>
         private static readonly System.Reflection.MethodInfo s_halfToUInt16Bits =
             typeof(BitConverter).GetMethod(nameof(BitConverter.HalfToUInt16Bits), new[] { typeof(Half) })
             ?? throw new MissingMethodException(typeof(BitConverter).FullName, "HalfToUInt16Bits(Half)");
@@ -162,7 +162,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="lane">The vector body's lane dtype W (byte mode = Boolean); ignored without vector locals.</param>
         /// <param name="auxByteOffset">Byte offset of parameter slot 0 inside the aux block.</param>
         /// <param name="mixedWidth">P5.2 mixed-width mode: a non-lane parameter broadcasts at its OWN
-        /// dtype's partial container (<c>Vector128</c> for a half-lane dtype) instead of the lane's —
+        /// dtype's partial container instead of the lane's —
         /// the consuming node's edge widens it, exactly as for a streamed operand.</param>
         /// <param name="sameWidth">P5.3 same-width mode: a non-bool parameter other than the lane broadcasts at its
         /// OWN dtype at full width (its size is the lane's), the representation its streamed twin has; a bool
@@ -238,8 +238,7 @@ namespace NumSharp.Backends.Iteration
             // bit-identical. (No bool/Half parameters here: the mixed plan excludes both.)
             if (mixedWidth && t != lane)
             {
-                int bits = DirectILKernelGenerator.VectorBits * DirectILKernelGenerator.GetTypeSize(t)
-                           / DirectILKernelGenerator.GetTypeSize(lane);
+                int bits = DirectILKernelGenerator.MixedContainerBits(t, lane);
                 vector = il.DeclareLocal(VectorMethodCache.V(bits, DirectILKernelGenerator.GetClrType(t)));
                 il.Emit(OpCodes.Ldloc, value);
                 DirectILKernelGenerator.EmitVectorCreateAt(il, t, bits);
@@ -265,7 +264,7 @@ namespace NumSharp.Backends.Iteration
             vector = il.DeclareLocal(VectorMethodCache.V(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetSimdLaneType(lane)));
             if (lane == NPTypeCode.Half && t == NPTypeCode.Half)
             {
-                // A Half tree's lane is Vector256<ushort> of raw f16 bits; the scalar local is a
+                // A Half tree's lane is a vector of raw 16-bit values; the scalar local is a
                 // Half STRUCT, so reinterpret it to its ushort pattern before broadcasting.
                 il.Emit(OpCodes.Ldloc, value);
                 il.EmitCall(OpCodes.Call, s_halfToUInt16Bits, null);

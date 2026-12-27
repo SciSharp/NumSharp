@@ -31,7 +31,7 @@ using System.Runtime.Intrinsics.X86;
 //   then strips of 4 and of 1 vector (8 chains: the add's 4-5 cycle latency hidden even where
 //   the rows sit in L1 - 4 chains measured 0.93x on a float32 broadcast row of 1000, the plain
 //   block being throughput-bound there); then the columns left over: one masked vector held across the rows
-//   (AVX2, 32- and 64-bit lanes, as the plain block's masked tail), else scalar strips of four
+//   (32- and 64-bit lanes with masked memory operations, as the plain block's masked tail), else scalar strips of four
 //   columns, then one, held in registers across the rows through the scalar body (the 1- and
 //   2-byte lanes' short rows are all leftover columns at 16 / 32 lanes: one column per chain
 //   lost 0.61-0.76x, a second row-by-row pass 0.80-0.89x).
@@ -286,7 +286,7 @@ namespace NumSharp.Backends.Kernels
         /// (<see cref="StationaryBlockBytes"/>, <see cref="StationaryBlockMinRows"/>): strips of eight, then four, then one
         /// vector of columns, each loaded from the out once per block, run through the block's rows in order, stored once;
         /// then the columns left over — one masked vector held across the rows on a host with the plain block's masked tail
-        /// (AVX2, 32- and 64-bit lanes), else scalar strips of four columns, then one, held across the rows through the
+        /// (32- and 64-bit lanes with masked memory operations), else scalar strips of four columns, then one, held across the rows through the
         /// scalar body. Every pass of a compact block prefetches its columns of the next block on an x86 host
         /// (<see cref="StationaryPrefetchBlockBytes"/>).
         /// </summary>
@@ -566,8 +566,7 @@ namespace NumSharp.Backends.Kernels
 
                 // acc = MaskLoad(out + i·e) (| fill)
                 EmitRunElementAddr(il, locO, locI, 0, elemSize);
-                il.Emit(OpCodes.Ldloc, locMask);
-                il.EmitCall(OpCodes.Call, ms.MaskLoad, null);
+                ms.EmitLoad(il, locMask);
                 if (locFill != null)
                 {
                     il.Emit(OpCodes.Ldloc, locFill);
@@ -592,8 +591,7 @@ namespace NumSharp.Backends.Kernels
                 EmitStationaryPrefetch(il, locXr, locPf, 1, down: reversedRow);
                 il.Emit(OpCodes.Ldloc, acc[0]);
                 il.Emit(OpCodes.Ldloc, locXr);
-                il.Emit(OpCodes.Ldloc, locLoadMask);
-                il.EmitCall(OpCodes.Call, ms.MaskLoad, null);
+                ms.EmitLoad(il, locLoadMask);
                 if (reversedRow)
                     EmitReverseLanes(il, dtype, locControl);
                 if (locFill != null)
@@ -617,9 +615,7 @@ namespace NumSharp.Backends.Kernels
 
                 // MaskStore(out + i·e, mask, acc)
                 EmitRunElementAddr(il, locO, locI, 0, elemSize);
-                il.Emit(OpCodes.Ldloc, locMask);
-                il.Emit(OpCodes.Ldloc, acc[0]);
-                il.EmitCall(OpCodes.Call, ms.MaskStore, null);
+                ms.EmitStore(il, locMask, acc[0]);
             }
             else
             {

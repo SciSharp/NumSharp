@@ -298,6 +298,7 @@ namespace NumSharp.Backends.Kernels
             // FASTER than NumPy on strided shapes.
             GatherSupport gatherSupport = default;
             bool gatherPossible = simdPossible && TryGetGatherSupport(operandTypes[0], out gatherSupport);
+            bool simplePair = gatherPossible && nanOrderedOp is BinaryOp.Add or BinaryOp.Subtract;
 
             // ---- Reversed-run viability (InnerLoop.Reversed.cs; the variant kernel only). ----
             // A reversed operand (byte stride -elemSize) next to contiguous / broadcast ones loads
@@ -438,6 +439,16 @@ namespace NumSharp.Backends.Kernels
                 if (gatherPossible)
                 {
                     il.MarkLabel(lblTryGather);
+                    // An output that overlaps itself may be a running accumulator.
+                    // Check this before dispatching the broadcast gather stages.
+                    var separate = il.DefineLabel();
+                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
+                    il.Emit(OpCodes.Ldc_I8, (long)elemSize);
+                    il.Emit(OpCodes.Bge, separate);
+                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
+                    il.Emit(OpCodes.Ldc_I8, -(long)elemSize);
+                    il.Emit(OpCodes.Bgt, lblScalarStrided);
+                    il.MarkLabel(separate);
 
                     for (int op = 0; op < nIn; op++)
                     {
@@ -455,26 +466,38 @@ namespace NumSharp.Backends.Kernels
                         EmitGatherBroadcastPatternDispatch(il, operandTypes, strideLocals, vectorBody!, scalarBody,
                             gatherSupport, cacheKey, lblEnd);
 
-                    var lblGatherScatter = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldc_I8, (long)elemSize);
-                    il.Emit(OpCodes.Bne_Un, lblGatherScatter);
+                    // A single add/subtract cannot amortize two four-lane
+                    // integer gathers, or a gather followed by many scalar
+                    // extracts. Broadcast stages above only gather one input.
+                    bool int32 = outType is NPTypeCode.Int32 or NPTypeCode.UInt32;
+                    bool scalarPair = simplePair && int32 && gatherSupport.Lanes <= 4;
+                    bool scalarStores = simplePair && (int32 || gatherSupport.Lanes < 4 || gatherSupport.Join != null);
+                    if (!scalarPair)
+                    {
+                        var lblGatherScatter = il.DefineLabel();
+                        il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
+                        il.Emit(OpCodes.Ldc_I8, (long)elemSize);
+                        il.Emit(OpCodes.Bne_Un, scalarStores ? lblScalarStrided : lblGatherScatter);
 
-                    EmitSimdGatherLoop(il, operandTypes, ptrLocals, strideLocals,
-                        vectorBody!, scalarBody, gatherSupport, scatterOut: false);
-                    il.Emit(OpCodes.Br, lblEnd);
+                        EmitSimdGatherLoop(il, operandTypes, ptrLocals, strideLocals,
+                            vectorBody!, scalarBody, gatherSupport, scatterOut: false);
+                        il.Emit(OpCodes.Br, lblEnd);
 
-                    il.MarkLabel(lblGatherScatter);
-                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldc_I8, GatherStrideLimit);
-                    il.Emit(OpCodes.Bgt, lblScalarStrided);
-                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldc_I8, -GatherStrideLimit);
-                    il.Emit(OpCodes.Blt, lblScalarStrided);
+                        if (!scalarStores)
+                        {
+                            il.MarkLabel(lblGatherScatter);
+                            il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
+                            il.Emit(OpCodes.Ldc_I8, GatherStrideLimit);
+                            il.Emit(OpCodes.Bgt, lblScalarStrided);
+                            il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
+                            il.Emit(OpCodes.Ldc_I8, -GatherStrideLimit);
+                            il.Emit(OpCodes.Blt, lblScalarStrided);
 
-                    EmitSimdGatherLoop(il, operandTypes, ptrLocals, strideLocals,
-                        vectorBody!, scalarBody, gatherSupport, scatterOut: true);
-                    il.Emit(OpCodes.Br, lblEnd);
+                            EmitSimdGatherLoop(il, operandTypes, ptrLocals, strideLocals,
+                                vectorBody!, scalarBody, gatherSupport, scatterOut: true);
+                            il.Emit(OpCodes.Br, lblEnd);
+                        }
+                    }
                 }
 
                 il.MarkLabel(lblScalarStrided);
@@ -512,7 +535,7 @@ namespace NumSharp.Backends.Kernels
             }
 
             // Scalar strided fallback (always present).
-            EmitScalarStridedLoop(il, operandTypes, ptrLocals, strideLocals, scalarBody);
+            EmitScalarStridedLoop(il, operandTypes, ptrLocals, strideLocals, scalarBody, unroll: simplePair);
 
             il.MarkLabel(lblEnd);
             il.Emit(OpCodes.Ret);
@@ -1143,6 +1166,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="ptrLocals">Each operand's first-element pointer (read once, before the loop).</param>
         /// <param name="strideLocals">Each operand's byte stride.</param>
         /// <param name="scalarBody">Stack [input scalars…] → [result scalar].</param>
+        /// <param name="unroll">Emit four ordered steps per iteration for a cheap gather fallback.</param>
         /// <remarks>
         /// Each operand is read through a RUNNING pointer that advances by its stride after every element, not
         /// through <c>ptr + i·stride</c>: the JIT kept the multiply, one <c>imul</c> per operand per element, and a
@@ -1154,7 +1178,8 @@ namespace NumSharp.Backends.Kernels
             NPTypeCode[] operandTypes,
             LocalBuilder[] ptrLocals,
             LocalBuilder[] strideLocals,
-            Action<ILGenerator> scalarBody)
+            Action<ILGenerator> scalarBody,
+            bool unroll = false)
         {
             int nOp = operandTypes.Length;
             int nIn = nOp - 1;
@@ -1174,41 +1199,82 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldc_I8, 0L);
             il.Emit(OpCodes.Stloc, locI);
 
-            var lblLoop = il.DefineLabel();
-            var lblLoopEnd = il.DefineLabel();
-            il.MarkLabel(lblLoop);
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Bge, lblLoopEnd);
+            // Cheap binary strided loops can be limited by the loop counter.
+            // Keep all loads and stores ordered, including aliased reductions.
+            if (unroll)
+                EmitLoop(4);
+            EmitLoop(1);
 
-            // Load the inputs through their cursors, run the body, store through the output's cursor.
-            for (int op = 0; op < nIn; op++)
+            void EmitLoop(int count)
             {
-                il.Emit(OpCodes.Ldloc, cursors[op]);
-                EmitLoadIndirect(il, operandTypes[op]);
+                var loop = il.DefineLabel();
+                var end = il.DefineLabel();
+                il.MarkLabel(loop);
+                il.Emit(OpCodes.Ldloc, locI);
+                il.Emit(OpCodes.Ldarg_2);
+                if (count > 1)
+                {
+                    il.Emit(OpCodes.Ldc_I8, (long)count - 1);
+                    il.Emit(OpCodes.Sub);
+                }
+                il.Emit(OpCodes.Bge, end);
+                for (int i = 0; i < count; i += 2)
+                {
+                    EmitElement(second: false);
+                    if (count > 1)
+                        EmitElement(second: true);
+                    Advance(count > 1);
+                }
+                il.Emit(OpCodes.Ldloc, locI);
+                il.Emit(OpCodes.Ldc_I8, (long)count);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Stloc, locI);
+                il.Emit(OpCodes.Br, loop);
+                il.MarkLabel(end);
             }
-            scalarBody(il);
-            il.Emit(OpCodes.Stloc, locOutVal);
-            il.Emit(OpCodes.Ldloc, cursors[nIn]);
-            il.Emit(OpCodes.Ldloc, locOutVal);
-            EmitStoreIndirect(il, outType);
 
-            // cursor[op] += stride[op] — an add per operand (any ALU port) where the indexed form multiplied.
-            for (int op = 0; op < nOp; op++)
+            void Address(int op, bool second)
             {
                 il.Emit(OpCodes.Ldloc, cursors[op]);
+                if (!second) return;
                 il.Emit(OpCodes.Ldloc, strideLocals[op]);
                 il.Emit(OpCodes.Conv_I);
                 il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Stloc, cursors[op]);
             }
 
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, 1L);
-            il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Stloc, locI);
-            il.Emit(OpCodes.Br, lblLoop);
-            il.MarkLabel(lblLoopEnd);
+            void EmitElement(bool second)
+            {
+                // Load the inputs through their cursors, run the body, store through the output's cursor.
+                for (int op = 0; op < nIn; op++)
+                {
+                    Address(op, second);
+                    EmitLoadIndirect(il, operandTypes[op]);
+                }
+                scalarBody(il);
+                il.Emit(OpCodes.Stloc, locOutVal);
+                Address(nIn, second);
+                il.Emit(OpCodes.Ldloc, locOutVal);
+                EmitStoreIndirect(il, outType);
+            }
+
+            // Use [cursor + stride] for the second element of a pair. Advance
+            // the cursor only once per pair, with a scaled add.
+            void Advance(bool pair)
+            {
+                for (int op = 0; op < nOp; op++)
+                {
+                    il.Emit(OpCodes.Ldloc, cursors[op]);
+                    il.Emit(OpCodes.Ldloc, strideLocals[op]);
+                    il.Emit(OpCodes.Conv_I);
+                    if (pair)
+                    {
+                        il.Emit(OpCodes.Ldc_I4_1);
+                        il.Emit(OpCodes.Shl);
+                    }
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Stloc, cursors[op]);
+                }
+            }
         }
 
         /// <summary>
@@ -1343,82 +1409,73 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         internal const long GatherStrideLimit = int.MaxValue / 8;
 
-        /// <summary>Reflection handles for one dtype's gather emission.</summary>
-        private readonly struct GatherSupport
-        {
-            /// <summary>SIMD lanes per vector (8 for 32-bit dtypes, 4 for 64-bit at V256).</summary>
-            public readonly int Lanes;
+        // One logical vector may need two hardware gathers. Each group uses the
+        // same signed byte offsets relative to its own base, so the stride limit
+        // remains valid for a 512-bit body as well.
+        private readonly record struct GatherSupport(
+            int Lanes, int GroupLanes, MethodInfo IndexCreate, MethodInfo Gather,
+            MethodInfo GetElement, MethodInfo? Join);
 
-            /// <summary>Index vector CLR type (Vector256&lt;int&gt; or Vector128&lt;int&gt;).</summary>
-            public readonly Type IndexVectorType;
-
-            /// <summary><c>Vector{128|256}.Create(int×lanes)</c>.</summary>
-            public readonly MethodInfo IndexCreate;
-
-            /// <summary><c>Avx2.GatherVector256(T*, idx, scale)</c>.</summary>
-            public readonly MethodInfo Gather;
-
-            /// <summary><c>Vector256.GetElement&lt;T&gt;(vec, i)</c> for scatter stores.</summary>
-            public readonly MethodInfo GetElement;
-
-            public GatherSupport(int lanes, Type indexVectorType, MethodInfo indexCreate, MethodInfo gather, MethodInfo getElement)
-            {
-                Lanes = lanes;
-                IndexVectorType = indexVectorType;
-                IndexCreate = indexCreate;
-                Gather = gather;
-                GetElement = getElement;
-            }
-        }
-
-        /// <summary>
-        /// Whether <paramref name="dtype"/> can use the AVX2 hardware-gather
-        /// strided path on this machine. Requires the baked SIMD width to be
-        /// 256 (the gather output must match the Vector{W} the vectorBody
-        /// operates on) and a gather-capable element width (32/64-bit) — the
-        /// same dtype set NumPy's npyv_loadn gathers. Other dtypes/widths keep
-        /// the scalar-strided fallback.
-        /// </summary>
         private static bool TryGetGatherSupport(NPTypeCode dtype, out GatherSupport support)
         {
             support = default;
-            if (VectorBits != 256 || !Avx2.IsSupported)
+            if (!Avx2.IsSupported || VectorBits == 0 ||
+                dtype is not (NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Single
+                    or NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Double))
                 return false;
 
-            Type clrType;
-            switch (dtype)
-            {
-                case NPTypeCode.Int32:
-                case NPTypeCode.UInt32:
-                case NPTypeCode.Single:
-                case NPTypeCode.Int64:
-                case NPTypeCode.UInt64:
-                case NPTypeCode.Double:
-                    clrType = GetClrType(dtype);
-                    break;
-                default:
-                    return false;
-            }
+            var element = GetClrType(dtype);
+            int bits = Math.Min(VectorBits, 256);
+            int group = bits / (8 * GetTypeSize(dtype));
+            var indices = VectorMethodCache.CreateElements(Math.Max(128, group * 32), typeof(int));
+            string name = bits == 128 ? nameof(Avx2.GatherVector128) : nameof(Avx2.GatherVector256);
+            var gather = typeof(Avx2).GetMethod(name,
+                new[] { element.MakePointerType(), indices.ReturnType, typeof(byte) })
+                ?? throw new InvalidOperationException($"Avx2.{name}({element.Name}*) not found");
 
-            bool is32 = GetTypeSize(dtype) == 4;
-            int lanes = is32 ? 8 : 4;
-            Type idxVecType = is32 ? typeof(Vector256<int>) : typeof(Vector128<int>);
-
-            var idxArgTypes = new Type[lanes];
-            for (int i = 0; i < lanes; i++) idxArgTypes[i] = typeof(int);
-            MethodInfo idxCreate = (is32 ? typeof(Vector256) : typeof(Vector128))
-                .GetMethod("Create", idxArgTypes)
-                ?? throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture, $"Vector{(is32 ? 256 : 128)}.Create(int×{lanes}) not found"));
-
-            MethodInfo gather = typeof(Avx2).GetMethod(
-                    "GatherVector256",
-                    new[] { clrType.MakePointerType(), idxVecType, typeof(byte) })
-                ?? throw new InvalidOperationException($"Avx2.GatherVector256({clrType.Name}*) not found");
-
-            MethodInfo getElement = typeof(Vector256).GetMethod("GetElement")!.MakeGenericMethod(clrType);
-
-            support = new GatherSupport(lanes, idxVecType, idxCreate, gather, getElement);
+            support = new GatherSupport(GetVectorCount(dtype), group, indices, gather,
+                VectorMethodCache.GetElement(VectorBits, element),
+                bits == VectorBits ? null : VectorMethodCache.CreateFromHalves(VectorBits, element));
             return true;
+        }
+
+        private static LocalBuilder EmitGatherIndices(ILGenerator il, GatherSupport g, LocalBuilder stride)
+        {
+            var indices = il.DeclareLocal(g.IndexCreate.ReturnType);
+            var step = il.DeclareLocal(typeof(int));
+            il.Emit(OpCodes.Ldloc, stride);
+            il.Emit(OpCodes.Conv_I4);
+            il.Emit(OpCodes.Stloc, step);
+            // A 128-bit gather of two 64-bit values still takes four indices.
+            for (int k = 0; k < Math.Max(4, g.GroupLanes); k++)
+            {
+                if (k == 0 || k >= g.GroupLanes)
+                    il.Emit(OpCodes.Ldc_I4_0);
+                else
+                {
+                    il.Emit(OpCodes.Ldloc, step);
+                    if (k == 1) continue;
+                    il.Emit(OpCodes.Ldc_I4, k);
+                    il.Emit(OpCodes.Mul);
+                }
+            }
+            il.Emit(OpCodes.Call, g.IndexCreate);
+            il.Emit(OpCodes.Stloc, indices);
+            return indices;
+        }
+
+        private static void EmitGatherLoad(ILGenerator il, GatherSupport g, LocalBuilder pointer,
+            LocalBuilder stride, LocalBuilder indices, LocalBuilder i, long offset)
+        {
+            for (int first = 0; first < g.Lanes; first += g.GroupLanes)
+            {
+                EmitAddrIStridedOffset(il, pointer, i, offset + first, stride);
+                il.Emit(OpCodes.Ldloc, indices);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Call, g.Gather);
+            }
+            if (g.Join != null)
+                il.Emit(OpCodes.Call, g.Join);
         }
 
         /// <summary>
@@ -1507,35 +1564,9 @@ namespace NumSharp.Backends.Kernels
 
             // ── Hoist per-input index vectors: Create(0, s, 2s, …, (lanes-1)s). ──
             var idxLocals = new LocalBuilder[nIn];
-            var locSInt = il.DeclareLocal(typeof(int));
             for (int op = 0; op < nIn; op++)
-            {
-                if (locVScalar?[op] != null)
-                    continue;   // broadcast: pushed from its hoisted vector, never gathered
-                idxLocals[op] = il.DeclareLocal(g.IndexVectorType);
-                il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                il.Emit(OpCodes.Conv_I4); // guarded: |stride| ≤ GatherStrideLimit
-                il.Emit(OpCodes.Stloc, locSInt);
-                for (int k = 0; k < g.Lanes; k++)
-                {
-                    if (k == 0)
-                    {
-                        il.Emit(OpCodes.Ldc_I4_0);
-                    }
-                    else if (k == 1)
-                    {
-                        il.Emit(OpCodes.Ldloc, locSInt);
-                    }
-                    else
-                    {
-                        il.Emit(OpCodes.Ldloc, locSInt);
-                        il.Emit(OpCodes.Ldc_I4, k);
-                        il.Emit(OpCodes.Mul);
-                    }
-                }
-                il.Emit(OpCodes.Call, g.IndexCreate);
-                il.Emit(OpCodes.Stloc, idxLocals[op]);
-            }
+                if (locVScalar?[op] == null)
+                    idxLocals[op] = EmitGatherIndices(il, g, strideLocals[op]);
 
             var locI = il.DeclareLocal(typeof(long));
             var locUnrollEnd = il.DeclareLocal(typeof(long));
@@ -1655,10 +1686,7 @@ namespace NumSharp.Backends.Kernels
                     continue;
                 }
                 // base = ptr + (i + offset) * stride  (byte*)
-                EmitAddrIStridedOffset(il, ptrLocals[op], locI, offset, strideLocals[op]);
-                il.Emit(OpCodes.Ldloc, idxLocals[op]);
-                il.Emit(OpCodes.Ldc_I4_1); // scale = 1: indices are byte offsets
-                il.Emit(OpCodes.Call, g.Gather);
+                EmitGatherLoad(il, g, ptrLocals[op], strideLocals[op], idxLocals[op], locI, offset);
             }
 
             vectorBody(il);
@@ -1673,15 +1701,23 @@ namespace NumSharp.Backends.Kernels
             {
                 // Per-lane scatter: NumPy's npyv_storen shape (no AVX2 scatter
                 // instruction exists; compute is vectorized, stores are scalar).
-                il.Emit(OpCodes.Stloc, locOutVec!);
-                for (int k = 0; k < g.Lanes; k++)
-                {
-                    EmitAddrIStridedOffset(il, ptrLocals[nIn], locI, offset + k, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldloc, locOutVec!);
-                    il.Emit(OpCodes.Ldc_I4, k);
-                    il.Emit(OpCodes.Call, g.GetElement);
-                    EmitStoreIndirect(il, outType);
-                }
+                EmitGatherScatter(il, g, outType, locOutVec!, ptrLocals[nIn], strideLocals[nIn], locI, offset);
+            }
+        }
+
+        // AVX2 has no vector scatter. The operand pointer and byte stride
+        // are shared across all lanes of this result.
+        private static void EmitGatherScatter(ILGenerator il, GatherSupport g, NPTypeCode dtype, LocalBuilder result,
+            LocalBuilder pointer, LocalBuilder stride, LocalBuilder index, long offset)
+        {
+            il.Emit(OpCodes.Stloc, result);
+            for (int k = 0; k < g.Lanes; k++)
+            {
+                EmitAddrIStridedOffset(il, pointer, index, offset + k, stride);
+                il.Emit(OpCodes.Ldloc, result);
+                il.Emit(OpCodes.Ldc_I4, k);
+                il.Emit(OpCodes.Call, g.GetElement);
+                EmitStoreIndirect(il, dtype);
             }
         }
 

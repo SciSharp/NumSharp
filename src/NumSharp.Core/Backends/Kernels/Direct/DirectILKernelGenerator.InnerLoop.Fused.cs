@@ -24,7 +24,7 @@ using NumSharp.Backends.Iteration;
 //   * an operand of dtype W is loaded as Vector<W>; a BOOL operand (W != Boolean) is loaded
 //     as a Vector<W> LANE MASK (all-ones / zero per lane) through the np.where kernels'
 //     EmitInlineMaskCreation; a bool OUTPUT is a lane mask packed to one byte per lane.
-//     For a 2/4/8-byte W that expansion is an x86 sign-extend (SSE4.1 / AVX2), so on a host
+//     For a 2/4/8-byte W that expansion is an x86 sign-extend (SSE4.1 / AVX2 / AVX-512BW), so on a host
 //     without it (every ARM64 host) a tree with a bool INPUT takes the scalar shell —
 //     FusedBoolInputMasksAvailable. The output pack is portable and stays vectorized.
 //   * the vector body sees N vectors of the SAME CLR type (Vector<lane(W)>) and leaves one.
@@ -66,33 +66,64 @@ namespace NumSharp.Backends.Kernels
             => FusedBoolLanesAvailable && InlineMaskCreationSupported(VectorBits, GetTypeSize(laneType));
 
         /// <summary>
-        /// Whether the fused shell can vectorize a <b>float16</b> arithmetic tree. f16 has no BCL
-        /// vector arithmetic, so the lane rides as <c>Vector256&lt;ushort&gt;</c> (16 raw f16 patterns)
-        /// and each arithmetic node widens to two <c>Vector256&lt;float&gt;</c>, computes, and narrows
-        /// (RTNE) — <see cref="HalfArithVec256"/>, whose primitives are AVX2 / SSE4.1 256-bit. On a
-        /// 512-bit host (or without AVX2) a Half tree stays scalar (still correct), so this is exact.
+        /// Half nodes carry the raw bits in unsigned 16-bit lanes. Each node
+        /// rounds its own result, even in a chain of fused operations.
         /// </summary>
-        internal static bool FusedHalfArithAvailable => VectorBits == 256 && Avx2.IsSupported && Sse41.IsSupported;
+        internal static bool FusedHalfArithAvailable => VectorBits != 0;
+
+        internal static void EmitFusedHalfArithmetic(ILGenerator il, BinaryOp op)
+        {
+            // Split only at emission time. The memory loop and all neighbouring
+            // nodes continue to use full vectors, including on a 512-bit host.
+            int groupBits = Avx2.IsSupported && Sse41.IsSupported ? 256 : 128;
+            void Emit(int bits)
+            {
+                if (bits <= groupBits)
+                {
+                    il.Emit(OpCodes.Ldc_I4, (int)op);
+                    il.EmitCall(OpCodes.Call, GetHelper(bits == 128 ? nameof(HalfArithVec128) : nameof(HalfArithVec256)), null);
+                    return;
+                }
+
+                var type = typeof(ushort);
+                var a = il.DeclareLocal(VectorMethodCache.V(bits, type));
+                var b = il.DeclareLocal(a.LocalType);
+                il.Emit(OpCodes.Stloc, b);
+                il.Emit(OpCodes.Stloc, a);
+                for (int half = 0; half < 2; half++)
+                {
+                    var get = half == 0 ? VectorMethodCache.GetLower(bits, type) : VectorMethodCache.GetUpper(bits, type);
+                    il.Emit(OpCodes.Ldloc, a);
+                    il.EmitCall(OpCodes.Call, get, null);
+                    il.Emit(OpCodes.Ldloc, b);
+                    il.EmitCall(OpCodes.Call, get, null);
+                    Emit(bits / 2);
+                }
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(bits, type), null);
+            }
+
+            Emit(VectorBits);
+        }
 
         /// <summary>
-        /// Whether the fused shell can vectorize a MIXED-WIDTH tree (ndexpr-evaluate.md P5.2): the
-        /// lane is the ROOT dtype (the widest — NEP50 promotion never narrows), narrower operands
-        /// load PARTIAL vectors (<c>Vector128</c> for a half-lane dtype) and each node edge widens
-        /// exactly through the AVX/AVX2 <c>ConvertToVector256*</c> family. Those converters are
-        /// 128→256-bit x86 intrinsics, so the path is gated to a 256-bit AVX2 host exactly like
-        /// <see cref="FusedHalfArithAvailable"/> — elsewhere a mixed tree stays whole-tree scalar
-        /// (still correct, the pre-P5.2 behavior).
+        /// The widest dtype sets the number of logical lanes. Every narrower
+        /// operand has half its element size and widens exactly at the consumer.
         /// </summary>
-        internal static bool FusedMixedWidthAvailable => VectorBits == 256 && Avx2.IsSupported;
+        internal static bool FusedMixedWidthAvailable => VectorBits != 0;
+
+        // A 128-bit body only needs eight bytes of a half-width input. Keep it
+        // in the low half of a vector so narrow subexpressions can still use
+        // the usual vector operators. Only the active lanes may be read.
+        internal static int MixedContainerBits(NPTypeCode type, NPTypeCode lane)
+            => Math.Max(128, VectorBits * GetTypeSize(type) / GetTypeSize(lane));
 
         /// <summary>
         /// Whether the fused shell can run a vector body for these operands at lane dtype
         /// <paramref name="laneType"/>. Mirrors the NDExpr plan gate; re-checked here so a
         /// mismatched caller gets the scalar shell rather than malformed IL. With
         /// <paramref name="mixedWidth"/> the operands need not share the lane dtype — each must be
-        /// SIMD-capable at the lane's element count (its size equal to the lane's or exactly half,
-        /// so its partial container is a legal 128-bit load); bool operands are excluded (the mixed
-        /// plan keeps mask-carrying trees scalar in this increment).
+        /// SIMD-capable and have either the lane's element size or half that size.
+        /// The mixed-width plan excludes Boolean operands.
         /// </summary>
         /// <param name="operandTypes">The iterator operands' dtypes, <c>[inputs..., output]</c> — the LAST entry is the output.</param>
         /// <param name="laneType">The vector body's compute lane dtype W (Boolean = byte mode; the root dtype in mixed-width mode).</param>
@@ -149,9 +180,8 @@ namespace NumSharp.Backends.Kernels
 
             if (mixedWidth)
             {
-                // Lane = root dtype; every operand streams at its own dtype. The container rule
-                // (size == lane or exactly half) is what guarantees a partial load is exactly 16
-                // bytes — never an over-read — and every edge one V128→V256 widen.
+                // The input payload is a full or half register. The narrowest
+                // case reads exactly eight bytes into a 128-bit register.
                 if (!FusedMixedWidthAvailable || !CanUseSimd(laneType))
                     return false;
                 int laneSize = GetTypeSize(laneType);
@@ -264,7 +294,7 @@ namespace NumSharp.Backends.Kernels
             => sameWidth && opType != laneType && opType != NPTypeCode.Boolean;
 
         /// <summary>Stack: [] → [Vector&lt;lane&gt;] — the broadcast of one operand's single element
-        /// (in mixed-width mode, the operand's OWN container — <c>Vector128</c> for a half-lane dtype;
+        /// (in mixed-width mode, the operand's OWN container with the root's lane count;
         /// in same-width mode a non-lane operand's own dtype at full width).</summary>
         /// <param name="il">The kernel's IL generator.</param>
         /// <param name="opType">The operand's dtype.</param>
@@ -282,7 +312,7 @@ namespace NumSharp.Backends.Kernels
             {
                 il.Emit(OpCodes.Ldloc, ptr);
                 EmitLoadIndirect(il, opType);
-                EmitVectorCreateAt(il, opType, VectorBits * GetTypeSize(opType) / GetTypeSize(laneType));
+                EmitVectorCreateAt(il, opType, MixedContainerBits(opType, laneType));
                 return;
             }
 
@@ -296,14 +326,12 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
-            // A Half operand's lane is Vector256<ushort> of its raw f16 bits, so the broadcast reads the
-            // 2 bytes AS ushort (Ldind_U2) — EmitLoadIndirect(Half) would leave a Half struct, which
-            // Vector256.Create(ushort) can't consume.
+            // Broadcast the raw 16-bit pattern of a Half operand.
             if (opType == NPTypeCode.Half && laneType == NPTypeCode.Half)
             {
                 il.Emit(OpCodes.Ldloc, ptr);
                 il.Emit(OpCodes.Ldind_U2);
-                EmitVectorCreate(il, NPTypeCode.Half);   // Vector256.Create(ushort)
+                EmitVectorCreate(il, NPTypeCode.Half);
                 return;
             }
 
@@ -351,10 +379,18 @@ namespace NumSharp.Backends.Kernels
         {
             if (mixedWidth && opType != laneType)
             {
-                // Half-lane operand: exactly elemCount elements = one 16-byte Vector128 load (the
-                // viability gate's container rule), so the partial load never over-reads.
+                // A half-width operand contributes the same number of elements.
                 EmitAddrIPlusOffset(il, ptr, locI, offset, GetTypeSize(opType));
-                EmitVectorLoadAt(il, VectorBits * GetTypeSize(opType) / GetTypeSize(laneType), GetClrType(opType));
+                int payload = VectorBits * GetTypeSize(opType) / GetTypeSize(laneType);
+                if (payload == 64)
+                {
+                    il.Emit(OpCodes.Unaligned, (byte)1);
+                    il.Emit(OpCodes.Ldind_I8);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateScalar(128, typeof(ulong)), null);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(ulong), GetClrType(opType)), null);
+                }
+                else
+                    EmitVectorLoadAt(il, payload, GetClrType(opType));
             }
             else if (IsSameWidthOperand(sameWidth, opType, laneType))
             {
@@ -466,23 +502,51 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
-            if (size == 2 && VectorBits == 256)
+            if (size == 2)
             {
-                // Sixteen lanes: the halves packed with saturation, which keeps -1 and 0, into one 16-byte store.
-                var mask = il.DeclareLocal(VectorMethodCache.V(VectorBits, typeof(short)));
-                if (clr != typeof(short))
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, clr, typeof(short)), null);
-                il.Emit(OpCodes.Stloc, mask);
-                il.Emit(OpCodes.Ldloc, mask);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.GetLower(VectorBits, typeof(short)), null);
-                il.Emit(OpCodes.Ldloc, mask);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.GetUpper(VectorBits, typeof(short)), null);
-                il.EmitCall(OpCodes.Call, s_packWords, null);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(sbyte), typeof(byte)), null);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.One(128, typeof(byte)), null);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(128, "BitwiseAnd", typeof(byte), paramCount: 2), null);
-                il.Emit(OpCodes.Ldloc, locDst);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.Store(128, typeof(byte)), null);            // [v, ptr] → []
+                // Exactly half a register of bytes. Keep the single SSE2 pack
+                // for AVX2, and use ordered narrowing at the other widths.
+                int packedBits = Math.Max(128, VectorBits / 2);
+                bool saturate = VectorBits == 256 && Sse2.IsSupported;
+                var word = saturate ? typeof(short) : typeof(ushort);
+                if (clr != word)
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, clr, word), null);
+                if (VectorBits == 128)
+                    il.Emit(OpCodes.Dup);
+                else
+                {
+                    var mask = il.DeclareLocal(VectorMethodCache.V(VectorBits, word));
+                    il.Emit(OpCodes.Stloc, mask);
+                    il.Emit(OpCodes.Ldloc, mask);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.GetLower(VectorBits, word), null);
+                    il.Emit(OpCodes.Ldloc, mask);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.GetUpper(VectorBits, word), null);
+                }
+                if (saturate)
+                {
+                    il.EmitCall(OpCodes.Call, s_packWords, null);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(sbyte), typeof(byte)), null);
+                }
+                else
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.Narrow(packedBits, word), null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.One(packedBits, typeof(byte)), null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(packedBits, "BitwiseAnd", typeof(byte), paramCount: 2), null);
+                if (VectorBits == 128)
+                {
+                    var bytes = il.DeclareLocal(typeof(ulong));
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(byte), typeof(ulong)), null);
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.GetElement(128, typeof(ulong)), null);
+                    il.Emit(OpCodes.Stloc, bytes);
+                    il.Emit(OpCodes.Ldloc, locDst);
+                    il.Emit(OpCodes.Ldloc, bytes);
+                    il.Emit(OpCodes.Stind_I8);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldloc, locDst);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.Store(packedBits, typeof(byte)), null);
+                }
                 return;
             }
 

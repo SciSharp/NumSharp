@@ -170,16 +170,51 @@ namespace NumSharp.Backends.Iteration
 
         // ---- P5.2 mixed-width exact widening edges (ndexpr-evaluate.md Phase 5.2) --------------
         //
-        // In a mixed-width kernel every admitted non-lane dtype is exactly HALF the lane's size
-        // (the plan's container rule), so every edge is one Vector128 → Vector256 widen through the
-        // AVX/AVX2 ConvertToVector256* family. Each entry is bit-identical to the scalar body's
-        // EmitConvertTo for the same (from, to): integer widens sign/zero-extend exactly; int→float
-        // and float→double conversions are IEEE correctly-rounded in BOTH forms (and value-exact
-        // for every admitted pair except none — i4→f8, u4→f8, f4→f8, i2/u2→f4 all represent
-        // exactly); uint32→double takes the sign-bias trick because AVX2 has no vcvtudq2pd (the
-        // biased int convert and the +2^31 are both exact, so the composition equals conv.r.un).
-        // int64/uint64→double is deliberately ABSENT: it rounds and AVX2 has no vector form, so a
-        // same-size i8/u8→f8 edge keeps its whole tree scalar.
+        // The root sets the lane count. Narrow children hold that many values
+        // in a partial vector, including subexpressions and broadcast parameters.
+        // Retain the direct AVX2 conversions for the 256-bit path.
+        private static void EmitPortableWiden(ILGenerator il, NPTypeCode from, NPTypeCode to)
+        {
+            if (!HasWidenEdge(from, to))
+                throw new NotSupportedException($"No vector widening for {from} → {to}");
+
+            var input = DirectILKernelGenerator.GetClrType(from);
+            int bits = Bits;
+            // Direct conversion avoids a 64-bit integer intermediate on x86.
+            if (to == NPTypeCode.Double && ((bits == 128 && Sse2.IsSupported && from == NPTypeCode.Int32)
+                || (bits == 512 && Avx512F.IsSupported)))
+            {
+                var owner = bits == 128 ? typeof(Sse2) : typeof(Avx512F);
+                var method = X86Cvt(owner, $"ConvertToVector{bits}Double",
+                    VectorMethodCache.V(DirectILKernelGenerator.MixedContainerBits(from, to), input));
+                il.EmitCall(OpCodes.Call, method, null);
+                return;
+            }
+
+            if (bits > 128)
+            {
+                il.EmitCall(OpCodes.Call, VectorMethodCache.Zero(bits / 2, input), null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(bits, input), null);
+            }
+            var widen = VectorMethodCache.WidenLower(bits, input);
+            il.EmitCall(OpCodes.Call, widen, null);
+
+            // Widen unsigned values before interpreting them as signed inputs
+            // to the exact Int32→Single or Int64→Double conversions.
+            var widened = widen.ReturnType.GetGenericArguments()[0];
+            var target = to switch
+            {
+                NPTypeCode.Single => typeof(int),
+                NPTypeCode.Double when from != NPTypeCode.Single => typeof(long),
+                _ => DirectILKernelGenerator.GetClrType(to)
+            };
+            if (widened != target)
+                il.EmitCall(OpCodes.Call, VectorMethodCache.As(bits, widened, target), null);
+            if (to == NPTypeCode.Single)
+                il.EmitCall(OpCodes.Call, VectorMethodCache.ConvertToSingleFromInt32(bits), null);
+            else if (target == typeof(long) && to == NPTypeCode.Double)
+                il.EmitCall(OpCodes.Call, VectorMethodCache.ConvertToDoubleFromInt64(bits), null);
+        }
 
         private static MethodInfo X86Cvt(Type owner, string name, Type arg)
             => owner.GetMethod(name, new[] { arg })
@@ -225,17 +260,17 @@ namespace NumSharp.Backends.Iteration
         };
 
         /// <summary>
-        /// Mixed-width edge conversion: stack [Vector128&lt;from&gt;] → [Vector256&lt;to&gt;], the exact
-        /// widening of <see cref="HasWidenEdge"/>. Bit-identical to the scalar edge's
-        /// <c>EmitConvertTo(from, to)</c> for every lane — the vector==scalar contract every fused
-        /// path must keep (the metamorphic sweep compares the two byte for byte).
+        /// Convert a half-width child to one full vector of the consuming dtype.
+        /// All admitted conversions preserve the input value exactly.
         /// </summary>
-        /// <param name="il">The IL generator.</param>
-        /// <param name="from">The child's dtype (a half-lane dtype; its vector is 128-bit).</param>
-        /// <param name="to">The consuming node's dtype (the pair must satisfy <see cref="HasWidenEdge"/>).</param>
-        /// <exception cref="NotSupportedException">The pair has no exact vector widening (plan bug — TryPlanMixed admits only mapped edges).</exception>
         internal static void EmitWidenEdge(ILGenerator il, NPTypeCode from, NPTypeCode to)
         {
+            bool biasedUInt32 = Bits == 128 && Sse2.IsSupported && from == NPTypeCode.UInt32 && to == NPTypeCode.Double;
+            if (!biasedUInt32 && (Bits != 256 || !Avx2.IsSupported))
+            {
+                EmitPortableWiden(il, from, to);
+                return;
+            }
             switch (from, to)
             {
                 case (NPTypeCode.SByte, NPTypeCode.Int16):
@@ -299,12 +334,14 @@ namespace NumSharp.Backends.Iteration
                         VectorMethodCache.BinaryX86(128, "Xor", typeof(uint))
                         ?? VectorMethodCache.Generic(128, "Xor", typeof(uint), paramCount: 2), null);
                     il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(uint), typeof(int)), null);
-                    il.EmitCall(OpCodes.Call, s_cvtF64FromInt32, null);
+                    il.EmitCall(OpCodes.Call, Bits == 128
+                        ? X86Cvt(typeof(Sse2), nameof(Sse2.ConvertToVector128Double), typeof(Vector128<int>))
+                        : s_cvtF64FromInt32, null);
                     il.Emit(OpCodes.Ldc_R8, 2147483648.0);
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateBroadcast(256, typeof(double)), null);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateBroadcast(Bits, typeof(double)), null);
                     il.EmitCall(OpCodes.Call,
-                        VectorMethodCache.BinaryX86(256, "Add", typeof(double))
-                        ?? VectorMethodCache.Operator(256, typeof(double), "op_Addition"), null);
+                        VectorMethodCache.BinaryX86(Bits, "Add", typeof(double))
+                        ?? VectorMethodCache.Operator(Bits, typeof(double), "op_Addition"), null);
                     return;
                 }
                 default:
@@ -418,10 +455,8 @@ namespace NumSharp.Backends.Iteration
                 if (lane == NPTypeCode.Empty)
                     lane = NPTypeCode.Boolean;                       // byte mode
 
-                // f16 rides a widen-compute-narrow Vector256<ushort> lane (Phase 5.1): only PURE
-                // arithmetic vectorizes, on a 256-bit AVX2 host. Any comparison / where / min-max /
-                // transcendental / unary Half node returns false from CanEmitVectorV2 below, which
-                // keeps such a tree scalar — as does a non-256-bit host.
+                // Half uses raw 16-bit lanes at every width. The supported
+                // operations are checked per node by CanEmitVectorV2.
                 bool laneOk = lane == NPTypeCode.Boolean
                     || (lane == NPTypeCode.Half
                         ? DirectILKernelGenerator.FusedHalfArithAvailable
@@ -435,7 +470,7 @@ namespace NumSharp.Backends.Iteration
 
                     if (nodesUniform)
                     {
-                        // Bool INPUT masks / a bool OUTPUT pack go through the 128/256-bit shell helpers.
+                        // Bool INPUT masks / a bool OUTPUT pack go through the width-aware shell helpers.
                         bool boolIo = boolInput || (nodeTypes.TryGetValue(root, out var rootType) && rootType == NPTypeCode.Boolean);
                         if (lane != NPTypeCode.Boolean && boolIo && !DirectILKernelGenerator.FusedBoolLanesAvailable)
                             return false;
@@ -486,7 +521,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="sameWidth">Receives true on success.</param>
         /// <returns>True when the tree vectorizes under the same-width contract on this host.</returns>
         /// <remarks>
-        /// The bool gates are the uniform plan's: a bool input or output needs the 128/256-bit
+        /// The bool gates are the uniform plan's: a bool input or output needs the width-aware
         /// mask helpers, and a STREAMED bool input the x86 byte→lane expansion at W's size.
         /// </remarks>
         private static bool TryPlanSameWidth(
@@ -572,10 +607,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary>
         /// The P5.2 mixed-width plan ("lane groups"): the lane W is the ROOT dtype — the widest,
         /// since NEP50 promotion never narrows along a parent edge — and the group's element count
-        /// is one full <c>Vector&lt;W&gt;</c>. Every node computes at its OWN dtype in a container of
-        /// <c>elemCount·sizeof(dtype)</c> bytes, admitted only when that container is 128 or 256
-        /// bits (so half-lane dtypes ride <c>Vector128</c> and a partial load is exactly 16 bytes,
-        /// never an over-read), and every child→parent edge must be an exact vector widening
+        /// is one full vector of W. Each operand reads that many elements at
+        /// its own dtype. A half-width operand reads 8, 16 or 32 bytes and
+        /// every conversion must be an exact vector widening
         /// (<see cref="NDExprVec.HasWidenEdge"/>). This increment excludes Boolean anywhere (no mask
         /// widths to reconcile), Half/Decimal/Complex/Char (not SIMD lanes here), and admits only
         /// the node kinds <see cref="NDExpr.CanEmitVectorMixed"/> opts in (leaves + binary
@@ -612,9 +646,7 @@ namespace NumSharp.Backends.Iteration
                 var t = kv.Value;
                 if (t == rootType)
                     continue;
-                // The container rule: a node's vector is elemCount·sizeof(t) bytes, legal only at
-                // 128/256 bits — i.e. sizeof(t) equal to the lane's or exactly half. (A Boolean or
-                // non-SIMD dtype anywhere also declines: no bool masks, no Half/Decimal/Complex.)
+                // Only full- and half-width numeric inputs have a lane mapping here.
                 if (t == NPTypeCode.Boolean || !DirectILKernelGenerator.CanUseSimd(t))
                     return false;
                 int size = DirectILKernelGenerator.GetTypeSize(t);
@@ -823,9 +855,7 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class BinaryNode
     {
-        /// <summary>The float16 binary ops the fused vector path serves (<see cref="NDExprVec"/> /
-        /// <c>HalfArithVec256</c>): the widen-compute-narrow arithmetic four. Every other op keeps a
-        /// Half tree scalar.</summary>
+        /// <summary>Arithmetic nodes that widen and round back to Half at every step.</summary>
         private static bool IsHalfVectorArith(BinaryOp op)
             => op == BinaryOp.Add || op == BinaryOp.Subtract || op == BinaryOp.Multiply || op == BinaryOp.Divide;
 
@@ -835,7 +865,7 @@ namespace NumSharp.Backends.Iteration
             var my = types[this];
             if (my == NPTypeCode.Boolean)
                 return LogicalOp is not null;
-            // A float16 tree is the arithmetic four and copysign over Vector256<ushort>; every other function of two float16s is a
+            // A float16 tree is the arithmetic four and copysign over raw ushort lanes; every other function of two float16s is a
             // loop of the engine.
             if (lane == NPTypeCode.Half)
                 return my == NPTypeCode.Half && HasVectorBodyAt(my);
@@ -901,7 +931,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Mixed-width (P5.2): the arithmetic four and the bitwise three at this node's OWN dtype
-        /// (a half-lane node runs at <c>Vector128</c> so e.g. the int32 multiply of <c>i4*2+f8</c>
+        /// (a narrow node keeps its own dtype so e.g. the int32 multiply of <c>i4*2+f8</c>
         /// WRAPS at int32 exactly like the scalar body and NumPy's unfused sequence), each child
         /// edge an exact widening from the map. Mod/FloorDivide/ATan2 have no vector body
         /// (scalar-only, same as v2), Power what it has in a uniform tree; Min/Max ops live on MinMaxNode, which has not
@@ -929,7 +959,7 @@ namespace NumSharp.Backends.Iteration
         {
             var my = types[this];
             var ct = types[_child];
-            // Of the float16 functions only those that leave their operand as it is have a body over Vector256<ushort>: the
+            // Of the float16 functions only those that leave their operand as it is have a body over raw ushort lanes: the
             // others are the engine's tables and bit kernels. A bool beside float16s is a mask like beside any other lanes.
             if (my == NPTypeCode.Half || ct == NPTypeCode.Half)
                 return my == ct && IsIdentityAt(my);
@@ -998,7 +1028,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
-            // A comparison in a Half tree (its lane is the Vector256<ushort> f16 arithmetic lane) has
+            // A comparison in a Half tree (its lane is the raw ushort lanes f16 arithmetic lane) has
             // no vector body here — keep the whole tree scalar (Phase 5 is f16 arithmetic only).
             if (lane == NPTypeCode.Half)
                 return false;

@@ -489,7 +489,6 @@ namespace NumSharp.Backends.Kernels
         /// <param name="outerStrideLocals">Per-operand outer byte strides, the mask's last.</param>
         /// <param name="elemSize">The data element size in bytes.</param>
         /// <param name="ms">The lane-mask support for the output dtype.</param>
-        /// <param name="mw">The mask-word support (mask bytes → lane mask).</param>
         /// <param name="vectorBody">The op's vector body.</param>
         /// <param name="scalarBody">The op's scalar body.</param>
         /// <param name="byteMask">True: one mask byte per element; false: one per row.</param>
@@ -498,7 +497,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="lblEnd">The kernel's return label.</param>
         private static void Emit2DMaskedBroadcastPatternDispatch(
             ILGenerator il, NPTypeCode[] operandTypes, LocalBuilder[] ptrLocals, LocalBuilder[] innerStrideLocals,
-            LocalBuilder[] outerStrideLocals, int elemSize, MaskSupport ms, MaskWordSupport mw,
+            LocalBuilder[] outerStrideLocals, int elemSize, MaskSupport ms,
             Action<ILGenerator> vectorBody, Action<ILGenerator> scalarBody, bool byteMask,
             string cacheKey, Label lblScalar, Label lblEnd)
         {
@@ -509,13 +508,13 @@ namespace NumSharp.Backends.Kernels
             EmitBroadcastPatternSwitch(il, innerStrideLocals, nIn, elemSize, lblScalar, targets);
 
             il.MarkLabel(targets[0]);
-            Emit2DMaskedSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, new bool[nIn], elemSize, ms, mw, vectorBody, scalarBody, byteMask);
+            Emit2DMaskedSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, new bool[nIn], elemSize, ms, vectorBody, scalarBody, byteMask);
             il.Emit(OpCodes.Br, lblEnd);
 
             for (int p = 1; p < targets.Length; p++)
             {
                 il.MarkLabel(targets[p]);
-                var stage = Generate2DMaskedBroadcastStage(operandTypes, BroadcastPatternInputs(p, nIn), elemSize, ms, mw,
+                var stage = Generate2DMaskedBroadcastStage(operandTypes, BroadcastPatternInputs(p, nIn), elemSize, ms,
                     vectorBody, scalarBody, byteMask, $"ND2DMaskedLoop_{Sanitize(cacheKey)}_{(byteMask ? "m" : "r")}bp{p}");
                 EmitForwardToStage(il, stage, argCount: 5);
                 il.Emit(OpCodes.Br, lblEnd);
@@ -531,14 +530,13 @@ namespace NumSharp.Backends.Kernels
         /// <param name="isScalar">Per input: broadcast along the row (true) or a contiguous row (false).</param>
         /// <param name="elemSize">The data element size in bytes.</param>
         /// <param name="ms">The lane-mask support for the output dtype.</param>
-        /// <param name="mw">The mask-word support.</param>
         /// <param name="vectorBody">The op's vector body.</param>
         /// <param name="scalarBody">The op's scalar body.</param>
         /// <param name="byteMask">True: one mask byte per element; false: one per row.</param>
         /// <param name="name">The stage's method name.</param>
         /// <returns>The stage (compiled on its first call).</returns>
         private static DynamicMethod Generate2DMaskedBroadcastStage(
-            NPTypeCode[] operandTypes, bool[] isScalar, int elemSize, MaskSupport ms, MaskWordSupport mw,
+            NPTypeCode[] operandTypes, bool[] isScalar, int elemSize, MaskSupport ms,
             Action<ILGenerator> vectorBody, Action<ILGenerator> scalarBody, bool byteMask, string name)
         {
             var dm = new DynamicMethod(
@@ -559,7 +557,7 @@ namespace NumSharp.Backends.Kernels
             }
             EmitLoadDataPtrs2D(il, nAll, ptrLocals);
             EmitLoadStrideArray(il, Arg2DOuterStrides, nAll, outerStrideLocals);
-            Emit2DMaskedSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, isScalar, elemSize, ms, mw, vectorBody, scalarBody, byteMask);
+            Emit2DMaskedSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, isScalar, elemSize, ms, vectorBody, scalarBody, byteMask);
             il.Emit(OpCodes.Ret);
             return dm;
         }

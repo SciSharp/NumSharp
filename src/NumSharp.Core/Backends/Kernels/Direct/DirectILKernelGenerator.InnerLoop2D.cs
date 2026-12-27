@@ -69,15 +69,11 @@ using System.Runtime.Intrinsics.X86;
 // throughput-bound and lost to NumPy (0.4-0.5x at w=2/3), because NumPy's inner
 // loops finish their tail with a masked vector (npyv_load_tillz / npyv_store_till
 // = vmaskmovpd/vmaskmovps on AVX2). This kernel does the same for 32/64-bit lanes
-// on an AVX2 host with a 256-bit vector width: the lane mask is built ONCE per
-// call (GreaterThan(Create(tail), {0,1,2,…})) and the tail of every row is one
-// MaskLoad per C input → the same vectorBody → one MaskStore. Masked-off lanes
-// are never touched in memory (architecturally no fault), so a row end at the
-// end of a buffer is safe. Their register values are garbage the vectorBody
-// computes on and MaskStore discards; for INTEGER lanes they are filled with 1
-// after the load (a software Vector.Divide on a 0 lane would throw), float
-// lanes stay 0 (no exception class exists). Hosts without the mask ops (V128,
-// V512, non-x86) and 1/2-byte lanes keep the scalar tail.
+// on AVX (floating point) or AVX2 (integers). Build the lane mask once per call.
+// Masked loads and stores touch only active elements. Inactive integer inputs
+// become one before the operation, preventing division by zero. Floating
+// inputs stay zero. Hosts without masked memory operations and 1/2-byte
+// lanes keep the scalar tail.
 //
 // SCALAR-ONLY BLOCK
 // -----------------
@@ -163,99 +159,108 @@ namespace NumSharp.Backends.Kernels
 
         #endregion
 
-        #region Masked-tail support (AVX2 vmaskmov)
+        #region Masked-tail support
 
-        /// <summary>Reflection handles for one dtype's masked tail emission.</summary>
-        private readonly struct MaskSupport
+        // All row drivers use the same mask representation as the vector body.
+        // Masked-off integer inputs are filled with one to keep division safe.
+        private readonly record struct MaskSupport(
+            Type Element, int Lanes, bool Is32, MethodInfo MaskLoad, MethodInfo MaskStore,
+            MethodInfo MaskBroadcast, MethodInfo MaskElements, MethodInfo MaskGreaterThan,
+            MethodInfo? MaskAs, MethodInfo? One, MethodInfo? AndNot, MethodInfo? Or)
         {
-            /// <summary><c>Avx{2}.MaskLoad(T*, Vector256&lt;T&gt; mask)</c>.</summary>
-            public readonly MethodInfo MaskLoad;
-            /// <summary><c>Avx{2}.MaskStore(T*, Vector256&lt;T&gt; mask, Vector256&lt;T&gt; source)</c>.</summary>
-            public readonly MethodInfo MaskStore;
-            /// <summary><c>Vector256.Create(M value)</c> broadcast for the mask lane type M (int or long).</summary>
-            public readonly MethodInfo MaskBroadcast;
-            /// <summary><c>Vector256.Create(M e0, …, M e_{lanes-1})</c> — the lane-index vector.</summary>
-            public readonly MethodInfo MaskElements;
-            /// <summary><c>Vector256.GreaterThan(Vector256&lt;M&gt;, Vector256&lt;M&gt;)</c>.</summary>
-            public readonly MethodInfo MaskGreaterThan;
-            /// <summary><c>Vector256.As&lt;M,T&gt;</c>, or null when the lane type IS the mask type.</summary>
-            public readonly MethodInfo? MaskAs;
-            /// <summary>Integer lanes only: <c>Vector256&lt;T&gt;.One</c> getter (null for float lanes).</summary>
-            public readonly MethodInfo? One;
-            /// <summary>Integer lanes only: <c>Vector256.AndNot(V, V)</c> (null for float lanes).</summary>
-            public readonly MethodInfo? AndNot;
-            /// <summary>Integer lanes only: <c>Vector256&lt;T&gt;.op_BitwiseOr</c> (null for float lanes).</summary>
-            public readonly MethodInfo? Or;
-            /// <summary>Lanes per vector (8 for 32-bit lanes, 4 for 64-bit).</summary>
-            public readonly int Lanes;
-            /// <summary>True for 32-bit lanes (mask built as int), false for 64-bit (long).</summary>
-            public readonly bool Is32;
+            // .NET 8 exposes masked memory operations up to 256 bits. Split only
+            // the memory access and leave arithmetic and the fill mask full-width.
+            private bool Split => VectorBits == 512 && MaskLoad.DeclaringType != typeof(Avx512F);
 
-            public MaskSupport(MethodInfo maskLoad, MethodInfo maskStore, MethodInfo maskBroadcast, MethodInfo maskElements,
-                MethodInfo maskGreaterThan, MethodInfo? maskAs, MethodInfo? one, MethodInfo? andNot, MethodInfo? or, int lanes, bool is32)
+            // Stack on entry: the base address. Even a partial vector must never
+            // read or write disabled lanes, which can lie beyond a guard page.
+            public void EmitLoad(ILGenerator il, LocalBuilder mask)
             {
-                MaskLoad = maskLoad; MaskStore = maskStore; MaskBroadcast = maskBroadcast; MaskElements = maskElements;
-                MaskGreaterThan = maskGreaterThan; MaskAs = maskAs; One = one; AndNot = andNot; Or = or; Lanes = lanes; Is32 = is32;
+                if (!Split)
+                {
+                    il.Emit(OpCodes.Ldloc, mask);
+                    if (VectorBits == 512)
+                        il.EmitCall(OpCodes.Call, VectorMethodCache.Zero(512, Element), null);
+                    il.EmitCall(OpCodes.Call, MaskLoad, null);
+                    return;
+                }
+
+                EmitHalves(il, mask, null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(512, Element), null);
+            }
+
+            public void EmitStore(ILGenerator il, LocalBuilder mask, LocalBuilder value)
+            {
+                if (Split)
+                {
+                    EmitHalves(il, mask, value);
+                    return;
+                }
+                il.Emit(OpCodes.Ldloc, mask);
+                il.Emit(OpCodes.Ldloc, value);
+                il.EmitCall(OpCodes.Call, MaskStore, null);
+            }
+
+            private void EmitHalves(ILGenerator il, LocalBuilder mask, LocalBuilder? value)
+            {
+                var address = il.DeclareLocal(typeof(nint));
+                il.Emit(OpCodes.Stloc, address);
+                for (int half = 0; half < 2; half++)
+                {
+                    var get = half == 0 ? VectorMethodCache.GetLower(512, Element)
+                                        : VectorMethodCache.GetUpper(512, Element);
+                    il.Emit(OpCodes.Ldloc, address);
+                    if (half != 0)
+                    {
+                        il.Emit(OpCodes.Ldc_I4, 32);
+                        il.Emit(OpCodes.Add);
+                    }
+                    il.Emit(OpCodes.Ldloc, mask);
+                    il.EmitCall(OpCodes.Call, get, null);
+                    if (value != null)
+                    {
+                        il.Emit(OpCodes.Ldloc, value);
+                        il.EmitCall(OpCodes.Call, get, null);
+                    }
+                    il.EmitCall(OpCodes.Call, value == null ? MaskLoad : MaskStore, null);
+                }
             }
         }
 
-        /// <summary>
-        /// Whether <paramref name="dtype"/> can finish a row with an AVX2 masked vector on this
-        /// machine: the baked SIMD width must be 256 (the mask ops are Vector256) and the lane
-        /// must be a 32/64-bit type — the same set NumPy's <c>npyv_load_tillz</c>/<c>store_till</c>
-        /// cover. Other dtypes/widths keep the scalar tail.
-        /// </summary>
         private static bool TryGetMaskSupport(NPTypeCode dtype, out MaskSupport support)
         {
             support = default;
-            if (VectorBits != 256 || !Avx2.IsSupported)
+            bool integer = dtype is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64;
+            if (VectorBits == 0 || (integer ? !Avx2.IsSupported : !Avx.IsSupported) ||
+                (!integer && dtype is not (NPTypeCode.Single or NPTypeCode.Double)))
                 return false;
 
-            Type clr;
-            bool integer;
-            switch (dtype)
-            {
-                case NPTypeCode.Int32:
-                case NPTypeCode.UInt32:
-                case NPTypeCode.Int64:
-                case NPTypeCode.UInt64:
-                    clr = GetClrType(dtype);
-                    integer = true;
-                    break;
-                case NPTypeCode.Single:
-                case NPTypeCode.Double:
-                    clr = GetClrType(dtype);
-                    integer = false;
-                    break;
-                default:
-                    return false;
-            }
-
+            var clr = GetClrType(dtype);
             bool is32 = GetTypeSize(dtype) == 4;
-            int lanes = is32 ? 8 : 4;
             Type maskElem = is32 ? typeof(int) : typeof(long);
             Type owner = integer ? typeof(Avx2) : typeof(Avx);
-            Type vecT = typeof(Vector256<>).MakeGenericType(clr);
+            int bits = VectorBits;
+#if NET10_0_OR_GREATER
+            if (bits == 512 && Avx512F.IsSupported)
+                owner = typeof(Avx512F);
+#endif
+            int memoryBits = owner == typeof(Avx512F) ? 512 : Math.Min(bits, 256);
+            Type vector = VectorMethodCache.V(memoryBits, clr);
+            Type pointer = clr.MakePointerType();
+            Type[] storeArgs = { pointer, vector, vector };
+            var load = owner.GetMethod("MaskLoad", memoryBits == 512 ? storeArgs : new[] { pointer, vector })
+                ?? throw new MissingMethodException(owner.Name, "MaskLoad");
+            var store = owner.GetMethod("MaskStore", storeArgs)
+                ?? throw new MissingMethodException(owner.Name, "MaskStore");
 
-            MethodInfo maskLoad = owner.GetMethod("MaskLoad", new[] { clr.MakePointerType(), vecT })
-                ?? throw new InvalidOperationException($"{owner.Name}.MaskLoad({clr.Name}*) not found");
-            MethodInfo maskStore = owner.GetMethod("MaskStore", new[] { clr.MakePointerType(), vecT, vecT })
-                ?? throw new InvalidOperationException($"{owner.Name}.MaskStore({clr.Name}*) not found");
-
-            MethodInfo bcast = VectorMethodCache.CreateBroadcast(256, maskElem);
-            MethodInfo elems = VectorMethodCache.CreateElements(256, maskElem);
-            MethodInfo gt = VectorMethodCache.GreaterThan(256, maskElem);
-            MethodInfo? asM = clr == maskElem ? null : VectorMethodCache.As(256, maskElem, clr);
-
-            MethodInfo? one = null, andNot = null, or = null;
-            if (integer)
-            {
-                one = VectorMethodCache.One(256, clr);
-                andNot = VectorMethodCache.Generic(256, "AndNot", clr, paramCount: 2);
-                or = VectorMethodCache.Operator(256, clr, "op_BitwiseOr");
-            }
-
-            support = new MaskSupport(maskLoad, maskStore, bcast, elems, gt, asM, one, andNot, or, lanes, is32);
+            support = new MaskSupport(clr, GetVectorCount(dtype), is32, load, store,
+                VectorMethodCache.CreateBroadcast(bits, maskElem),
+                VectorMethodCache.CreateElements(bits, maskElem),
+                VectorMethodCache.GreaterThan(bits, maskElem),
+                clr == maskElem ? null : VectorMethodCache.As(bits, maskElem, clr),
+                integer ? VectorMethodCache.One(bits, clr) : null,
+                integer ? VectorMethodCache.Generic(bits, "AndNot", clr, paramCount: 2) : null,
+                integer ? VectorMethodCache.Operator(bits, clr, "op_BitwiseOr") : null);
             return true;
         }
 
@@ -428,6 +433,17 @@ namespace NumSharp.Backends.Kernels
                     il.Emit(OpCodes.Br, lblSC);
 
                     il.MarkLabel(lblCC);
+                    // With two contiguous inputs and fewer than a quarter of the
+                    // lanes live, a native AVX-512 masked integer store per row
+                    // was slower on large arrays of three-column rows. Use the
+                    // scalar block for these short rows, once per block.
+                    if (operandTypes[0] is NPTypeCode.Int32 or NPTypeCode.UInt32 &&
+                        TryGetMaskSupport(operandTypes[0], out var mask) && mask.MaskStore.DeclaringType == typeof(Avx512F))
+                    {
+                        EmitLdarg(il, Arg2DInnerCount);
+                        il.Emit(OpCodes.Ldc_I8, (long)mask.Lanes / 4);
+                        il.Emit(OpCodes.Blt, lblScalar);
+                    }
                     Emit2DSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, new[] { false, false }, vectorBody!, scalarBody);
                     il.Emit(OpCodes.Br, lblEnd);
 
@@ -581,7 +597,9 @@ namespace NumSharp.Backends.Kernels
             var laneClr = GetSimdLaneType(outType);
             var vecType = VectorMethodCache.V(VectorBits, laneClr);
 
-            bool masked = TryGetMaskSupport(outType, out var ms) && ms.Lanes == vectorCount;
+            // A two-lane vector leaves at most one unmasked element. A scalar
+            // load and store are cheaper there. A where= group still needs its mask.
+            bool masked = TryGetMaskSupport(outType, out var ms) && ms.Lanes == vectorCount && vectorCount > 2;
 
             var ctx = new Simd2DContext
             {
@@ -952,8 +970,7 @@ namespace NumSharp.Backends.Kernels
                         Emit2DRowAddr(il, ctx.PtrLocals[op], null, -lowest, ctx.ElemSize);
                     if (masked)
                     {
-                        il.Emit(OpCodes.Ldloc, ctx.LocRevMask!);
-                        il.EmitCall(OpCodes.Call, ctx.Mask.MaskLoad, null);
+                        ctx.Mask.EmitLoad(il, ctx.LocRevMask!);
                     }
                     else
                     {
@@ -970,8 +987,7 @@ namespace NumSharp.Backends.Kernels
                 Emit2DRowAddr(il, ctx.PtrLocals[op], locI, offset, ctx.ElemSize);
                 if (masked)
                 {
-                    il.Emit(OpCodes.Ldloc, ctx.LocMask!);
-                    il.EmitCall(OpCodes.Call, ctx.Mask.MaskLoad, null);
+                    ctx.Mask.EmitLoad(il, ctx.LocMask!);
                     if (ctx.LocFill != null)
                     {
                         il.Emit(OpCodes.Ldloc, ctx.LocFill);
@@ -990,9 +1006,7 @@ namespace NumSharp.Backends.Kernels
             {
                 il.Emit(OpCodes.Stloc, ctx.LocOutVec!);
                 Emit2DRowAddr(il, ctx.PtrLocals[nIn], locI, offset, ctx.ElemSize);
-                il.Emit(OpCodes.Ldloc, ctx.LocMask!);
-                il.Emit(OpCodes.Ldloc, ctx.LocOutVec!);
-                il.EmitCall(OpCodes.Call, ctx.Mask.MaskStore, null);
+                ctx.Mask.EmitStore(il, ctx.LocMask!, ctx.LocOutVec!);
             }
             else
             {

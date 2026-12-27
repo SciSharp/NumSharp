@@ -176,6 +176,11 @@ namespace NumSharp.Backends.Kernels
                 return false;
             if (!CanUseSimd(key.InputType))
                 return false;
+            // The existing floating fold groups four 256-bit vectors. A new width
+            // changes rounding, zero ties and NaN priority. Only integer folds
+            // can adopt a different lane count without changing those results.
+            if (VectorBits != 256 && key.InputType is NPTypeCode.Single or NPTypeCode.Double)
+                return false;
             return key.Op == ReductionOp.Sum || key.Op == ReductionOp.Max ||
                    key.Op == ReductionOp.Min || key.Op == ReductionOp.Prod;
         }
@@ -213,36 +218,14 @@ namespace NumSharp.Backends.Kernels
 
             // byteStride (long for addressing, int for the index vector).
             var locBS = il.DeclareLocal(typeof(long));
-            var locBSInt = il.DeclareLocal(typeof(int));
             il.Emit(OpCodes.Ldloc, locStride0);
             il.Emit(OpCodes.Ldc_I8, (long)inputSize);
             il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Dup);
             il.Emit(OpCodes.Stloc, locBS);
-            il.Emit(OpCodes.Conv_I4);
-            il.Emit(OpCodes.Stloc, locBSInt);
-
-            // idx = Create(0, bs, 2bs, …, (lanes-1)·bs)
-            var locIdx = il.DeclareLocal(g.IndexVectorType);
-            for (int k = 0; k < g.Lanes; k++)
-            {
-                if (k == 0)
-                {
-                    il.Emit(OpCodes.Ldc_I4_0);
-                }
-                else if (k == 1)
-                {
-                    il.Emit(OpCodes.Ldloc, locBSInt);
-                }
-                else
-                {
-                    il.Emit(OpCodes.Ldloc, locBSInt);
-                    il.Emit(OpCodes.Ldc_I4, k);
-                    il.Emit(OpCodes.Mul);
-                }
-            }
-            il.Emit(OpCodes.Call, g.IndexCreate);
-            il.Emit(OpCodes.Stloc, locIdx);
+            var locIdx = EmitGatherIndices(il, g, locBS);
+            var input = il.DeclareLocal(typeof(nint));
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Stloc, input);
 
             // 4 vector accumulators = identity.
             var vectorType = GetVectorType(GetClrType(key.InputType));
@@ -270,20 +253,7 @@ namespace NumSharp.Backends.Kernels
             {
                 // acc[k] = acc[k] OP gather(input + (i + k·lanes) · byteStride)
                 il.Emit(OpCodes.Ldloc, locAcc[k]);
-                il.Emit(OpCodes.Ldarg_0); // input
-                il.Emit(OpCodes.Ldloc, locI);
-                if (k != 0)
-                {
-                    il.Emit(OpCodes.Ldc_I8, lanes * k);
-                    il.Emit(OpCodes.Add);
-                }
-                il.Emit(OpCodes.Ldloc, locBS);
-                il.Emit(OpCodes.Mul);
-                il.Emit(OpCodes.Conv_I);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Ldloc, locIdx);
-                il.Emit(OpCodes.Ldc_I4_1); // scale = 1 (byte offsets)
-                il.Emit(OpCodes.Call, g.Gather);
+                EmitGatherLoad(il, g, input, locBS, locIdx, locI, lanes * k);
                 EmitVectorBinaryReductionOp(il, key.Op, key.InputType);
                 il.Emit(OpCodes.Stloc, locAcc[k]);
             }

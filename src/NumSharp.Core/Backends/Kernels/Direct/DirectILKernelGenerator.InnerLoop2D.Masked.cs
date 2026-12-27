@@ -1,9 +1,8 @@
 using System;
 using System.Collections.Concurrent;
-using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
 // DirectILKernelGenerator.InnerLoop2D.Masked.cs — the where= form of the 2-D block kernel
@@ -27,12 +26,12 @@ using System.Runtime.Intrinsics.X86;
 // array read as "non-zero = write". The kernel loops the outer axis itself and picks
 // the mask mode ONCE per call from the mask's inner byte stride:
 //   • 1  — a mask byte per element (the ordinary where= array): every vector group
-//          builds its lane mask from the mask bytes (pmovzx bytes → 32/64-bit lanes,
+//          builds its lane mask from the mask bytes (expand to 32/64-bit lanes,
 //          compare against zero) and runs the SAME masked load / vector body /
 //          masked store the unmasked kernel uses for its sub-vector tails, so a
 //          masked-off element is never read for its lane's sake nor written. The
 //          row tail (innerCount % lanes, or the whole row when it is shorter than a
-//          vector) ANDs that with the hoisted tail mask. Integer masked-off lanes are
+//          vector) zero-pads the last mask. Integer masked-off lanes are
 //          filled with 1 (a software divide on a 0 lane would throw), as the tail
 //          path already does.
 //   • 0  — one mask byte per row (a (rows,1) broadcast mask): the row is gated as a
@@ -42,9 +41,8 @@ using System.Runtime.Intrinsics.X86;
 // Inputs broadcast along the row (S) are dispatched per C/S pattern under each mask
 // mode: unary and binary inline, three or more inputs the all-C block inline and every
 // other pattern as a stage of its own (DirectILKernelGenerator.InnerLoop.BroadcastPatterns.cs).
-// The mask bytes of a full group are one 8-byte (32-bit lanes) or 4-byte (64-bit
-// lanes) load; a TAIL group assembles its word from exactly `tail` bytes, so the
-// kernel never reads past the end of the mask array.
+// Each full group reads one byte per lane. Short groups assemble the active
+// bytes in a register and zero the unused high bytes.
 //
 // SCOPE / GATING (NDIterRef.Is2DMaskedElementwiseShape / TryExecute2DMasked)
 // --------------------------------------------------------------------------
@@ -113,50 +111,6 @@ namespace NumSharp.Backends.Kernels
             return kernel;
         }
 
-        /// <summary>Reflection handles for turning mask BYTES into a 256-bit lane mask.</summary>
-        private readonly struct MaskWordSupport
-        {
-            /// <summary>The word holding one group's mask bytes: long (8 × 32-bit lanes) or int (4 × 64-bit lanes).</summary>
-            public readonly Type WordType;
-            /// <summary><c>Vector128.CreateScalarUnsafe(word)</c>.</summary>
-            public readonly MethodInfo CreateScalarUnsafe;
-            /// <summary><c>Vector128.As&lt;word, byte&gt;</c>.</summary>
-            public readonly MethodInfo AsByte;
-            /// <summary><c>Avx2.ConvertToVector256Int32/Int64(Vector128&lt;byte&gt;)</c> — zero-extending widen.</summary>
-            public readonly MethodInfo Widen;
-            /// <summary><c>Vector256&lt;M&gt;.Zero</c> getter for the mask lane type.</summary>
-            public readonly MethodInfo ZeroM;
-            /// <summary><c>Vector256&lt;M&gt;.op_BitwiseAnd</c>.</summary>
-            public readonly MethodInfo AndM;
-
-            public MaskWordSupport(Type wordType, MethodInfo createScalarUnsafe, MethodInfo asByte, MethodInfo widen, MethodInfo zeroM, MethodInfo andM)
-            {
-                WordType = wordType; CreateScalarUnsafe = createScalarUnsafe; AsByte = asByte; Widen = widen; ZeroM = zeroM; AndM = andM;
-            }
-        }
-
-        private static bool TryGetMaskWordSupport(in MaskSupport ms, out MaskWordSupport support)
-        {
-            support = default;
-            if (!Avx2.IsSupported)
-                return false;
-            Type word = ms.Is32 ? typeof(long) : typeof(int);
-            Type maskElem = ms.Is32 ? typeof(int) : typeof(long);
-            var create = typeof(Vector128).GetMethod("CreateScalarUnsafe", new[] { word });
-            var widen = typeof(Avx2).GetMethod(ms.Is32 ? "ConvertToVector256Int32" : "ConvertToVector256Int64", new[] { typeof(Vector128<byte>) });
-            if (create == null || widen == null)
-                return false;
-            support = new MaskWordSupport(
-                word,
-                create,
-                VectorMethodCache.As(128, word, typeof(byte)),
-                widen,
-                VectorMethodCache.Zero(256, maskElem),
-                VectorMethodCache.Operator(256, maskElem, "op_BitwiseAnd"));
-            return true;
-        }
-
-        /// <summary>Everything one masked 2-D block instantiation shares between its emitters.</summary>
         private sealed class Masked2DContext
         {
             public NPTypeCode[] OperandTypes = null!;      // data operands (inputs then output)
@@ -169,13 +123,9 @@ namespace NumSharp.Backends.Kernels
             public int ElemSize;
             public long Lanes;
             public MaskSupport Mask;
-            public MaskWordSupport Word;
             public LocalBuilder LocI = null!, LocOuter = null!, LocVectorEnd = null!, LocTail = null!;
-            public LocalBuilder LocTailMaskM = null!;      // Vector256<M>: lane < tail
-            public LocalBuilder LocTailMaskT = null!;      // the same as Vector256<T>
-            public LocalBuilder LocDynM = null!, LocDynT = null!, LocOutVec = null!;
+            public LocalBuilder LocTailMaskT = null!, LocDynT = null!, LocOutVec = null!;
             public LocalBuilder? LocFill;                   // integer lanes: 1 in every masked-off lane of the CURRENT mask
-            public LocalBuilder LocWord = null!, LocK = null!;
             public LocalBuilder?[] LocVScalar = null!;
             public LocalBuilder?[] LocScalarVal = null!;
             public int MaskIndex => OperandTypes.Length;
@@ -231,12 +181,11 @@ namespace NumSharp.Backends.Kernels
 
             NPTypeCode outType = operandTypes[nIn];
             MaskSupport ms = default;
-            MaskWordSupport mw = default;
             bool simdPossible = vectorBody != null
                                 && CanSimdAllOperands(operandTypes)
                                 && TryGetMaskSupport(outType, out ms)
                                 && ms.Lanes == GetVectorCount(outType)
-                                && TryGetMaskWordSupport(ms, out mw);
+                                && InlineMaskCreationSupported(VectorBits, GetTypeSize(outType));
             if (simdPossible)
             {
                 int elemSize = GetTypeSize(outType);
@@ -277,20 +226,20 @@ namespace NumSharp.Backends.Kernels
                 if (nIn >= 3 && nIn <= MaxBroadcastPatternInputs)
                 {
                     il.MarkLabel(lblByteMask);
-                    Emit2DMaskedBroadcastPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, elemSize, ms, mw, vectorBody!, scalarBody, byteMask: true, cacheKey, lblScalar, lblEnd);
+                    Emit2DMaskedBroadcastPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, elemSize, ms, vectorBody!, scalarBody, byteMask: true, cacheKey, lblScalar, lblEnd);
 
                     il.MarkLabel(lblRowGate);
-                    Emit2DMaskedBroadcastPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, elemSize, ms, mw, vectorBody!, scalarBody, byteMask: false, cacheKey, lblScalar, lblEnd);
+                    Emit2DMaskedBroadcastPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, elemSize, ms, vectorBody!, scalarBody, byteMask: false, cacheKey, lblScalar, lblEnd);
                 }
                 else
                 {
                     var patterns = ScalarPatterns(nIn);
 
                     il.MarkLabel(lblByteMask);
-                    EmitMaskedPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, patterns, elemSize, ms, mw, vectorBody!, scalarBody, byteMask: true, lblScalar, lblEnd);
+                    EmitMaskedPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, patterns, elemSize, ms, vectorBody!, scalarBody, byteMask: true, lblScalar, lblEnd);
 
                     il.MarkLabel(lblRowGate);
-                    EmitMaskedPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, patterns, elemSize, ms, mw, vectorBody!, scalarBody, byteMask: false, lblScalar, lblEnd);
+                    EmitMaskedPatternDispatch(il, operandTypes, ptrLocals, innerStrideLocals, outerStrideLocals, patterns, elemSize, ms, vectorBody!, scalarBody, byteMask: false, lblScalar, lblEnd);
                 }
             }
 
@@ -319,7 +268,7 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         private static void EmitMaskedPatternDispatch(
             ILGenerator il, NPTypeCode[] operandTypes, LocalBuilder[] ptrLocals, LocalBuilder[] innerStrideLocals,
-            LocalBuilder[] outerStrideLocals, bool[][] patterns, int elemSize, MaskSupport ms, MaskWordSupport mw,
+            LocalBuilder[] outerStrideLocals, bool[][] patterns, int elemSize, MaskSupport ms,
             Action<ILGenerator> vectorBody, Action<ILGenerator> scalarBody, bool byteMask, Label lblScalar, Label lblEnd)
         {
             int nIn = operandTypes.Length - 1;
@@ -342,7 +291,7 @@ namespace NumSharp.Backends.Kernels
             for (int p = 0; p < patterns.Length; p++)
             {
                 il.MarkLabel(labels[p]);
-                Emit2DMaskedSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, patterns[p], elemSize, ms, mw, vectorBody, scalarBody, byteMask);
+                Emit2DMaskedSimdBlock(il, operandTypes, ptrLocals, outerStrideLocals, patterns[p], elemSize, ms, vectorBody, scalarBody, byteMask);
                 il.Emit(OpCodes.Br, lblEnd);
             }
         }
@@ -355,15 +304,13 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         private static void Emit2DMaskedSimdBlock(
             ILGenerator il, NPTypeCode[] operandTypes, LocalBuilder[] ptrLocals, LocalBuilder[] outerStrideLocals,
-            bool[] isScalar, int elemSize, MaskSupport ms, MaskWordSupport mw,
+            bool[] isScalar, int elemSize, MaskSupport ms,
             Action<ILGenerator> vectorBody, Action<ILGenerator> scalarBody, bool byteMask)
         {
             int nIn = operandTypes.Length - 1;
             NPTypeCode outType = operandTypes[nIn];
             long lanes = ms.Lanes;
-            Type maskElem = ms.Is32 ? typeof(int) : typeof(long);
-            var vecM = typeof(Vector256<>).MakeGenericType(maskElem);
-            var vecT = VectorMethodCache.V(256, GetSimdLaneType(outType));
+            var vecT = VectorMethodCache.V(VectorBits, GetSimdLaneType(outType));
 
             var ctx = new Masked2DContext
             {
@@ -376,19 +323,14 @@ namespace NumSharp.Backends.Kernels
                 ElemSize = elemSize,
                 Lanes = lanes,
                 Mask = ms,
-                Word = mw,
                 LocI = il.DeclareLocal(typeof(long)),
                 LocOuter = il.DeclareLocal(typeof(long)),
                 LocVectorEnd = il.DeclareLocal(typeof(long)),
                 LocTail = il.DeclareLocal(typeof(long)),
-                LocTailMaskM = il.DeclareLocal(vecM),
                 LocTailMaskT = il.DeclareLocal(vecT),
-                LocDynM = il.DeclareLocal(vecM),
                 LocDynT = il.DeclareLocal(vecT),
                 LocOutVec = il.DeclareLocal(vecT),
                 LocFill = ms.One != null ? il.DeclareLocal(vecT) : null,
-                LocWord = il.DeclareLocal(typeof(long)),
-                LocK = il.DeclareLocal(typeof(long)),
                 LocVScalar = new LocalBuilder?[nIn],
                 LocScalarVal = new LocalBuilder?[nIn],
             };
@@ -421,8 +363,6 @@ namespace NumSharp.Backends.Kernels
             }
             il.EmitCall(OpCodes.Call, ms.MaskElements, null);
             il.EmitCall(OpCodes.Call, ms.MaskGreaterThan, null);
-            il.Emit(OpCodes.Stloc, ctx.LocTailMaskM);
-            il.Emit(OpCodes.Ldloc, ctx.LocTailMaskM);
             if (ms.MaskAs != null)
                 il.EmitCall(OpCodes.Call, ms.MaskAs, null);
             il.Emit(OpCodes.Stloc, ctx.LocTailMaskT);
@@ -525,82 +465,63 @@ namespace NumSharp.Backends.Kernels
             il.MarkLabel(lblOuterEnd);
         }
 
-        /// <summary>
-        /// Build the current group's lane mask from the mask bytes at <c>maskPtr + i</c> into
-        /// <c>LocDynT</c> (and <c>LocFill</c> for integer lanes): a full group reads one word;
-        /// a <paramref name="tailGroup"/> assembles exactly <c>tail</c> bytes, then ANDs the
-        /// static tail mask, so no byte past the row end is read and no lane past it is touched.
-        /// </summary>
+        // Masked loads are x86-only. Two overlapping little-endian loads cover
+        // [p, p+n) exactly. The common bytes land at identical bit positions.
+        // This avoids a variable-size cpblk (a helper call per short row).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe ulong ReadMaskTailWord(byte* p, int n)
+        {
+            if (n >= 4)
+                return Unsafe.ReadUnaligned<uint>(p) | ((ulong)Unsafe.ReadUnaligned<uint>(p + n - 4) << ((n - 4) * 8));
+            if (n >= 2)
+                return Unsafe.ReadUnaligned<ushort>(p) | ((ulong)p[n - 1] << ((n - 1) * 8));
+            return *p;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector128<byte> ReadMaskTail16(byte* p, int n)
+            => n > 8
+                ? Vector128.Create(Unsafe.ReadUnaligned<ulong>(p), ReadMaskTailWord(p + 8, n - 8)).AsByte()
+                : Vector128.CreateScalar(ReadMaskTailWord(p, n)).AsByte();
+
         private static void EmitMaskedDynamicMask(ILGenerator il, Masked2DContext ctx, bool tailGroup)
         {
             var ms = ctx.Mask;
-            var mw = ctx.Word;
-            var maskPtr = ctx.PtrLocals[ctx.MaskIndex];
-
-            if (!tailGroup)
-            {
-                // word = *(long|int*)(maskPtr + i)
-                il.Emit(OpCodes.Ldloc, maskPtr);
-                il.Emit(OpCodes.Ldloc, ctx.LocI);
-                il.Emit(OpCodes.Conv_I);
-                il.Emit(OpCodes.Add);
-                il.Emit(mw.WordType == typeof(long) ? OpCodes.Ldind_I8 : OpCodes.Ldind_I4);
-            }
-            else
-            {
-                // word = 0; for (k = 0; k < tail; k++) word |= (long)maskPtr[i + k] << (8*k)
-                var lblK = il.DefineLabel();
-                var lblKEnd = il.DefineLabel();
-                il.Emit(OpCodes.Ldc_I8, 0L);
-                il.Emit(OpCodes.Stloc, ctx.LocWord);
-                il.Emit(OpCodes.Ldc_I8, 0L);
-                il.Emit(OpCodes.Stloc, ctx.LocK);
-                il.MarkLabel(lblK);
-                il.Emit(OpCodes.Ldloc, ctx.LocK);
-                il.Emit(OpCodes.Ldloc, ctx.LocTail);
-                il.Emit(OpCodes.Bge, lblKEnd);
-                il.Emit(OpCodes.Ldloc, ctx.LocWord);
-                il.Emit(OpCodes.Ldloc, maskPtr);
-                il.Emit(OpCodes.Ldloc, ctx.LocI);
-                il.Emit(OpCodes.Ldloc, ctx.LocK);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Conv_I);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Ldind_U1);
-                il.Emit(OpCodes.Conv_U8);
-                il.Emit(OpCodes.Ldloc, ctx.LocK);
-                il.Emit(OpCodes.Conv_I4);
-                il.Emit(OpCodes.Ldc_I4_3);
-                il.Emit(OpCodes.Shl);
-                il.Emit(OpCodes.Shl);
-                il.Emit(OpCodes.Or);
-                il.Emit(OpCodes.Stloc, ctx.LocWord);
-                il.Emit(OpCodes.Ldloc, ctx.LocK);
-                il.Emit(OpCodes.Ldc_I8, 1L);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Stloc, ctx.LocK);
-                il.Emit(OpCodes.Br, lblK);
-                il.MarkLabel(lblKEnd);
-                il.Emit(OpCodes.Ldloc, ctx.LocWord);
-                if (mw.WordType == typeof(int))
-                    il.Emit(OpCodes.Conv_I4);
-            }
-
-            // dynM = GreaterThan(Widen(As<byte>(CreateScalarUnsafe(word))), Zero)
-            il.EmitCall(OpCodes.Call, mw.CreateScalarUnsafe, null);
-            il.EmitCall(OpCodes.Call, mw.AsByte, null);
-            il.EmitCall(OpCodes.Call, mw.Widen, null);
-            il.EmitCall(OpCodes.Call, mw.ZeroM, null);
-            il.EmitCall(OpCodes.Call, ms.MaskGreaterThan, null);
+            EmitAddrIPlusOffset(il, ctx.PtrLocals[ctx.MaskIndex], ctx.LocI, 0, 1);
             if (tailGroup)
             {
-                il.Emit(OpCodes.Ldloc, ctx.LocTailMaskM);
-                il.EmitCall(OpCodes.Call, mw.AndM, null);
+                // The tail is always nonempty. A two-lane vector has exactly one byte left.
+                if (ms.Lanes == 2)
+                {
+                    il.Emit(OpCodes.Ldind_U1);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateScalar(128, typeof(byte)), null);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldloc, ctx.LocTail);
+                    il.Emit(OpCodes.Conv_I4);
+                    il.EmitCall(OpCodes.Call, GetHelper(ms.Lanes == 16 ? nameof(ReadMaskTail16) : nameof(ReadMaskTailWord)), null);
+                    if (ms.Lanes != 16)
+                    {
+                        il.EmitCall(OpCodes.Call, VectorMethodCache.CreateScalar(128, typeof(ulong)), null);
+                        il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(ulong), typeof(byte)), null);
+                    }
+                }
             }
-            il.Emit(OpCodes.Stloc, ctx.LocDynM);
+            else if (ms.Lanes == 16)
+                il.EmitCall(OpCodes.Call, VectorMethodCache.Load(128, typeof(byte)), null);
+            else
+            {
+                Type word = ms.Lanes == 8 ? typeof(ulong) : ms.Lanes == 4 ? typeof(uint) : typeof(ushort);
+                il.Emit(ms.Lanes == 8 ? OpCodes.Ldind_I8 : ms.Lanes == 4 ? OpCodes.Ldind_U4 : OpCodes.Ldind_U2);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateScalar(128, word), null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, word, typeof(byte)), null);
+            }
 
-            // dynT = As<M,T>(dynM)
-            il.Emit(OpCodes.Ldloc, ctx.LocDynM);
+            // The Vector128<byte> overloads zero-extend before the signed comparison.
+            il.EmitCall(OpCodes.Call, VectorMethodCache.ByteLaneSignExtend(VectorBits, ctx.ElemSize * 8), null);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.Zero(VectorBits, ms.Is32 ? typeof(int) : typeof(long)), null);
+            il.EmitCall(OpCodes.Call, ms.MaskGreaterThan, null);
             if (ms.MaskAs != null)
                 il.EmitCall(OpCodes.Call, ms.MaskAs, null);
             il.Emit(OpCodes.Stloc, ctx.LocDynT);
@@ -636,8 +557,7 @@ namespace NumSharp.Backends.Kernels
                 EmitAddrIPlusOffset(il, ctx.PtrLocals[op], ctx.LocI, 0, ctx.ElemSize);
                 if (maskLocal != null)
                 {
-                    il.Emit(OpCodes.Ldloc, maskLocal);
-                    il.EmitCall(OpCodes.Call, ctx.Mask.MaskLoad, null);
+                    ctx.Mask.EmitLoad(il, maskLocal);
                     if (fillLocal != null)
                     {
                         il.Emit(OpCodes.Ldloc, fillLocal);
@@ -656,9 +576,7 @@ namespace NumSharp.Backends.Kernels
             {
                 il.Emit(OpCodes.Stloc, ctx.LocOutVec);
                 EmitAddrIPlusOffset(il, ctx.PtrLocals[nIn], ctx.LocI, 0, ctx.ElemSize);
-                il.Emit(OpCodes.Ldloc, maskLocal);
-                il.Emit(OpCodes.Ldloc, ctx.LocOutVec);
-                il.EmitCall(OpCodes.Call, ctx.Mask.MaskStore, null);
+                ctx.Mask.EmitStore(il, maskLocal, ctx.LocOutVec);
             }
             else
             {

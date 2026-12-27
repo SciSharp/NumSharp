@@ -568,6 +568,69 @@ namespace NumSharp.Backends.Kernels
             => BitConverter.UInt16BitsToHalf(
                 HalfArithBits(BitConverter.HalfToUInt16Bits(a), BitConverter.HalfToUInt16Bits(b), op));
 
+        // The eight-lane form can use one AVX2 conversion group even when
+        // 128 bits is the preferred integer width. Otherwise use two portable
+        // four-float groups with the same exponent and RTNE rules as the casts.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<ushort> HalfArithVec128(Vector128<ushort> a, Vector128<ushort> b, BinaryOp op)
+        {
+            Vector128<ushort> result;
+            if (Avx2.IsSupported && Sse41.IsSupported)
+                result = HalfNarrow8V(HalfArithOp(HalfWiden8V(a), HalfWiden8V(b), op));
+            else
+                result = Vector128.Narrow(
+                    HalfArithFour(Vector128.WidenLower(a), Vector128.WidenLower(b), op),
+                    HalfArithFour(Vector128.WidenUpper(a), Vector128.WidenUpper(b), op));
+
+            // Arithmetic can quiet or exchange NaNs. Select the original bits
+            // in the same order as HalfArithBits before setting the quiet bit.
+            var magnitude = Vector128.Create((ushort)0x7fff);
+            var infinity = Vector128.Create((short)0x7c00);
+            var nanA = Vector128.GreaterThan((a & magnitude).AsInt16(), infinity).AsUInt16();
+            var nanB = Vector128.GreaterThan((b & magnitude).AsInt16(), infinity).AsUInt16();
+            var winner = op is BinaryOp.Add or BinaryOp.Multiply
+                ? Vector128.ConditionalSelect(nanB, b, a)
+                : Vector128.ConditionalSelect(nanA, a, b);
+            return Vector128.ConditionalSelect(nanA | nanB, winner | Vector128.Create((ushort)0x0200), result);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> HalfWidenFour(Vector128<uint> bits)
+        {
+            var magnitude = bits & Vector128.Create(0x7fffu);
+            var scaled = (magnitude << 13).AsSingle() * Vector128.Create((254 - 15) << 23).AsSingle();
+            var special = Vector128.GreaterThan(magnitude.AsInt32(), Vector128.Create(0x7bff)).AsUInt32();
+            var sign = (bits & Vector128.Create(0x8000u)) << 16;
+            return (sign | scaled.AsUInt32() | (special & Vector128.Create(0x7f800000u))).AsSingle();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<uint> HalfArithFour(Vector128<uint> a, Vector128<uint> b, BinaryOp op)
+        {
+            var x = HalfWidenFour(a);
+            var y = HalfWidenFour(b);
+            var value = op switch
+            {
+                BinaryOp.Add => x + y,
+                BinaryOp.Subtract => x - y,
+                BinaryOp.Multiply => x * y,
+                _ => x / y
+            };
+
+            // SingleToHalfBits, with input NaN payloads restored by the caller.
+            var sign = (value.AsUInt32() >> 16) & Vector128.Create(0x8000u);
+            var v = value.AsInt32() & Vector128.Create(int.MaxValue);
+            var magic = Vector128.Create(126 << 23);
+            var sub = (v.AsSingle() + magic.AsSingle()).AsInt32() - magic;
+            var odd = (v >> 13) & Vector128.Create(1);
+            var normal = (v + Vector128.Create(((15 - 127) << 23) + 0xfff) + odd) >> 13;
+            var small = Vector128.ConditionalSelect(Vector128.LessThan(v, Vector128.Create(113 << 23)), sub, normal);
+            var payload = (v & Vector128.Create(0x7fffff)) >> 13;
+            var large = Vector128.Create(0x7c00) | (Vector128.GreaterThan(v, Vector128.Create(255 << 23)) & payload);
+            return sign | Vector128.ConditionalSelect(Vector128.GreaterThan(v, Vector128.Create((143 << 23) - 1)),
+                large, small).AsUInt32();
+        }
+
         /// <summary>
         /// Vector lane for the np.evaluate fused kernel: 16 f16 patterns (as a <see cref="Vector256{T}"/>
         /// of <see cref="ushort"/>) → 16 f16 result patterns, running the SAME widen-compute-narrow +

@@ -307,6 +307,17 @@ per block and copy its bytes. A zero inner input stride lets `ForEach` evaluate 
 64 repeats (`NS_BROADCAST_UNARY_MIN_RUN`). Supplied outputs, masks and buffered casts use their original routes.
 See `BroadcastUnaryTests`, `BroadcastUnaryOracleTests` and [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md).
 
+## Strided gathers
+
+`TryGetGatherSupport` chooses the AVX2 intrinsic for the active width and element size. A 512-bit group
+uses two 256-bit gathers with the second base advanced by one hardware group. Offsets are signed 32-bit
+byte offsets, including for 64-bit data. The ordinary and fused kernels keep overlapping output writes
+(including zero-stride accumulators) in scalar order. Without AVX2, gathers fall back to scalar loads.
+For a simple binary add or subtract, two narrow integer gathers or a lane-by-lane scatter may cost more
+than ordered scalar pairs. The emitter makes that choice after dispatching broadcast inputs. Strided integer
+reductions can change the group size. Floating reductions retain their existing order at each width to
+preserve rounding, signed-zero ties and NaN priority.
+
 ## Narrow rows: the 2-D block kernel
 
 `ND2DElementwiseKernel` (`DirectILKernelGenerator.InnerLoop2D.cs`) loops the outer axis itself with per-operand outer
@@ -319,9 +330,14 @@ scalar and vector emit bodies, so results are byte-identical.
   broadcast (stride 1 or 0), or reversed (−1) when the kernel's reversed-run variant serves it (next section but one).
 - The contract carries `innerByteStrides` and dispatches once per call on the inner-mode pattern (unary {C, S}, binary
   {CC, SC, CS}); each pattern is a full 2-D loop with the S operand loaded and broadcast once per row.
-- 32- and 64-bit lanes on a 256-bit AVX2 host finish each row's `innerCount % lanes` remainder, or the whole row when
-  `innerCount < lanes`, with one `MaskLoad`→body→`MaskStore` (the mask hoisted per call; integer masked-off lanes filled
-  with 1 so a software vector divide cannot throw). Other hosts and 1- and 2-byte lanes keep the scalar tail.
+- For 32- and 64-bit lanes, AVX masks floating loads and stores and AVX2 masks integer loads and stores.
+  The same code handles a partial last group and a row shorter than a vector. At 512 bits .NET 10 uses
+  AVX-512F directly and .NET 8 splits only the memory operations into 256-bit halves. The body runs at the
+  selected width. Inactive integer lanes are filled with 1 so a software divide cannot throw. A two-lane
+  unmasked body has at most one leftover element, handled as a scalar. With native AVX-512 masked stores,
+  contiguous binary int32 and uint32 rows shorter than a quarter vector also take the scalar block. On the
+  Xeon 8269CY, always masking such rows slowed down large three-column additions. Unsupported hosts and
+  1- and 2-byte lanes keep the scalar tail.
 - A once-per-call row-shape dispatch picks generic rows, one-vector rows (`innerCount == lanes`: one full vector per row,
   no inner loop) or masked rows. A null vector body or a non-SIMD dtype set gets a scalar-only 2-D block (constant-stride
   addressing when every inner stride is its own element size, runtime strides otherwise).
@@ -335,7 +351,7 @@ scalar and vector emit bodies, so results are byte-identical.
   `TryExecute2DMasked`, wired into both `ExecuteElementWise` overloads, the packed-key one included). The mask rides as
   the trailing operand: a byte-per-element mask becomes each vector group's lane mask (pmovzx + compare) feeding the
   tails' masked load/body/store, a `(rows, 1)` mask gates whole rows, and ops without a vector body get a masked scalar
-  block. The tail word is assembled from exactly `tail` bytes, so the mask array is never over-read.
+  block. The tail mask reads exactly `tail` bytes, so the mask array is never over-read.
 - Not covered: copy-class ops at w = 2/3 have no half-vector store; buffered cast routes run per chunk; a strided inner
   row that does not coalesce stays on the per-chunk gather path.
 - A kernel without a loop over rows of its own (a fused expression, `np.where`) takes short rows as long runs instead:

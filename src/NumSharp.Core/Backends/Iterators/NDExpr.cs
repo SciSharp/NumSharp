@@ -1090,26 +1090,17 @@ namespace NumSharp.Backends.Iteration
         internal Type MaskElement => DirectILKernelGenerator.GetSimdLaneType(VectorLaneType);
 
         /// <summary>
-        /// P5.2 mixed-width vector mode (ndexpr-evaluate.md): nodes compute at their OWN dtype in a
-        /// container of <c>elemCount·sizeof(dtype)</c> bytes — <c>Vector128</c> for a half-lane
-        /// dtype, the full <c>Vector256</c> for a lane-sized one — and each node edge widens exactly
-        /// (<see cref="NDExprVec.EmitWidenEdge"/>). False = the uniform v2 contract, where every node
-        /// emits one shared <c>Vector&lt;W&gt;</c>. Only meaningful when <see cref="VectorMode"/>.
+        /// In mixed-width mode nodes use their own dtype. An edge to a wider
+        /// node converts only the logical lanes of the child vector.
         /// </summary>
         internal bool MixedWidth { get; }
 
         /// <summary>
-        /// The vector container width (bits) a node of dtype <paramref name="t"/> emits at: the
-        /// full <see cref="DirectILKernelGenerator.VectorBits"/> in uniform mode, or — in mixed-width
-        /// mode — the lane's element count times <paramref name="t"/>'s size (always 128 or 256; the
-        /// plan's container rule admits nothing else).
+        /// The register width in bits used by a node and its saved values.
         /// </summary>
-        /// <param name="t">The node's dtype (never Boolean/Half in mixed mode — the plan excludes them).</param>
-        /// <returns>The container width in bits.</returns>
         internal int ContainerBits(NPTypeCode t)
             => MixedWidth
-                ? DirectILKernelGenerator.VectorBits * DirectILKernelGenerator.GetTypeSize(t)
-                    / DirectILKernelGenerator.GetTypeSize(VectorLaneType)
+                ? DirectILKernelGenerator.MixedContainerBits(t, VectorLaneType)
                 : DirectILKernelGenerator.VectorBits;
 
         /// <summary>
@@ -1649,13 +1640,11 @@ namespace NumSharp.Backends.Iteration
 
             if (t == NPTypeCode.Half)
             {
-                // The f16 tree's lane is Vector256<ushort> of raw f16 bits, so a Half literal broadcasts
-                // its bit pattern — computed as (Half)AsDouble(), the SAME narrow EmitLoad's scalar
-                // Half case runs — rather than a Half struct (which Vector256.Create(ushort) can't take).
+                // Broadcast the raw Half bits after the same narrowing as the scalar body.
                 ushort bits = System.BitConverter.HalfToUInt16Bits((Half)_value.AsDouble());
                 il.Emit(OpCodes.Ldc_I4, (int)bits);
                 il.Emit(OpCodes.Conv_U2);
-                DirectILKernelGenerator.EmitVectorCreate(il, NPTypeCode.Half);   // Vector256.Create(ushort)
+                DirectILKernelGenerator.EmitVectorCreate(il, NPTypeCode.Half);
                 return;
             }
 
@@ -1939,16 +1928,9 @@ namespace NumSharp.Backends.Iteration
 
             if (my == NPTypeCode.Half)
             {
-                // f16 arithmetic lane: both children arrive as Vector256<ushort> (raw f16 bits, the
-                // Half tree's lane). HalfArithVec256 widens to float32, runs one Avx.Add/Sub/Mul/Div,
-                // and narrows (RTNE) with the operand-order NaN pin — round-to-f16 PER NODE, exactly as
-                // the scalar HalfArithScalarStruct and NumPy's HALF loop (astype 'e'->'f') do, so the
-                // vector body is bit-for-bit the scalar body (the vector==scalar contract).
                 EmitVectorChildAs(il, ctx, _left, NPTypeCode.Half);
                 EmitVectorChildAs(il, ctx, _right, NPTypeCode.Half);
-                il.Emit(OpCodes.Ldc_I4, (int)_op);
-                il.EmitCall(OpCodes.Call,
-                    DirectILKernelGenerator.GetHelper(nameof(DirectILKernelGenerator.HalfArithVec256)), null);
+                DirectILKernelGenerator.EmitFusedHalfArithmetic(il, _op);
                 return;
             }
 

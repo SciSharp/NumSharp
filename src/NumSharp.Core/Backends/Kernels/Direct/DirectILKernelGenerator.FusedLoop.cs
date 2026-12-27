@@ -156,7 +156,10 @@ namespace NumSharp.Backends.Kernels
                 {
                     // An input whose vector is a full one of its own elements; a bool one that becomes a mask of wider lanes
                     // and a partial one of a mixed-width kernel are loaded otherwise.
-                    if (VectorTypeOf(op) == GetVectorType(LaneTypeOf(types[op])) && CanReverseLanes(StoredAs(types[op]))
+                    // A half-width operand can share the register type of a full
+                    // vector on 128-bit hosts. Reversing it would read too many lanes.
+                    if ((!source.MixedWidth || GetTypeSize(types[op]) == GetTypeSize(source.Lane))
+                        && VectorTypeOf(op) == GetVectorType(LaneTypeOf(types[op])) && CanReverseLanes(StoredAs(types[op]))
                         && (types[op] != NPTypeCode.Boolean || source.Lane == NPTypeCode.Boolean))
                         _reversible |= 1UL << op;
                 }
@@ -205,7 +208,9 @@ namespace NumSharp.Backends.Kernels
                 if (runs)
                     return (repeating | backwards) == 0 ? _contiguous : MethodFor(repeating, backwards);
 
-                if (_gathers)
+                // Overlapping output lanes can carry one iteration's result
+                // into the next (REDUCE_OK). They must run in iterator order.
+                if (_gathers && (strides[nIn] >= run[nIn] || strides[nIn] <= -run[nIn]))
                 {
                     // Lane offsets are 32-bit, so a gather reaches only so far.
                     bool near = true;
@@ -412,7 +417,11 @@ namespace NumSharp.Backends.Kernels
                         EmitReverseLanes(il, stored, turns[stored]);
                     }));
 
-                if (_source.WatchedBody is not null)
+                // Two double lanes do too little work in a short mixed expression
+                // to pay for a branch and possible replay on every vector. The
+                // ordinary body selects the correct NaN directly, even on AVX1.
+                bool checkInBody = _source.MixedWidth && lanes == 2 && _source.Operations <= 4;
+                if (_source.WatchedBody is not null && !checkInBody)
                     EmitWatched(il, i, lanes, watched => Group(0, watched ? _source.WatchedBody : null),
                         () => EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, 0),
                         repeating == 0 && backwards == 0 && _source.AvxBody is not null ? ptrs : null);
@@ -663,7 +672,7 @@ namespace NumSharp.Backends.Kernels
             {
                 var type = _source.OperandTypes[op];
                 if (_source.MixedWidth)
-                    return VectorMethodCache.V(VectorBits * GetTypeSize(type) / GetTypeSize(_source.Lane), GetClrType(type));
+                    return VectorMethodCache.V(MixedContainerBits(type, _source.Lane), GetClrType(type));
                 return VectorMethodCache.V(VectorBits, IsSameWidthOperand(_source.SameWidth, type, _source.Lane)
                     ? GetClrType(type)
                     : GetSimdLaneType(_source.Lane));
@@ -750,22 +759,8 @@ namespace NumSharp.Backends.Kernels
                 int unroll = UnrollFor(_source.Operations);
 
                 var offsets = new LocalBuilder[nIn];
-                var step = il.DeclareLocal(typeof(int));
                 for (int op = 0; op < nIn; op++)
-                {
-                    offsets[op] = il.DeclareLocal(_gather.IndexVectorType);
-                    il.Emit(OpCodes.Ldloc, steps[op]);
-                    il.Emit(OpCodes.Conv_I4);
-                    il.Emit(OpCodes.Stloc, step);
-                    for (int k = 0; k < lanes; k++)
-                    {
-                        il.Emit(OpCodes.Ldloc, step);
-                        il.Emit(OpCodes.Ldc_I4, k);
-                        il.Emit(OpCodes.Mul);
-                    }
-                    il.Emit(OpCodes.Call, _gather.IndexCreate);
-                    il.Emit(OpCodes.Stloc, offsets[op]);
-                }
+                    offsets[op] = EmitGatherIndices(il, _gather, steps[op]);
 
                 var i = EmitZero(il);
                 var result = scatter ? il.DeclareLocal(GetVectorType(GetClrType(lane))) : null;
@@ -774,10 +769,7 @@ namespace NumSharp.Backends.Kernels
                 {
                     _source.VectorBody(il, Operands(il, null, VectorTypeOf, ahead: false, op =>
                     {
-                        EmitAddrIStridedOffset(il, ptrs[op], i, offset, steps[op]);
-                        il.Emit(OpCodes.Ldloc, offsets[op]);
-                        il.Emit(OpCodes.Ldc_I4_1);   // the offsets are bytes
-                        il.Emit(OpCodes.Call, _gather.Gather);
+                        EmitGatherLoad(il, _gather, ptrs[op], steps[op], offsets[op], i, offset);
                     }));
                     if (!scatter)
                     {
@@ -786,15 +778,7 @@ namespace NumSharp.Backends.Kernels
                         return;
                     }
 
-                    il.Emit(OpCodes.Stloc, result!);
-                    for (int k = 0; k < lanes; k++)
-                    {
-                        EmitAddrIStridedOffset(il, ptrs[nIn], i, offset + k, steps[nIn]);
-                        il.Emit(OpCodes.Ldloc, result!);
-                        il.Emit(OpCodes.Ldc_I4, k);
-                        il.Emit(OpCodes.Call, _gather.GetElement);
-                        EmitStoreIndirect(il, lane);
-                    }
+                    EmitGatherScatter(il, _gather, lane, result!, ptrs[nIn], steps[nIn], i, offset);
                 }
 
                 if (unroll > 1)
