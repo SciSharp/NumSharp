@@ -18,10 +18,11 @@ using System.Threading;
 //
 // To the passes over an expression a scan is a function over whole arrays (NDExpr.ArrayFunctions.cs): a statement that runs before
 // what reads it. Its operands are what has a value before the loop starts: the arrays the body reads, a reduction or another scan in
-// it, a delegate's value that does not depend on Prev, and init behind them. What is left of the body is over numbered inputs, one of
-// which stands for the element before, and belongs to the function. Its numbers and delegates are the caller's, so an evaluation brings
-// the function along as it brings a delegate (NDExprArrayFunction.IsBrought): a program knows the form of the body alone, and one that
-// is written anew with another number for every call compiles nothing.
+// it, a value that does not depend on Prev and comes from a delegate or stands under the caller's own reverse rules, and init behind
+// them. What is left of the body is over numbered inputs, one of which stands for the element before, and belongs to the function. Its
+// numbers and delegates are the caller's, so an evaluation brings the function along as it brings a delegate
+// (NDExprArrayFunction.IsBrought): a program knows the form of the body alone, and one that is written anew with another number for
+// every call compiles nothing.
 //
 // THE DTYPE is the one the loop settles at. The first element is typed with init as it is, a number of C# included; the next ones with
 // the dtype of a result, until that is the dtype of the result. So a number for init takes the dtype of the arrays (0 beside float32
@@ -97,6 +98,11 @@ namespace NumSharp.Backends.Iteration
         ///     others are the function's operands, less the last one, in their order.</summary>
         internal readonly NDExpr Body;
 
+        /// <summary>The body as it was written, over arrays and <see cref="NDExpr.Prev"/>; null in the copy that the programs keep, which
+        ///     outlives the arrays. A gradient by one of its nodes needs another division into operands and step
+        ///     (NDExpr.Gradient.Scans.cs), and the numbered body does not say which node was which.</summary>
+        internal readonly NDExpr Source;
+
         /// <summary>One leaf per step input. A reverse rule may reuse these but cannot invent a position.</summary>
         internal readonly InputNode[] StepInputs;
 
@@ -117,15 +123,17 @@ namespace NumSharp.Backends.Iteration
         private sealed record Typing(NPTypeCode[] Operands, bool IsNumber, NPTypeCode Type);
 
         /// <summary>Stores a scan.</summary>
+        /// <param name="source">The body as it was written.</param>
         /// <param name="body">The body over numbered inputs.</param>
         /// <param name="carried">The input that is the element before.</param>
         /// <param name="axis">The axis, or null.</param>
         /// <param name="bound">The body without what an evaluation brings.</param>
         /// <param name="form">The text of <paramref name="bound"/>, which tells it from every other.</param>
         /// <param name="stepInputs">The numbered leaves of this step, including the carried value.</param>
-        private NDExprRecurrence(NDExpr body, int carried, int? axis, NDExpr bound, string form, InputNode[] stepInputs)
+        private NDExprRecurrence(NDExpr source, NDExpr body, int carried, int? axis, NDExpr bound, string form, InputNode[] stepInputs)
             : base("Scan", string.Create(CultureInfo.InvariantCulture, $"{axis}|{form}"))
         {
+            Source = source;
             Body = body;
             StepInputs = stepInputs;
             Carried = carried;
@@ -146,7 +154,7 @@ namespace NumSharp.Backends.Iteration
         internal bool CallsDelegates => Body.Holds(NDExprContent.Call);
 
         /// <inheritdoc/>
-        internal override NDExprArrayFunction AsProgramsKnowIt() => ReferenceEquals(Body, _bound) ? this : new NDExprRecurrence(this);
+        internal override NDExprArrayFunction AsProgramsKnowIt() => Source is null ? this : new NDExprRecurrence(this);
 
         /// <summary>The copy of a scan that the programs keep: it can say what a scan of this form is, and cannot run.</summary>
         /// <param name="scan">The scan.</param>
@@ -171,10 +179,12 @@ namespace NumSharp.Backends.Iteration
         /// <param name="body">The body.</param>
         /// <param name="init">The value before the first element.</param>
         /// <param name="axis">The axis, or null.</param>
+        /// <param name="beside">Nodes of the body that are to be operands though the loop could compute them, or null. One that reads
+        ///     <see cref="NDExpr.Prev"/> cannot be, and stays where it is.</param>
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentException">The body does not read <see cref="NDExpr.Prev"/>, or a function over whole arrays in it
         ///     does.</exception>
-        internal static NDExpr Of(NDExpr body, NDExpr init, int? axis)
+        internal static NDExpr Of(NDExpr body, NDExpr init, int? axis, ICollection<NDExpr> beside = null)
         {
             // Classify each subtree once, before any binding pass can move to a larger stack.
             var reads = new NDExprSharedNodes.PostOrder<(bool Prev, bool Text)>(static (node, operands) =>
@@ -220,13 +230,14 @@ namespace NumSharp.Backends.Iteration
                         return isWhole ? throw new ArgumentException("NDExpr.Prev is one element: a reduction, a shift or another function over whole arrays cannot read it.", nameof(body)) : null;
                     // A delegate is called once for each element of what it reads, in their order: a statement of its own.
                     // A condition over text is also computed before the loop. No kernel reads text.
-                    return isWhole || node.Holds(NDExprContent.Call) || dependencies.Text ? Operand(node) : null;
+                    // And so is a value under the caller's reverse rules: they get its whole gradient there, as everywhere, not a step's.
+                    return isWhole || node.Holds(NDExprContent.Call) || dependencies.Text || node.HasRulesOfTheCaller || beside?.Contains(node) == true ? Operand(node) : null;
                 },
             };
             var loop = NDExprStack.WithRoom(() => body.BindArrays(context));
             operands.Add(init);
             var (bound, form) = NDExpr.FormOf(loop.ExpandExtensions());
-            return new ArrayFunctionNode(new NDExprRecurrence(loop, carried, axis, bound, form, inputs.ToArray()), operands.ToArray());
+            return new ArrayFunctionNode(new NDExprRecurrence(body, loop, carried, axis, bound, form, inputs.ToArray()), operands.ToArray());
 
             NDExpr KnownLeaf(NDExpr leaf)
             {

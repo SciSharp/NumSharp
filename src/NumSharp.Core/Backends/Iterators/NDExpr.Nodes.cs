@@ -247,6 +247,12 @@ namespace NumSharp.Backends.Iteration
         /// <returns>True when it does. No walk: the answer was collected as the expression was built.</returns>
         internal bool Holds(NDExprContent what) => (_word & (ulong)what) != 0;
 
+        /// <summary>
+        ///     Whether the expression is made of numbers alone: a literal, or operations on literals. Unless one of them is a cast, it has no
+        ///     dtype of its own: it adapts to what it meets, and as an array by itself it would be a float64 or an int64.
+        /// </summary>
+        internal bool IsOfNumbers => !Holds(NDExprContent.Array | NDExprContent.Input | NDExprContent.Reduction | NDExprContent.ArrayFunction | NDExprContent.Call);
+
         /// <summary>The number of nodes this one reads.</summary>
         public virtual int OperandCount => Holds(NDExprContent.Extension) ? 1 : 0;
 
@@ -323,11 +329,18 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The array, still the caller's.</returns>
         internal NDArray FirstArray()
         {
-            var node = ExpandExtensions();
+            var node = this;
             while (node.Holds(NDExprContent.Array))
             {
                 if (node is ArrayNode leaf)
                     return leaf.Array;
+                // (Not through OperandAt, which a class of the caller's may override.)
+                if (node.HasDefinition)
+                {
+                    node = node.Definition;
+                    continue;
+                }
+
                 int i = 0;
                 while (!node.OperandAt(i).Holds(NDExprContent.Array))
                     i++;

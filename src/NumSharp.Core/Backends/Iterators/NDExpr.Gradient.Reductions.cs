@@ -64,7 +64,13 @@ public abstract partial class NDExpr
             // repeated rows and axes missing from a scalar or lower-rank mask.
             if (mask is not null && !ShapeOf(mask).dimensions.AsSpan().SequenceEqual(shape.dimensions))
                 mask = E.BroadcastTo(mask, shape.dimensions);
-            E number = mask is null ? count : CountOf(mask, axes, TypeOf(y));
+            // NumPy computes the mean and the variance of float16 numbers in float32, and so do their gradients: a count goes past 65,504,
+            // where float16 ends, and so does a sum of the elements. The gradient itself fits again.
+            var type = TypeOf(y);
+            bool isWidened = type == NPTypeCode.Half && y.Kind is not (NDExprReduceKind.Sum or NDExprReduceKind.Prod);
+            if (isWidened)
+                (type, kept) = (NPTypeCode.Single, InDtype(kept, NPTypeCode.Single));
+            E number = mask is null ? count : CountOf(mask, axes, type);
             switch (y.Kind)
             {
                 case NDExprReduceKind.Sum:
@@ -75,15 +81,16 @@ public abstract partial class NDExpr
                     break;
                 case NDExprReduceKind.Max or NDExprReduceKind.Min or NDExprReduceKind.NanMax or NDExprReduceKind.NanMin:
                     var isExtreme = E.Equal(x, Kept(y, shape, axes, args.Keepdims));
-                    Reduced(Evenly(kept, mask is null ? isExtreme : isExtreme & mask, axes, TypeOf(y)));
+                    Reduced(Evenly(kept, mask is null ? isExtreme : isExtreme & mask, axes, type));
                     break;
                 case NDExprReduceKind.Ptp:
-                    Reduced(Evenly(kept, E.Equal(x, E.Max(x, axes, keepdims: true)), axes, TypeOf(y)) - Evenly(kept, E.Equal(x, E.Min(x, axes, keepdims: true)), axes, TypeOf(y)));
+                    Reduced(Evenly(kept, E.Equal(x, E.Max(x, axes, keepdims: true)), axes, type) - Evenly(kept, E.Equal(x, E.Min(x, axes, keepdims: true)), axes, type));
                     break;
                 case NDExprReduceKind.Var or NDExprReduceKind.Std or NDExprReduceKind.NanVar or NDExprReduceKind.NanStd:
+                    E values = isWidened ? E.Cast(x, type) : x;
                     // An element that takes no part is not computed with either: its NaN times a zero would be a NaN in the second derivative.
-                    E taken = mask is null ? x : E.Where(mask, x, 0);
-                    var mean = mask is null ? E.Mean(x, axes, keepdims: true) : E.Sum(taken, axes, keepdims: true) / number;
+                    E taken = mask is null ? values : E.Where(mask, values, 0);
+                    var mean = mask is null ? E.Mean(values, axes, keepdims: true) : E.Sum(taken, axes, keepdims: true) / number;
                     double ddof = args.Correction ?? args.Ddof;
                     // Of two C# numbers in C#: as nodes their quotient would be a NumPy float64, which widens a float32 gradient.
                     E slope = mask is null ? 2 / (count - ddof) : 2 / (ddof == 0 ? number : number - ddof);
@@ -92,7 +99,11 @@ public abstract partial class NDExpr
                     {
                         // Of equal elements it is 0, and then so is its gradient in PyTorch. The division is kept from that 0 as well: what it
                         // gives there is not taken, but its derivative would be.
-                        E std = Kept(y, shape, axes, args.Keepdims), isZero = E.Equal(std, 0);
+                        E std = Kept(y, shape, axes, args.Keepdims), isZero = E.Equal(std, 0), distance = taken - mean;
+                        // Under a mask or along an axis NumPy adds the squares up one by one in float16, where 2048 + 1 is 2048: over many
+                        // elements the total stands still, and the deviation is a fraction of the right one.
+                        if (isWidened)
+                            std = E.Sqrt(E.Sum(E.Square(mask is null ? distance : E.Where(mask, distance, 0)), axes, keepdims: true) * slope * .5);
                         kept = E.Where(isZero, 0, Over(kept, 2 * E.Where(isZero, 1, std)));
                     }
 
@@ -115,25 +126,34 @@ public abstract partial class NDExpr
             // To the operand, whose shape a gradient of the kept shape broadcasts to; and to the elements that took part alone.
             void Reduced(E contribution)
             {
+                if (isWidened)
+                    contribution = InDtype(contribution, NPTypeCode.Half);
                 contribution = mask is null ? contribution : E.Where(mask, contribution, 0);
                 Accumulate(x, InTypeOf(x, y, contribution));
             }
         }
 
-        /// <summary>How many elements a condition holds for along some axes, as a number of the network's own dtype: <c>np.where(c, 1.0, 0.0)</c>
-        ///     would be float64 and widen every gradient behind it.</summary>
-        /// <param name="condition">The condition.</param>
-        /// <param name="axes">The axes, kept with a length of 1.</param>
+        /// <summary>A gradient in a dtype, one that is a number as a number of it.</summary>
+        /// <param name="g">The gradient.</param>
         /// <param name="type">The dtype.</param>
         /// <returns>The expression.</returns>
-        private static E CountOf(E condition, int[] axes, NPTypeCode type) => E.Sum(E.Cast(condition, type), axes, keepdims: true);
+        private static E InDtype(E g, NPTypeCode type) => IsNumber(g, out double value) ? Number(value, type) : E.Cast(g, type);
+
+        /// <summary>How many elements a condition holds for along some axes. They are counted in int64, as PyTorch counts them: a total of ones in
+        ///     the network's own dtype stops at 2^24 in float32, and is infinite past 65,504 in float16.</summary>
+        /// <param name="condition">The condition.</param>
+        /// <param name="axes">The axes, kept with a length of 1.</param>
+        /// <param name="type">The dtype to give the count in: an int64 would widen every gradient behind it to float64. It has to have room for
+        ///     the count.</param>
+        /// <returns>The expression.</returns>
+        private static E CountOf(E condition, int[] axes, NPTypeCode type) => E.Cast(E.CountNonzero(condition, axes, keepdims: true), type);
 
         /// <summary>The gradient of an extreme, evenly among the elements that are it, as torch.amax has it. An extreme that is NaN equals no
         ///     element, and 0 / 0 then says so: zeros would hide the NaN.</summary>
         /// <param name="g">The extreme's gradient, laid out for the operand.</param>
         /// <param name="isExtreme">Which elements are the extreme.</param>
         /// <param name="axes">The axes.</param>
-        /// <param name="type">The node's dtype.</param>
+        /// <param name="type">The dtype of <paramref name="g"/>, one with room for a count.</param>
         /// <returns>The operand's gradient.</returns>
         private E Evenly(E g, E isExtreme, int[] axes, NPTypeCode type) => Times(g, E.Cast(isExtreme, type)) / CountOf(isExtreme, axes, type);
 
@@ -182,7 +202,7 @@ public abstract partial class NDExpr
                 Accumulate(values, InTypeOf(values, y, Times(kept, laid)));
             if (!Reaches(weights))
                 return;
-            E back = Unbroadcast(kept * (values - Kept(y, shape, axes, y.Keepdims)), shape, ShapeOf(laid));
+            E back = Unbroadcast(kept * (values - Kept(y, shape, axes, y.Keepdims)), shape, ShapeOf(laid), TypeOf(y));
             if (order is not null)
             {
                 back = E.Reshape(back, Array.ConvertAll(order, i => own[i]));

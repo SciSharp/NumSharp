@@ -62,10 +62,26 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
 - The public graph builders include `MatMul`, `Reshape`, `Transpose`, `BroadcastTo`, `Flip`, `Slice`, `Concatenate`
   and `Pick`. These are explicit graph operations with narrower contracts than the corresponding eager functions.
   `CustomGradient` attaches reverse rules to a separate node, leaving other uses of its operand unchanged.
+- A rule of the caller's gets the gradient of its node in full, in the node's shape. One number for a gradient whose
+  elements are all the same goes to our own rules only (`GradientRule.TakesAnyShape`): a caller's may take its norm.
+  A rule for an expression that the value does not read is refused, since the pass would never come by it.
+- `CustomGradient` and `StopGradient` are a `RuledNode`: nothing but rules around a value, which an evaluation runs in
+  its place. So a condition, text and a number's adapting dtype come through. `StopGradient` of a number is the number.
+- An `np.matrix` in the graph is refused (`ReversePass.ResolveShape`). Its `*` is the matrix product and the graph holds
+  an elementwise node, so the gradient would be that of another expression.
+- A `Shift` without a fill is differentiated over the slices that an evaluation reads: `ReversePass.OpenShifts`
+  (`NDExpr.Gradient.Shifts.cs`) writes them down as `Slice` nodes before the pass, each region cut as `NDExprShifts` cuts
+  it. What keeps its rules or its gradient (a requested intermediate, a ruled node, an input of a rule) stays a node with
+  its own places. Where such a node would have to give back places that it has lost, the gradient is refused.
+- Counts are int64 and what is divided by them is float32 at least (`CountOf`): float16 ends at 65,504 elements.
+- Judge a gradient by the VALUES of the expression (`NDExprGradientJudge`: difference quotients), a scan by its steps
+  written out, and only then by PyTorch: a rule and its test can share a wrong idea of what an expression means.
 - Consumers can inspect a graph through `IsLeaf`, `ContainsReduce`, `OperandCount`, `OperandAt` and the read-only
   properties on the concrete nodes. Keep compiler state out of this surface. The private reverse pass adds
   contributions from every reader, reduces broadcast axes and casts each gradient to its parameter's dtype.
-  See `NDExprPublicSurfaceTests`, `NDExprGradientTests`, `NDExprGradientEdgeTests` and `NDExprReverseRuleTests`.
+  See `NDExprPublicSurfaceTests`, `NDExprGradientTests`, `NDExprGradientEdgeTests`, `NDExprReverseRuleTests`,
+  `NDExprGradientShiftTests`, `NDExprGradientClassTests`, `NDExprCustomGradientTests`, `NDExprScanRuleTests` and
+  `NDExprGradientCountTests`.
 - Snapshot `wrt` before the pass. Validate each rule as it is copied. A reshape, broadcast or transpose must
   validate, key and execute with the same private copy of its dimensions or permutation.
 - Keep user callbacks on the calling thread. A caller may hold a lock the rule needs. Scan construction and
@@ -76,17 +92,39 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   cache through the last block. Snapshot positional and output lists that later statements, deferred copies or
   exception cleanup will read after a delegate runs. See `NDExprNestedCallbackTests`.
 
+### The gradient of a scan
+
+- It is a scan the other way (`OfRecurrence`): the gradient that a step hands to the one before is a slope times the one
+  that arrives. The slopes are arrays (`StepsAsArrays`), computed from the results: the step's result IS the scan's node,
+  never a second copy of the step, or a rule that is no multiple of its gradient would be asked for two parts of it.
+- With a rule of the caller's in the step the slope is not enough. `OfRuledRecurrence` differentiates the step for a
+  symbolic gradient. Where the outcome is a multiple of it, the plain route goes on; otherwise the step's rules run inside
+  the scan the other way, with the gradient that really arrives (clipping it, taking its sign).
+- What a rule reads is one step's (`WithinOneStep`): it cannot reduce, shift or reshape the gradient, and a value that the
+  step reads whole, `Sum(w)`, has no gradient that one step knows. Both are refused, and the message names the way out: a
+  `CustomGradient` of its own around that value, outside of the step.
+- A value that does not read `Prev` is there before the loop. Under a rule of the caller's it is an operand of the scan
+  (`NDExprRecurrence.Of`, `HasRulesOfTheCaller`), so the rule sees the gradient of all steps, once. So does a node of the
+  body that the caller asks for (`OutOfTheSteps`).
+- A second derivative through such rules is right or refused (`ForAPartOfTheGradient`): where the first one needs a value
+  inside the step under a rule that is no multiple of the gradient, the rule would be asked for a part.
+
 ## Consumer-defined expressions
 
 - The protected `NDExpr(NDExpr definition)` constructor in `NDExpr.Extensions.cs` takes a complete symbolic definition.
   The graph exposes it as operand zero. `PropagateGradient` transforms the accumulated gradient on that edge.
   Keep the original wrapper for reverse mode and `CompiledExpression.Expression`.
-- Compile and print the expanded graph. A single binding context with `KeepsLeaves` preserves shared nodes, embedded
-  arrays, literals and delegate targets. Never expand tuple outputs separately, as they can share a side effect.
-  `NDExprContent.Extension` lets native graphs bypass the weak tables. A scan numbers its step before differentiation,
-  so `BindScanGradient` maps both the rule inputs and the callback result to that step. Use `ScanLeaf` for arrays and
-  `Prev`, and the completed `Rebuilt` map for intermediate expressions. A hoisted operand retains its own rules.
-  The callback runs during differentiation and gets a fresh binding context on every call. Carry `ScanLeaf`
+- A node with a definition (`HasDefinition`) is no node of a program. The hashing, comparing and binding walks go through
+  it to its `Definition`, so an expression has the program of the same one without wrappers, and a graph that is built
+  anew for every step finds it without a copy. Whoever asks a node what it is takes `ExpandExtensions()`: printing, a raw
+  kernel, the classes of arrays. A single binding context with `KeepsLeaves` preserves shared nodes, embedded
+  arrays, literals and delegate targets there. Never expand tuple outputs separately, as they can share a side effect.
+- The node holds its definition (`Extended`, in the place of `_asFirst`). In a weak table the garbage collector follows a
+  chain of layers link by link: a full collection over 4,000 of them took 5 s. `NDExprContent.Extension` lets native
+  graphs bypass the weak table of reverse rules.
+- A scan numbers its step before differentiation, so `BindScanGradient` maps both the rule inputs and the callback
+  result to that step. Use `ScanLeaf` for arrays and `Prev`, and the completed `Rebuilt` map for intermediate expressions.
+  A hoisted operand retains its own rules. The callback runs during differentiation and gets a fresh binding context on every call. Carry `ScanLeaf`
   through the contribution and the return to array operands so higher derivatives retain nested rules.
   Only the step's own numbered leaves may refer to its inputs. A callback's `Input(0)` can otherwise alias `Prev`.
 - See `NDExprInheritanceTests` and `examples/NDExprExtensions.cs` for C# 14 static extensions on `NDExpr` and `np`.

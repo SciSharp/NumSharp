@@ -466,7 +466,7 @@ namespace NumSharp.Backends.Iteration
         private static readonly object s_once = new();
 
         /// <summary>For the first of several expressions that are evaluated together again and again, a weak reference to their
-        ///     tuple.</summary>
+        ///     tuple. A node with a definition has an <see cref="Extended"/> here, from its construction on, with room for it.</summary>
         private object _asFirst;
 
         /// <summary>The tuple of some expressions: the one of their last evaluation while it is there, which knows its program.</summary>
@@ -477,15 +477,16 @@ namespace NumSharp.Backends.Iteration
         internal static TupleNode TupleOf(NDExpr[] exprs)
         {
             var first = exprs[0];
+            ref object asFirst = ref (first._asFirst is Extended own ? ref own.AsFirst : ref first._asFirst);
             // (Two threads may both store theirs, and one is forgotten.)
-            var last = first._asFirst as WeakReference<TupleNode>;
+            var last = asFirst as WeakReference<TupleNode>;
             if (last is not null && last.TryGetTarget(out var known) && known.IsOf(exprs))
                 return known;
             var tuple = new TupleNode((NDExpr[])exprs.Clone());
             if (last is not null)
                 last.SetTarget(tuple);
             else
-                first._asFirst = first._asFirst is null ? s_once : new WeakReference<TupleNode>(tuple);
+                asFirst = asFirst is null ? s_once : new WeakReference<TupleNode>(tuple);
             return tuple;
         }
 

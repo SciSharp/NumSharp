@@ -18,18 +18,28 @@ public abstract partial class NDExpr
         {
             if (Derivatives.TryGetValue(node, out var rules))
             {
+                E whole = null;
                 foreach (var rule in rules)
                 {
-                    if (!Reaches(rule.Input) || rule.Contribution(g, node) is not { } contribution)
+                    if (!Reaches(rule.Input))
                         continue;
+                    // A caller's rule may turn the gradient, or divide by its norm: it gets all the elements, where one number may stand
+                    // for them between our own rules.
+                    var arriving = rule.TakesAnyShape ? g : whole ??= InFull(g, node);
+                    if (rule.Contribution(arriving, node) is not { } contribution)
+                        continue;
+                    if (ReferenceEquals(contribution, arriving))
+                        contribution = g;   // handed through, so the number can go on
+                    else
+                        contribution = _stepInputs is null ? WithoutOpenShifts(contribution, isOfARule: true) : WithinOneStep(contribution);
                     // It is the input's gradient, whatever shape the node has (a determinant's is a matrix). One that is larger is summed to
                     // the input's shape, as PyTorch does with what a Function returns.
                     if (!DefaultEngine.TryBroadcast(new[] { ShapeOf(contribution), ShapeOf(rule.Input) }, out var joint))
                         throw new NotSupportedException($"The gradient that {node} gives to an operand of shape {Shape.PythonTupleRepr(DimsOf(rule.Input))} has shape {Shape.PythonTupleRepr(DimsOf(contribution))}.");
-                    var reduced = Unbroadcast(contribution, joint, ShapeOf(rule.Input));
                     // A rule can return a mask or a wider value even when its input and output
                     // share a dtype. Convert each contribution before adding paths (bool + bool is OR).
                     var target = TypeOf(rule.Input);
+                    var reduced = Unbroadcast(contribution, joint, ShapeOf(rule.Input), target);
                     if (target.IsFloatingPoint() && !(ReferenceEquals(contribution, g) && target == TypeOf(node))
                         && !(reduced is CastNode cast && cast.Target == target))
                         reduced = E.Cast(reduced, target);

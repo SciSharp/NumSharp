@@ -446,7 +446,8 @@ namespace NumSharp.Backends.Iteration
                 return ctx.LeafRewrite?.Invoke(this) ?? BindNode(ctx);
             NDExprStack.Descend();
             if (ctx.Rebuilt.TryGet(this, out var done))
-                return done;
+                // (A literal under a definition has several readers through that. In a program each of them types one of its own.)
+                return done is ConstNode literal && !ctx.KeepsLeaves ? literal.Copy() : done;
             var bound = ctx.NodeInstead?.Invoke(this);
             if (bound is null)
             {

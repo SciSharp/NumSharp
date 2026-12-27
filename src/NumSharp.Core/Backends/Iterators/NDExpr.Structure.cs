@@ -559,11 +559,13 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand collector; an <see cref="ArrayNode"/> registers its array here.</param>
-        /// <remarks>Inlined into the node's caller: one call a node instead of two, on every call that builds its tree.</remarks>
+        /// <remarks>Inlined into the node's caller: one call a node instead of two, on every call that builds its tree. A node with a
+        /// definition has no place of its own: what reads it reads the definition, here as in the program, so an expression has the
+        /// program of the one without its wrappers.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            if (operands.Enters(this, out int first))
+            if (HasDefinition || operands.Enters(this, out int first))
                 HashNode(ref h, operands);
             else
                 h.Add(NDExprNodeTag.MetBefore, first);
@@ -573,8 +575,13 @@ namespace NumSharp.Backends.Iteration
         /// <see cref="BindArrays"/>'s order.</summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand collector.</param>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal virtual void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
-            => Definition.HashStructure(ref h, operands);
+        {
+            NDExprStack.Descend();   // the walk counts its visits for that, and this node is none
+            Definition.HashStructure(ref h, operands);
+        }
 
         /// <summary>
         /// Is this (possibly unbound) tree structurally identical to <paramref name="bound"/>, a tree whose
@@ -589,15 +596,20 @@ namespace NumSharp.Backends.Iteration
         /// the same others.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
-            => operands.WasCompared() || NodeEquals(bound, operands);
+            => !HasDefinition && operands.WasCompared() || NodeEquals(bound, operands);
 
         /// <summary>One node's part of <see cref="StructureEquals"/>: its kind and settings, then its operands in
         /// <see cref="BindArrays"/>'s order.</summary>
         /// <param name="bound">The cached tree's node at this place.</param>
         /// <param name="operands">The operand list of this tree.</param>
         /// <returns>True when the two are the same node over equal operands.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal virtual bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => Definition.StructureEquals(bound, operands);
+        {
+            NDExprStack.Descend();   // (as in HashNode)
+            return Definition.StructureEquals(bound, operands);
+        }
     }
 
     public sealed partial class InputNode
