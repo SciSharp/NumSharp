@@ -15,7 +15,7 @@ public static partial class DirectILKernelGenerator
         if (VectorBits == 0) return default;
         if (Avx512F.IsSupported) return new(256, nameof(Divide32Wide));
         if (Avx2.IsSupported && Fma.IsSupported)
-            return new(256, type == NPTypeCode.Int32 ? nameof(Divide32Signed) : nameof(DivideLongs), Split: true);
+            return new(256, type == NPTypeCode.Int32 ? nameof(Divide32Signed) : nameof(Divide32Unsigned), Split: true);
         if (Sse2.IsSupported) return new(128, nameof(Divide32X86));
         // Keep the generated scalar loop on Arm64. Its integer divide
         // needs no conversions to and from double.
@@ -35,6 +35,15 @@ public static partial class DirectILKernelGenerator
             return;
         }
 
+        if (!signed)
+        {
+            // The unpack and shuffle operate within 128-bit lanes, so the
+            // unsigned primitive consumes both halves in their original order.
+            il.Emit(mod);
+            il.EmitCall(OpCodes.Call, divide, null);
+            return;
+        }
+
         // Each conversion consumes half an input vector. Keep the loads,
         // stores and loop stride at full width even with four double lanes.
         var a = il.DeclareLocal(lane.Register);
@@ -44,35 +53,19 @@ public static partial class DirectILKernelGenerator
 
         void DivideHalf(bool lower)
         {
-            void Input(LocalBuilder value)
-            {
-                il.Emit(OpCodes.Ldloc, value);
-                if (signed)
-                {
-                    il.EmitCall(OpCodes.Call, lower ? VectorMethodCache.GetLower(lane.Bits, lane.Element)
-                                                  : VectorMethodCache.GetUpper(lane.Bits, lane.Element), null);
-                }
-                else
-                {
-                    // AVX2 only converts signed dwords to doubles directly.
-                    // Zero-extend UInt32 for the existing biased 64-bit divide.
-                    lane.As(il, typeof(uint));
-                    il.EmitCall(OpCodes.Call, lower ? VectorMethodCache.WidenLower(lane.Bits, typeof(uint))
-                                                  : VectorMethodCache.WidenUpper(lane.Bits, typeof(uint)), null);
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(lane.Bits, typeof(ulong), typeof(long)), null);
-                }
-            }
-
-            Input(a);
-            Input(b);
+            var half = lower ? VectorMethodCache.GetLower(lane.Bits, lane.Element)
+                             : VectorMethodCache.GetUpper(lane.Bits, lane.Element);
+            il.Emit(OpCodes.Ldloc, a);
+            il.EmitCall(OpCodes.Call, half, null);
+            il.Emit(OpCodes.Ldloc, b);
+            il.EmitCall(OpCodes.Call, half, null);
             il.Emit(mod);
             il.EmitCall(OpCodes.Call, divide, null);
         }
 
         DivideHalf(lower: true);
         DivideHalf(lower: false);
-        il.EmitCall(OpCodes.Call, signed ? VectorMethodCache.CreateFromHalves(lane.Bits, lane.Element)
-                                         : VectorMethodCache.Narrow(lane.Bits, typeof(long)), null);
+        il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(lane.Bits, lane.Element), null);
     }
 
     // Every int32/uint32 is exact in binary64. A non-integral quotient has
@@ -156,6 +149,32 @@ public static partial class DirectILKernelGenerator
         var q = a / b;
         if (signed && Sse41.IsSupported) q = Sse41.Floor(q);
         return Sse2.ConvertToVector128Int32WithTruncation(q);
+    }
+
+    // AVX2 has no unsigned dword-to-double instruction. Interleave each
+    // input with the high word of DivisionOffset. The biased doubles have
+    // unit spacing and their low words hold the original UInt32 values.
+    // Unpack and shuffle are lane-local, so the two groups return in order.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> Divide32Unsigned(Vector256<int> a, Vector256<int> b, bool mod)
+    {
+        var high = Vector256.Create((int)(DivisionBias >> 32));
+        var lo = DivideBiased(Avx2.UnpackLow(a, high), Avx2.UnpackLow(b, high), mod);
+        var hi = DivideBiased(Avx2.UnpackHigh(a, high), Avx2.UnpackHigh(b, high), mod);
+        // Select low dwords 0 and 2 of each half without a cross-lane permute.
+        var result = Avx.Shuffle(lo.AsSingle(), hi.AsSingle(), 0x88).AsInt32();
+        return Vector256.AndNot(result, Vector256.Equals(b, Vector256<int>.Zero));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<double> DivideBiased(Vector256<int> a, Vector256<int> b, bool mod)
+    {
+        var offset = Vector256.Create(DivisionOffset);
+        var x = a.AsDouble();
+        var y = b.AsDouble() - offset;
+        var q = Avx.Floor((x - offset) / y);
+        // Keep the bias in the result. Both q and x - q*y fit in a dword.
+        return mod ? Fma.MultiplyAddNegated(q, y, x) : q + offset;
     }
 
     // The x86 truncating conversions in both helpers return the indefinite

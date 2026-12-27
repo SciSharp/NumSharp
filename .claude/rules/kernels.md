@@ -30,8 +30,9 @@ a complete arithmetic group. The group can differ from the runtime's preferred v
 - On .NET 8 x86 without AVX-512DQ.VL, the 64-bit product uses packed partial products on SSE2 or AVX2. A factor of
   two selects addition before entering the loop. The shared operator cache also serves reversed and fused kernels.
 - For 32-bit floor division and remainder, AVX-512F widens eight inputs to doubles directly. AVX2 with FMA processes
-  two groups of four. Both keep the wider arithmetic when the runtime prefers narrower vectors. The four-input
-  fallback uses AVX or two SSE2 pairs. Without SSE4.1, signed division corrects truncation using the remainder.
+  two groups of four. Int32 converts directly. UInt32 unpacks into biased doubles and shuffles out their low words
+  after division. Both keep the wider arithmetic when the runtime prefers narrower vectors. The four-input fallback
+  uses AVX or two SSE2 pairs. Without SSE4.1, signed division corrects truncation using the remainder.
   Arm64 and disabled intrinsics keep scalar division. See `DenseIntegerKernelTests` for overflow, zeros and bounds.
 
 ## `ILKernelGenerator`: NDIter-driven per-chunk kernels
