@@ -29,10 +29,8 @@ using System.Reflection.Emit;
 //   VectorMethodCache.CreateElements / EmitVectorStore helpers — one source path
 //   covers all widths.
 //
-// SCOPE: same-width SIMD only (InputType == OutputType). The caller
-//   (DefaultEngine.TryStridedSimdUnaryOp) gates to float/double — the measured win
-//   (expensive vector ops like Sqrt) and where Vector.Create over a handful of lanes
-//   is cheap. Promoting/integer/predicate cases keep their existing routes.
+// Same-dtype SIMD for float and double, plus integer sign on 32- and 64-bit
+// lanes when the iterator lacks a hardware gather at the selected width.
 //
 // RELATED FILES:
 //   - DirectILKernelGenerator.Unary.cs        - contiguous unary kernels (sibling)
@@ -434,7 +432,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="locDst">The destination pointer.</param>
         /// <param name="locI">i.</param>
         /// <param name="locJ">j = −i.</param>
-        /// <param name="locControl">The lane-reversal control (null for 8-byte lanes).</param>
+        /// <param name="locControl">The lane-reversal control (null for immediate permutations).</param>
         /// <param name="offset">The group's element offset from i.</param>
         private static void EmitReversedUnaryGroup(
             ILGenerator il, UnaryKernelKey key, LocalBuilder locSrc, LocalBuilder locDst, LocalBuilder locI, LocalBuilder locJ,

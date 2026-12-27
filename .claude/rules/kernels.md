@@ -157,7 +157,8 @@ The proof and controls are in [default-engine-performance.md](https://github.com
 
 The BCL has no vector float16 arithmetic and no F16C (`Vector<Half>` throws). Three techniques, chosen by whether the
 operation needs real float math, all bit-exact with NumPy:
-- Bit-level AVX2 on raw ushort lanes: sign / negative / absolute, min / max / ptp / nanmin / nanmax (flat and per axis,
+- Bit-level operations on raw words. Dense sign and real angle use the selected SIMD width. The AVX2 paths cover
+  negative / absolute, min / max / ptp / nanmin / nanmax (flat and per axis,
   every layout: NumPy's sequential HALF loops, the first NaN and the first ±0 in NumPy's visiting order),
   maximum / minimum / fmax / fmin, the six comparisons, clip, and floor / ceil / trunc / rint. They compare through the
   sign-magnitude order map `key = bits ^ (0x8000 | asr(bits, 15))`, whose NaN keys lie outside the finite band.
@@ -234,9 +235,15 @@ Identical raw runs on float32, float64, Decimal and complex128 reuse the origina
 Irregular dense float64 `tanh` has an AVX2/FMA loop. See `SixMathTests`, `SixMathOracleTests`
 and [the six-function report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/six-math.md).
 
-`RealSign` handles native-width dense integer and float32/64 signs. Both zero signs return
-positive zero and NaN bits pass through. Dense real `angle` uses the sign bit, so negative zero
-maps to pi, and quiets signaling NaNs. The complex path calls `Math.Atan2` on interleaved lanes.
+`DirectILKernelGenerator.VectorLane` describes a register at the selected width. The generated unary loop
+advances in input elements. A widening real `angle` stores the lower and upper output registers in that
+order. The scalar loop and tail handle the same raw signed lanes. Negative zero maps to pi, and signaling
+NaNs become quiet while retaining sign and payload. The complex path calls `Math.Atan2` on interleaved lanes.
+`DirectILKernelGenerator.Unary.SignAngle` also emits integer and floating-point `sign`. Both zero signs return
+positive zero and NaN bits pass through. Half uses raw words in the dense loop. Ordinary integer and float
+lanes also use reversed, iterator and fused vector bodies. SSE2 uses shifts for 64-bit integer sign.
+For stepped integer sign, skip scratch tiles. Use NDIter's hardware gather when available, otherwise
+assemble 32- and 64-bit lanes from strided loads. See `SignAngleKernelTests`.
 Scale degrees in the resolved result dtype. See `FiveMathTests`, `FiveMathOracleTests` and
 [the five-operation report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/five-math.md).
 
@@ -390,14 +397,19 @@ of a 4×-unrolled SIMD loop in one method would exhaust the JIT's inline budget.
 ## Reversed runs: one load and a lane reversal
 
 An operand at inner byte stride −elemSize (`a[::-1]`, `np.flip(a)`, `m[:, ::-1]`) loads the V elements of a vector
-group with one contiguous load that ends at the group's first element, then reverses the lanes; a reversed output
-reverses and stores the same way (`DirectILKernelGenerator.InnerLoop.Reversed.cs`). AVX2 at 256 bits: `vpermpd`/`vpermq`
-0x1B for 8-byte lanes, `vpermps`/`vpermd` with 7..0 for 4-byte lanes, `vpshufb` per 128-bit half then `vpermq` 0x4E for
-1- and 2-byte lanes. The op's vector body is unchanged, so every lane computes the element pair the gather or scalar
-route gave it: byte-identical results, the NaN operand order included.
-- Patterns: each operand C (+e), R (−e) or S (0, inputs only); a call's pattern with an R runs its stage (a DynamicMethod
-  compiled on its first call). One- and two-input same-dtype SIMD kernels on a 256-bit AVX2 host; three or more inputs
-  (3^N − 2^N stages per output mode) and other hosts keep the gather / scalar route.
+group with one contiguous load that ends at the group's first element, then reverses the lanes. A reversed
+output reverses and stores the same way (`DirectILKernelGenerator.InnerLoop.Reversed.cs`). The operation's
+vector body keeps the same element pairs and NaN operand order. `ResolveReversal` gates the stage and
+selects the permutation at IL generation time. Hoist any control vector outside the loop.
+
+- At 128 bits use SSE2 shuffles, SSSE3 byte shuffle for small lanes when available, or an Arm64 table lookup.
+- At 256 bits use AVX2. Reverse 8-byte lanes with an immediate permutation, 4-byte lanes with a descending
+  index vector, and 1- or 2-byte lanes with a byte shuffle followed by a swap of the two 128-bit halves.
+- At 512 bits use AVX-512F for 4- and 8-byte lanes and AVX-512BW for words and bytes. Reverse bytes inside
+  each 128-bit group and then reverse the four groups. This works without VBMI.
+- Each operand is C (+e), R (−e) or S (0, inputs only). A pattern with an R runs its own DynamicMethod
+  on same-dtype SIMD kernels with one or two inputs. Unsupported widths and larger input counts keep
+  the gather or scalar route.
 - The 1-D shell takes them before the gather (a reversed output too); the 2-D block kernel admits a reversed input row
   (`Is2DElementwiseShape` reports it, `DirectILKernelGenerator.ServesReversedRows` confirms the kernel serves it), whose
   masked tail loads with the reversed lane mask (the top `tail` lanes) and ORs the integer fill in after the reversal.

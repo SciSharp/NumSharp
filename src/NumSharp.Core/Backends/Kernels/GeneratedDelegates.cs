@@ -226,7 +226,7 @@ namespace NumSharp.Backends.Kernels
         private static void ClearTrace() => DirectILKernelGenerator._trace.Clear();
         private static void ClearStridedUnary() => DirectILKernelGenerator._stridedUnaryCache.Clear();
         private static void ClearReversedUnary() => DirectILKernelGenerator._reversedUnaryCache.Clear();
-        private static void ClearUnary() => DirectILKernelGenerator._unaryCache.Clear();
+        private static void ClearUnary() => DirectILKernelGenerator.ClearUnaryKernels();
         private static void ClearWeightedSum() => DirectILKernelGenerator._weightedSumCache.Clear();
         private static void ClearWhereScalarX() => DirectILKernelGenerator._whereScalarXCache.Clear();
         private static void ClearWhereScalarXY() => DirectILKernelGenerator._whereScalarXYCache.Clear();

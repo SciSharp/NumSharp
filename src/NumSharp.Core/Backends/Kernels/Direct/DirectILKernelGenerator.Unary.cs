@@ -130,9 +130,9 @@ namespace NumSharp.Backends.Kernels
             if (!Enabled)
                 throw new InvalidOperationException("IL generation is disabled");
 
-            if (key.IsContiguous && key.Op == UnaryOp.Sign && key.InputType == key.OutputType &&
-                RealSign.Kernel(key.InputType) is { } sign)
-                return sign;
+            if (key.Op == UnaryOp.Sign && key.IsContiguous && key.IsSameType &&
+                (uint)key.InputType < (uint)SignSlots.Length)
+                return DenseUnaryKernel(SignSlots, key);
 
             // Hand-written contiguous Half loops already have static delegates.
             // A dictionary lookup on every short abs or conjugate call costs a
@@ -141,7 +141,6 @@ namespace NumSharp.Backends.Kernels
             {
                 switch (key.Op)
                 {
-                    case UnaryOp.Sign:   return HalfSignContiguous;
                     case UnaryOp.Conjugate: return HalfConjugateContiguous;
                     case UnaryOp.Negate: return HalfNegateContiguous;
                     case UnaryOp.Abs:
@@ -177,7 +176,7 @@ namespace NumSharp.Backends.Kernels
                     return (src, dst, _, _, _, n) => Buffer.MemoryCopy(src, dst, n * size, n * size);
                 }
 
-                if (key.Op == UnaryOp.Negate && key.IsSameType && key.InputType == NPTypeCode.Char)
+                if (key.Op is UnaryOp.Negate or UnaryOp.Sign && key.IsSameType && key.InputType == NPTypeCode.Char)
                     return GetUnaryKernel(new UnaryKernelKey(NPTypeCode.UInt16, NPTypeCode.UInt16, key.Op, true));
 
                 // Complex128 holds consecutive real and imaginary doubles. Both components
@@ -241,18 +240,23 @@ namespace NumSharp.Backends.Kernels
                 {
                     EmitBitwiseCountContiguous(il, key.InputType);
                 }
+                else if (key.Op == UnaryOp.Angle)
+                {
+                    if (!IsDenseRealAngle(key))
+                        throw new NotSupportedException($"No dense angle kernel for {key}.");
+                    if (VectorBits != 0)
+                        EmitUnarySimdLoop(il, key, inputSize, outputSize, VectorBits);
+                    else
+                        EmitUnaryScalarLoop(il, key, inputSize, outputSize);
+                }
+                else if (CanUseUnarySimd(key) || (VectorBits != 0 && key.Op == UnaryOp.Sign &&
+                         key.IsSameType && key.InputType == NPTypeCode.Half))
+                {
+                    EmitUnarySimdLoop(il, key, inputSize, outputSize, VectorBits);
+                }
                 else
                 {
-                    // Check if we can use SIMD for this operation
-                    bool canSimd = CanUseUnarySimd(key);
-                    if (canSimd)
-                    {
-                        EmitUnarySimdLoop(il, key, inputSize, outputSize);
-                    }
-                    else
-                    {
-                        EmitUnaryScalarLoop(il, key, inputSize, outputSize);
-                    }
+                    EmitUnaryScalarLoop(il, key, inputSize, outputSize);
                 }
             }
             else
@@ -323,6 +327,9 @@ namespace NumSharp.Backends.Kernels
             // Direct callers such as polynomial helpers also need the scalar loop.
             if (VectorBits == 0 || !key.IsSameType)
                 return false;
+
+            if (key.Op == UnaryOp.Sign)
+                return CanUseSimd(key.InputType);
 
             // Positive and real conjugate are identity loops. A vector load and store
             // suffice for both the flat loop and the strided narrow-row kernel.
@@ -489,133 +496,106 @@ namespace NumSharp.Backends.Kernels
         };
 
         /// <summary>
-        /// Emit SIMD loop for contiguous unary operations with 4x unrolling.
+        /// Emit the vector groups, any remaining full register and the scalar tail.
         /// </summary>
         private static void EmitUnarySimdLoop(ILGenerator il, UnaryKernelKey key,
-            int inputSize, int outputSize)
+            int inputSize, int outputSize, int bits)
         {
-            long vectorCount = GetVectorCount(key.InputType);
-            int unrollFactor = 4;
-            long unrollStep = vectorCount * unrollFactor;
-
-            var locI = il.DeclareLocal(typeof(long)); // loop counter
-            var locUnrollEnd = il.DeclareLocal(typeof(long)); // totalSize - unrollStep
-            var locVectorEnd = il.DeclareLocal(typeof(long)); // totalSize - vectorCount
-
-            var lblUnrollLoop = il.DefineLabel();
-            var lblUnrollLoopEnd = il.DefineLabel();
-            var lblRemainderLoop = il.DefineLabel();
-            var lblRemainderLoopEnd = il.DefineLabel();
+            bool angle = key.Op == UnaryOp.Angle;
+            var input = new VectorLane(bits, angle ? AngleLane(key.InputType) : key.InputType);
+            var output = new VectorLane(bits, angle ? AngleLane(key.OutputType) : key.OutputType);
+            long vectorCount = input.Count;
+            // A signed-byte angle already widens to two registers per input. On
+            // .NET 8, unrolling that body four times slows the AVX2 loop down.
+            bool byteAngle = angle && key.InputType == NPTypeCode.SByte;
+            bool signed64 = key.InputType == NPTypeCode.Int64 && key.Op is UnaryOp.Sign or UnaryOp.Angle;
+            var locI = il.DeclareLocal(typeof(long));
             var lblTailLoop = il.DefineLabel();
             var lblTailLoopEnd = il.DefineLabel();
-
-            // unrollEnd = totalSize - unrollStep
-            il.Emit(OpCodes.Ldarg_S, (byte)5); // totalSize
-            il.Emit(OpCodes.Ldc_I8, unrollStep);
-            il.Emit(OpCodes.Sub);
-            il.Emit(OpCodes.Stloc, locUnrollEnd);
-
-            // vectorEnd = totalSize - vectorCount
-            il.Emit(OpCodes.Ldarg_S, (byte)5); // totalSize
-            il.Emit(OpCodes.Ldc_I8, vectorCount);
-            il.Emit(OpCodes.Sub);
-            il.Emit(OpCodes.Stloc, locVectorEnd);
-
-            // i = 0
+            LocalBuilder? pi = null;
+            if (angle)
+            {
+                pi = il.DeclareLocal(output.Register);
+                if (byteAngle || signed64)
+                {
+                    il.EmitCall(OpCodes.Call, GetHelper(byteAngle ? nameof(AnglePi16) : nameof(AnglePi64)), null);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateBroadcast(output.Bits, output.Element), null);
+                }
+                else
+                    EmitIntegerVector(il, output, AngleBits(key.OutputType).pi);
+                il.Emit(OpCodes.Stloc, pi);
+            }
             il.Emit(OpCodes.Ldc_I8, 0L);
             il.Emit(OpCodes.Stloc, locI);
 
-            // === 4x UNROLLED SIMD LOOP ===
-            il.MarkLabel(lblUnrollLoop);
-
-            // if (i > unrollEnd) goto UnrollLoopEnd
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldloc, locUnrollEnd);
-            il.Emit(OpCodes.Bgt, lblUnrollLoopEnd);
-
-            // Process 4 vectors
-            for (int n = 0; n < unrollFactor; n++)
+            // Both the unrolled body and the remainder advance in INPUT elements.
+            // A widening operation may write two registers for each input register.
+            void Address(OpCode arg, long offset, int size)
             {
-                long offset = n * vectorCount;
-
-                // Load input vector at (i + offset) * inputSize
-                il.Emit(OpCodes.Ldarg_0); // input
+                il.Emit(arg);
                 il.Emit(OpCodes.Ldloc, locI);
-                if (offset > 0)
+                if (offset != 0)
                 {
                     il.Emit(OpCodes.Ldc_I8, offset);
                     il.Emit(OpCodes.Add);
                 }
-                il.Emit(OpCodes.Ldc_I8, (long)inputSize);
+                il.Emit(OpCodes.Ldc_I8, (long)size);
                 il.Emit(OpCodes.Mul);
                 il.Emit(OpCodes.Conv_I);
                 il.Emit(OpCodes.Add);
-                EmitVectorLoad(il, key.InputType);
-
-                // Vector operation
-                EmitUnaryVectorOperation(il, key.Op, key.InputType);
-
-                // Store result vector at (i + offset) * outputSize
-                il.Emit(OpCodes.Ldarg_1); // output
-                il.Emit(OpCodes.Ldloc, locI);
-                if (offset > 0)
-                {
-                    il.Emit(OpCodes.Ldc_I8, offset);
-                    il.Emit(OpCodes.Add);
-                }
-                il.Emit(OpCodes.Ldc_I8, (long)outputSize);
-                il.Emit(OpCodes.Mul);
-                il.Emit(OpCodes.Conv_I);
-                il.Emit(OpCodes.Add);
-                EmitVectorStore(il, key.OutputType);
             }
 
-            // i += unrollStep
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, unrollStep);
-            il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Stloc, locI);
+            void Group(long offset)
+            {
+                Address(OpCodes.Ldarg_0, offset, inputSize);
+                input.Load(il);
+                if (angle)
+                    EmitRealAngleVector(il, key, input, output, pi!);
+                else if (key.Op == UnaryOp.Sign)
+                    EmitVectorSign(il, input, key.InputType);
+                else
+                    EmitUnaryVectorOperation(il, key.Op, key.InputType);
 
-            il.Emit(OpCodes.Br, lblUnrollLoop);
-            il.MarkLabel(lblUnrollLoopEnd);
+                // The lowest output lanes are on top of the IL stack.
+                for (int i = 0; i < input.Count; i += output.Count)
+                {
+                    Address(OpCodes.Ldarg_1, offset + i, outputSize);
+                    output.Store(il);
+                }
+            }
 
-            // === REMAINDER SIMD LOOP (0-3 vectors) ===
-            il.MarkLabel(lblRemainderLoop);
+            void Groups(int factor)
+            {
+                long step = vectorCount * factor;
+                var last = il.DeclareLocal(typeof(long));
+                var body = il.DefineLabel();
+                var done = il.DefineLabel();
 
-            // if (i > vectorEnd) goto RemainderLoopEnd
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldloc, locVectorEnd);
-            il.Emit(OpCodes.Bgt, lblRemainderLoopEnd);
+                // Only enter when an entire group fits. The back edge reuses this bound.
+                il.Emit(OpCodes.Ldarg_S, (byte)5);
+                il.Emit(OpCodes.Ldc_I8, step);
+                il.Emit(OpCodes.Sub);
+                il.Emit(OpCodes.Stloc, last);
+                il.Emit(OpCodes.Ldloc, locI);
+                il.Emit(OpCodes.Ldloc, last);
+                il.Emit(OpCodes.Bgt, done);
 
-            // Load input vector
-            il.Emit(OpCodes.Ldarg_0); // input
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, (long)inputSize);
-            il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Conv_I);
-            il.Emit(OpCodes.Add);
-            EmitVectorLoad(il, key.InputType);
+                il.MarkLabel(body);
+                for (int n = 0; n < factor; n++)
+                    Group(n * vectorCount);
+                il.Emit(OpCodes.Ldloc, locI);
+                il.Emit(OpCodes.Ldc_I8, step);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Stloc, locI);
+                il.Emit(OpCodes.Ldloc, locI);
+                il.Emit(OpCodes.Ldloc, last);
+                il.Emit(OpCodes.Ble, body);
+                il.MarkLabel(done);
+            }
 
-            // Vector operation
-            EmitUnaryVectorOperation(il, key.Op, key.InputType);
-
-            // Store result vector
-            il.Emit(OpCodes.Ldarg_1); // output
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, (long)outputSize);
-            il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Conv_I);
-            il.Emit(OpCodes.Add);
-            EmitVectorStore(il, key.OutputType);
-
-            // i += vectorCount
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, vectorCount);
-            il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Stloc, locI);
-
-            il.Emit(OpCodes.Br, lblRemainderLoop);
-            il.MarkLabel(lblRemainderLoopEnd);
+            if (!byteAngle)
+                Groups(signed64 ? 2 : 4);
+            Groups(1);
 
             // === SCALAR TAIL LOOP ===
             il.MarkLabel(lblTailLoop);
@@ -625,34 +605,7 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldarg_S, (byte)5); // totalSize
             il.Emit(OpCodes.Bge, lblTailLoopEnd);
 
-            // output[i] = op(input[i])
-            il.Emit(OpCodes.Ldarg_1); // output
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, (long)outputSize);
-            il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Conv_I);
-            il.Emit(OpCodes.Add);
-
-            il.Emit(OpCodes.Ldarg_0); // input
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, (long)inputSize);
-            il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Conv_I);
-            il.Emit(OpCodes.Add);
-            EmitLoadIndirect(il, key.InputType);
-
-            // For predicate operations (IsFinite, IsNan, IsInf), operate on INPUT type
-            if (EmitsResultFromInputType(key.Op))
-            {
-                EmitUnaryScalarOperation(il, key.Op, key.InputType);
-            }
-            else
-            {
-                EmitConvertTo(il, key.InputType, key.OutputType);
-                EmitUnaryScalarOperation(il, key.Op, key.OutputType);
-            }
-
-            EmitStoreIndirect(il, key.OutputType);
+            EmitUnaryScalarElement(il, key, inputSize, outputSize, locI, 0);
 
             // i++
             il.Emit(OpCodes.Ldloc, locI);
@@ -757,6 +710,11 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Mul);
             il.Emit(OpCodes.Conv_I);
             il.Emit(OpCodes.Add);
+            if (key.Op == UnaryOp.Angle)
+            {
+                EmitRealAngleScalar(il, key);
+                return;
+            }
             EmitLoadIndirect(il, key.InputType);
 
             // For predicate operations (IsFinite, IsNan, IsInf), operate on INPUT type
