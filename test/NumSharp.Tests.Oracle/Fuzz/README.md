@@ -1959,6 +1959,9 @@ matrix and is exact: every carved case diverges, no kept case does. To redraw it
 `python gen_viewflags_oracle.py all --uncarved <dir>`, copy the files over the build output's corpus, run the four
 gates with `NUMSHARP_ORACLE_FAILURE_DUMP=<file>`, and compare the dump with `_gap_of`'s rules.
 
+**VF29 fixed**. With `keepdims=True`, `np.median` and `np.nanmedian` return a writable 0-d view even when the input
+has no axes. The four cases for 0-d owners and offset views are back in the `view_flags` gate.
+
 **Redrawn 2026-10-12, when branch strings was rebased onto journey4** (34 ids and 474 carved cells since): strings'
 fixes made VF03, VF05, VF11, VF18, VF23, VF24, VF25, VF28, VF33, VF35, VF39 and VF40 match NumPy (their rules are
 dropped) and narrowed VF01 (no longer `np.unravel_index` of a 0-d), VF08 (np.median / np.nanmedian only), VF12
@@ -2046,7 +2049,7 @@ regenerated; `OpenBugs.ViewFlags.cs`'s two searchsorted pins are untagged.
 - *Read-only*: np.positive of a read-only array stays read-only (VF14, fixed 2026-11-08; np.array's copy is writeable
   since parity QA-35), a basic index of a read-only broadcast through the
   `object[]` indexer is writeable (VF23), `np.broadcast_arrays` hands a read-only broadcast back writeable (VF17),
-  `np.median` / `np.nanmedian` of a 0-d with keepdims is read-only (VF29).
+  `np.median` / `np.nanmedian` of a 0-d with keepdims was read-only (VF29, fixed).
 - *View, copy or the operand itself*: VF04, VF13, VF16, VF18, VF26, VF27, VF28, VF35, VF37 (converged by 2026-11-06),
   VA04; NumPy scalars
   that came back as writeable 0-d arrays (VF01, VF02, VF03: VF03 fixed by the strings rebase, VF01 and VF02 on

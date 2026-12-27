@@ -124,7 +124,8 @@ namespace NumSharp.Backends
             // (ufunc_object.c:2213) — same here, straight to the iterator.
             if (@out is not null || where is not null)
             {
-                return ExecuteUnaryUfuncInto(nd, op, inputType, outputType, @out, where);
+                var delivered = ExecuteUnaryUfuncInto(nd, op, inputType, outputType, @out, where);
+                return @out is null ? delivered.PyArray_Return() : delivered;
             }
 
             // Handle scalar case

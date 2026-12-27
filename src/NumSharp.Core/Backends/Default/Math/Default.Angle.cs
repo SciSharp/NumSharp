@@ -72,7 +72,7 @@ namespace NumSharp.Backends
                 a = a.TensorEngine.Multiply(a, scale, a.typecode);
             }
 
-            return a;
+            return a.PyArray_Return();
         }
 
         // arctan2(+0, x) depends only on the sign bit and NaN payload. Avoid

@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -38,6 +39,53 @@ namespace NumSharp.Backends
             return scalar;
         }
 
+        // For a 0-D output, bmm_einsum uses matmul exactly when the last two
+        // inputs share a non-singleton label. Otherwise it calls multiply.
+        // A final step with any other arity goes through c_einsum.
+        private static bool EndsWithReshapedProduct(string subscripts, string[] terms, NDArray[] operands,
+            EinsumPathPlanner.Directive directive)
+        {
+            var path = directive.ExplicitPath;
+            if (operands.Length == 2 && path is null)
+            {
+                // The usual inner product needs neither a planner nor label sets.
+                for (int i = 0; i < terms[0].Length; i++)
+                {
+                    if (operands[0].Shape.dimensions[i] == 1) continue;
+                    int j = terms[1].IndexOf(terms[0][i]);
+                    if (j >= 0 && operands[1].Shape.dimensions[j] != 1) return true;
+                }
+                return false;
+            }
+
+            path ??= EinsumPathPlanner.Compute(subscripts, EinsumPathShapes(operands), directive, pathOnly: true).path;
+            if (path.Length == 0 || path[^1].Length != 2) return false;
+
+            // A label present on both sides of the last step must survive every
+            // earlier step. Labels eliminated within one side cannot overlap.
+            var groups = new List<HashSet<char>>(operands.Length);
+            for (int i = 0; i < operands.Length; i++)
+            {
+                var labels = new HashSet<char>();
+                for (int j = 0; j < terms[i].Length; j++)
+                    if (operands[i].Shape.dimensions[j] != 1)
+                        labels.Add(terms[i][j]);
+                groups.Add(labels);
+            }
+            for (int i = 0; i < path.Length - 1; i++)
+            {
+                var merged = new HashSet<char>();
+                foreach (int index in path[i].OrderByDescending(x => x))
+                {
+                    int at = index < 0 ? groups.Count + index : index;
+                    merged.UnionWith(groups[at]);
+                    groups.RemoveAt(at);
+                }
+                groups.Add(merged);
+            }
+            return groups[0].Overlaps(groups[1]);
+        }
+
         /// <inheritdoc />
         [NDScoped] // reclaims the cast operands, every pairwise step's terms and products, and the layout copy
         public override NDArray Einsum(string subscripts, NDArray[] operands, NDArray @out = null,
@@ -58,9 +106,9 @@ namespace NumSharp.Backends
             // before c_einsum runs, and refuses a path that leaves more than one operand ("Invalid einsum_path is
             // specified: 1 more operands has to be contracted.", a RuntimeError) - so that check, and the planner's own,
             // come before order=, casting= and out=. NumSharp contracts left to right whatever the path says, so only the
-            // plan's checks are used.
+            // plan's checks and final result kind are used.
             if (directive is { ExplicitPath: not null } explicitPath)
-                EinsumPathPlanner.Compute(subscripts, EinsumPathShapes(operands), explicitPath);
+                EinsumPathPlanner.Compute(subscripts, EinsumPathShapes(operands), explicitPath, pathOnly: true);
 
             order = Backends.GufuncGuard.RequireOrder(order);   // a lowercase letter is NumPy's too
             Backends.GufuncGuard.RequireCasting(casting);
@@ -209,7 +257,20 @@ namespace NumSharp.Backends
             result = ApplyOrder(result, order, operands);
 
             if (@out is null)
+            {
+                // Optimized einsum returns its final operation directly. A matrix
+                // product reshaped to () is an array view, even for an empty dot.
+                if (result.ndim == 0 && operands.Length >= 2 && directive is { } opt &&
+                    EndsWithReshapedProduct(subscripts, inputTerms, operands, opt))
+                {
+                    // The left-to-right value fold can end with a multiply even
+                    // when NumPy's chosen path ends with a matrix product.
+                    if (result.Shape.OwnsData)
+                        result = result.AsArrayResult().view();
+                    return result.MarkExplicitZeroDimArray();
+                }
                 return EinsumReturn(result);
+            }
 
             // Rank was validated at parse; a same-rank extent mismatch is reported here. NumPy leaks
             // NpyIter's "remapped shapes" text for this (the same iterator wording the label-extent

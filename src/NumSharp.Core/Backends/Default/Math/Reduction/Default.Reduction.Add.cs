@@ -311,7 +311,7 @@ namespace NumSharp.Backends
                 {
                     wide.Dispose();
                 }
-                if (@out is null) return halfResult;
+                if (@out is null) return halfResult.PyArray_Return();
                 try
                 {
                     for (long i = 0; i < halfResult.size; i++) @out.SetAtIndex(halfResult.GetAtIndex(i), i);

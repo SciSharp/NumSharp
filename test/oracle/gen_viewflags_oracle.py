@@ -1870,7 +1870,6 @@ GAPS = {
     "VF26": "results NumPy returns as a VIEW of an internal temporary (np.tile with unit reps of a 0-d input, "
             "np.kron with a 0-d, np.nanmedian along an axis — MaskedArray.filled's _data view) come back owning "
             "their data",
-    "VF29": "np.median / np.nanmedian of a 0-d with keepdims=True are read-only; NumPy returns a writeable 0-d array",
     "VA02": "np.take_along_axis with F-ordered indices returns a C-ordered result; NumPy's follows the indices (F)",
     "VA04": "np.cov / np.corrcoef results do not own their data (OWNDATA false): both end with ndarray.squeeze, which "
             "in NumSharp returns a new view where NumPy returns the array itself (VF04)",
@@ -1929,8 +1928,6 @@ def _gap_of(tier, case):
                 or (fn == "kron" and lay == "own_0d+own_f_2d")
                 or (fn == "nanmedian" and axis is not None and not p.get("keepdims"))):
             return "VF26"
-        if fn in ("median", "nanmedian") and lay in ("own_0d", "view_0d") and p.get("keepdims"):
-            return "VF29"
         return None
     if tier == "shapes":
         # The shapes tier keeps no gap since VS01 (np.zeros / ones / empty / full allocating a view Shape's F or permuted

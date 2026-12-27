@@ -375,7 +375,8 @@ namespace NumSharp.Backends
 
             if (@out is null && where is null)
                 return ExecuteComparisonOp(lhs, rhs, op);
-            return ExecuteComparisonUfuncInto(lhs, rhs, op, lhs.GetTypeCode, rhs.GetTypeCode, @out, where);
+            var delivered = ExecuteComparisonUfuncInto(lhs, rhs, op, lhs.GetTypeCode, rhs.GetTypeCode, @out, where);
+            return @out is null ? delivered.PyArray_Return() : delivered;
         }
     }
 }

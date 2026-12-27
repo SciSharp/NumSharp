@@ -20,7 +20,7 @@ namespace NumSharp.Backends
 
             // The node has a method for each float dtype, because the series is bit-exact only when it is run in the operand's own
             // (NDExprI0 in NDExpr.Functions.cs), and NumPy's refusal of complex numbers.
-            return Evaluate(NDExpr.I0(x));
+            return Evaluate(NDExpr.I0(x)).MarkExplicitZeroDimArray();
         }
     }
 }

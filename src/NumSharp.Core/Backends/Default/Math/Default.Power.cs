@@ -96,7 +96,10 @@ namespace NumSharp.Backends
             // route: NumPy's own decision is replayed there (Default.Power.StrideZero.cs).
             NPTypeCode loop = ResolvePowerLoop(lhs, rhs, typeCode);
             if (loop == NPTypeCode.Single || loop == NPTypeCode.Double)
-                return PowerFloatLoop(lhs, rhs, loop, typeCode, @out, where);
+            {
+                var delivered = PowerFloatLoop(lhs, rhs, loop, typeCode, @out, where);
+                return @out is null ? delivered.PyArray_Return() : delivered;
+            }
 
             // ufunc out=/where=: skip the scalar-exponent fast paths (they return
             // fresh arrays) and route through the iterator with the provided out.
@@ -135,7 +138,7 @@ namespace NumSharp.Backends
             {
                 var fast = TryScalarExponentFastPath(lhs, rhs);
                 if (fast is not null)
-                    return fast;
+                    return fast.PyArray_Return();
             }
 
             return ExecuteBinaryOp(lhs, rhs, BinaryOp.Power);

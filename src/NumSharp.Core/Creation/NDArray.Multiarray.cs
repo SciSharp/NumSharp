@@ -1749,7 +1749,7 @@ namespace NumSharp
             // selection runs on unit views (NDStringArrays.Where). The broadcast is validated first, as NumPy's iterator
             // does, and NumPy's result layout comes from the broadcast operands.
             if (text)
-                return Backends.Strings.NDStringArrays.Where(condition, x, y, dims);
+                return Backends.Strings.NDStringArrays.Where(condition, x, y, dims).MarkExplicitZeroDimArray();
 
             // Detect "originally scalar" on the user-supplied operands BEFORE broadcasting
             // expands them into stride-0 views. The scalar fast path below dispatches
@@ -1808,7 +1808,7 @@ namespace NumSharp
             // result linearly; every other layout is written by WhereImpl's iterator, which walks the result's own
             // strides. Allocated straight from the layout: np.empty lays a new array out from the dimensions and its
             // order letter alone (NumPy's np.empty(shape)), which would drop the K layout's F / permuted strides.
-            var result = new NDArray(outType, resultLayout, false);
+            var result = new NDArray(outType, resultLayout, false).MarkExplicitZeroDimArray();
 
             // Handle empty arrays - nothing to iterate
             if (result.size == 0)

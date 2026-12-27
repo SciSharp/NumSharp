@@ -55,8 +55,9 @@ namespace NumSharp.Backends
             if (@out is not null || where is not null)
             {
                 var loopType = typeCode ?? PromoteATan2Binary(y, x);
-                return ExecuteBinaryUfuncInto(y, x, BinaryOp.ATan2,
+                var delivered = ExecuteBinaryUfuncInto(y, x, BinaryOp.ATan2,
                     y.GetTypeCode, x.GetTypeCode, loopType, @out, where);
+                return @out is null ? delivered.PyArray_Return() : delivered;
             }
 
             // An empty operand: NumPy still broadcasts the operands (its error for shapes that do not broadcast) and

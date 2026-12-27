@@ -854,9 +854,9 @@ namespace NumSharp.Backends
                 UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_SAME_KIND_CASTING, null);
                 return @out;
             }
-            // A fresh 0-d result (scalar q, axis=None — the np.median/percentile/quantile flat
-            // forms) is a numpy SCALAR at the boundary: read-only (PyArray_Return semantics).
-            return result.PyArray_Return();
+            // _ureduce indexes with (Ellipsis, *newaxes) for keepdims. Even when
+            // there are no axes to insert, r[...] is a writable array view.
+            return keepdims ? result.MarkExplicitZeroDimArray() : result.PyArray_Return();
         }
 
         /// <summary>

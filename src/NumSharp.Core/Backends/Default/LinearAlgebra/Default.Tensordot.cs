@@ -108,7 +108,7 @@ namespace NumSharp.Backends
             var resultShape = new long[oldA.Length + oldB.Length];
             oldA.CopyTo(resultShape, 0);
             oldB.CopyTo(resultShape, oldA.Length);
-            return product.reshape(resultShape);
+            return product.reshape(resultShape).MarkExplicitZeroDimArray();
         }
 
         /// <summary>NumPy's <c>len(set(axes)) != len(axes)</c>: a literal repeat among the raw axis values, tested before any

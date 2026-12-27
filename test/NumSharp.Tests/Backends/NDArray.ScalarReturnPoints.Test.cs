@@ -52,8 +52,8 @@ namespace NumSharp.Tests.Backends
             {
                 string name = spec.Split(':')[0];
                 int nin = spec[^1] - '0';
-                NDArray x = integerOnly.Contains(name) ? np.array(6L) : np.array(0.5);
-                NDArray y = integerOnly.Contains(name) || name == "ldexp" ? np.array(3L) : np.array(0.25);
+                using NDArray x = integerOnly.Contains(name) ? np.array(6L) : np.array(0.5);
+                using NDArray y = integerOnly.Contains(name) || name == "ldexp" ? np.array(3L) : np.array(0.25);
                 var method = typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static)
                     .Where(m => m.Name == name && m.GetParameters().Length >= nin
                                 && m.GetParameters().Take(nin).All(p => p.ParameterType == typeof(NDArray))
@@ -65,10 +65,32 @@ namespace NumSharp.Tests.Backends
                     continue;
                 }
                 var argv = method.GetParameters().Select((p, i) => i == 0 ? x : i == 1 && nin == 2 ? y : p.DefaultValue).ToArray();
-                object r = method.Invoke(null, argv);
-                string kind = r is ITuple t ? string.Join(",", Enumerable.Range(0, t.Length).Select(i => Kind(t[i]))) : Kind(r);
-                if (kind.Split(',').Any(k => k != "scalar"))
-                    failures.Add($"np.{name}: {kind}");
+                CheckResult("plain");
+                int mask = Array.FindIndex(method.GetParameters(), p => p.Name == "where");
+                if (mask >= 0)
+                    foreach (bool select in new[] { true, false })
+                    {
+                        using var where = np.array(select);
+                        argv[mask] = where;
+                        CheckResult($"where={select}");
+                    }
+
+                void CheckResult(string route)
+                {
+                    // A false mask leaves the value unspecified. Its return kind is still defined.
+                    object result = method.Invoke(null, argv);
+                    if (result is ITuple tuple)
+                    {
+                        for (int i = 0; i < tuple.Length; i++) CheckSlot(tuple[i]);
+                    }
+                    else CheckSlot(result);
+
+                    void CheckSlot(object slot)
+                    {
+                        if (Kind(slot) != "scalar") failures.Add($"np.{name} {route}: {Kind(slot)}");
+                        (slot as NDArray)?.Dispose();
+                    }
+                }
             }
             failures.Should().BeEmpty("NumPy returns a scalar from every ufunc whose operands are all 0-d");
         }

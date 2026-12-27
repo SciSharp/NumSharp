@@ -225,7 +225,7 @@ namespace NumSharp.Backends
             if (a.GetTypeCode != NPTypeCode.Complex)
                 return NDArray.ones(a.Shape.IsFContiguous && !a.Shape.IsContiguous
                     ? new Shape(a.Shape.dimensions, 'F', copy: false)
-                    : new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean);
+                    : new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean).PyArray_Return();
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `==` gives NumPy's semantics exactly: -0.0 == 0 (real), NaN/Inf != 0 (not real).
@@ -250,7 +250,7 @@ namespace NumSharp.Backends
                 // an ARC reference. The alias retains the owner as its base.
                 var owner = GetStorage(DType.Boolean);
                 owner.Allocate(a.Shape.AsClean(), DType.Boolean, fillZeros: true);
-                return new NDArray(a.ndim == 0 ? owner : owner.Alias(owner.Shape));
+                return new NDArray(a.ndim == 0 ? owner : owner.Alias(owner.Shape)).PyArray_Return();
             }
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.

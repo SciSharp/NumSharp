@@ -183,6 +183,59 @@ public class FreshProductTests
     }
 
     [TestMethod]
+    public void OptimizedEinsumReturnsTheReshapedProductOnlyForContractedNonSingletonAxes()
+    {
+        // NumPy 2.5.4 bmm_einsum squeezes singleton axes before choosing matmul or multiply.
+        using var v = np.array(new[] { 1.0, 2.0 });
+        using var empty = v[":0"];
+        using var one = v[":1"];
+        using var dst = np.array(0.0);
+        var pair = new[] { v, v };
+        foreach (object optimize in new object[] { true, "greedy", "optimal" })
+        {
+            using var dot = np.einsum("i,i->", pair, optimize: optimize);
+            Assert.AreEqual(0, dot.ndim);
+            Assert.IsFalse(np.isscalar(dot));
+            Assert.IsTrue(dot.flags.writeable && !dot.flags.owndata);
+            Assert.AreEqual(5.0, dot.GetDouble(0));
+            np.copyto(dot, dst);
+            Assert.AreEqual(1.0, v.GetDouble(0));
+            using var zero = np.einsum("i,i", new[] { empty, empty }, optimize: optimize);
+            Assert.IsTrue(!np.isscalar(zero) && zero.flags.writeable && !zero.flags.owndata);
+            Assert.AreEqual(0.0, zero.GetDouble(0));
+            using var singleton = np.einsum("i,i->", new[] { one, one }, optimize: optimize);
+            using var broadcast = np.einsum("i,i->", new[] { one, v }, optimize: optimize);
+            using var separate = np.einsum("i,j->", pair, optimize: optimize);
+            Assert.IsTrue(np.isscalar(singleton) && !singleton.flags.writeable);
+            Assert.IsTrue(np.isscalar(broadcast) && !broadcast.flags.writeable);
+            Assert.IsTrue(np.isscalar(separate) && !separate.flags.writeable);
+        }
+        Assert.AreSame(dst, np.einsum("i,i->", pair, @out: dst, optimize: true));
+        Assert.IsTrue(dst.flags.writeable);
+        Assert.AreEqual(5.0, dst.GetDouble(0));
+    }
+
+    [TestMethod]
+    public void OptimizedEinsumUsesTheLastStepOfTheChosenPathForTheReturnKind()
+    {
+        using var v = np.array(new[] { 1.0, 2.0 });
+        using var scale = np.array(3.0);
+        var operands = new[] { v, v, scale };
+        var scaledFirst = new EinsumPath(new[] { new[] { 0, 2 }, new[] { 0, 1 } });
+        var allAtOnce = new EinsumPath(new[] { new[] { 0, 1, 2 } });
+        using var multiply = np.einsum("i,i,->", operands, optimize: true);
+        using var direct = np.einsum("i,i,->", operands, optimize: allAtOnce);
+        using var dot = np.einsum("i,i,->", operands, optimize: scaledFirst);
+        using var triple = np.einsum("i,i,i->", new[] { v, v, v }, optimize: true);
+        Assert.IsTrue(np.isscalar(multiply) && !multiply.flags.writeable);
+        Assert.IsTrue(np.isscalar(direct) && !direct.flags.writeable);
+        Assert.IsTrue(!np.isscalar(dot) && dot.flags.writeable && !dot.flags.owndata);
+        Assert.IsTrue(!np.isscalar(triple) && triple.flags.writeable && !triple.flags.owndata);
+        Assert.AreEqual(15.0, dot.GetDouble(0));
+        Assert.AreEqual(9.0, triple.GetDouble(0));
+    }
+
+    [TestMethod]
     public void ScalarEinsumOwnsAReadOnlyValueAndKeepsExplicitOutputWritable()
     {
         using var x = np.array(Enumerable.Range(0, 8).Select(i => (long)i).ToArray());

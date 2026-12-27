@@ -312,7 +312,7 @@ namespace NumSharp.Backends
                 if (rText)
                     UnmanagedStorage.Copyto(outR, r, NPY_CASTING.NPY_SAME_KIND_CASTING, where);
                 completed = true;
-                return (outQ ?? q, outR ?? r);
+                return (outQ ?? q.PyArray_Return(), outR ?? r.PyArray_Return());
             }
             finally
             {
