@@ -505,8 +505,9 @@ namespace NumSharp.Backends.Kernels
             var input = new VectorLane(bits, angle ? AngleLane(key.InputType) : key.InputType);
             var output = new VectorLane(bits, angle ? AngleLane(key.OutputType) : key.OutputType);
             long vectorCount = input.Count;
-            // Int64 sign and angle sustain the same throughput with a smaller body.
-            // Keep pi live across the loop instead of reloading it in every group.
+            // A signed-byte angle already widens to two registers per input. On
+            // .NET 8, unrolling that body four times slows the AVX2 loop down.
+            bool byteAngle = angle && key.InputType == NPTypeCode.SByte;
             bool signed64 = key.InputType == NPTypeCode.Int64 && key.Op is UnaryOp.Sign or UnaryOp.Angle;
             var locI = il.DeclareLocal(typeof(long));
             var lblTailLoop = il.DefineLabel();
@@ -515,9 +516,9 @@ namespace NumSharp.Backends.Kernels
             if (angle)
             {
                 pi = il.DeclareLocal(output.Register);
-                if (key.InputType == NPTypeCode.Int64)
+                if (byteAngle || signed64)
                 {
-                    il.EmitCall(OpCodes.Call, GetHelper(nameof(AnglePi64)), null);
+                    il.EmitCall(OpCodes.Call, GetHelper(byteAngle ? nameof(AnglePi16) : nameof(AnglePi64)), null);
                     il.EmitCall(OpCodes.Call, VectorMethodCache.CreateBroadcast(output.Bits, output.Element), null);
                 }
                 else
@@ -592,7 +593,8 @@ namespace NumSharp.Backends.Kernels
                 il.MarkLabel(done);
             }
 
-            Groups(signed64 ? 2 : 4);
+            if (!byteAngle)
+                Groups(signed64 ? 2 : 4);
             Groups(1);
 
             // === SCALAR TAIL LOOP ===

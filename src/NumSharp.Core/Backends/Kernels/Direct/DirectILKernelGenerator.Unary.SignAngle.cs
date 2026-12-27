@@ -214,15 +214,20 @@ namespace NumSharp.Backends.Kernels
             il.EmitCall(OpCodes.Call, VectorMethodCache.GreaterThan(lane.Bits, lane.Element), null);
         }
 
-        // A literal is folded into a memory operand on each packed Int64 AND
-        // on .NET 8. Materialize the invariant once before the loop instead.
+        private const short HalfPiBits = 0x4248;
+
+        // .NET 8 can fold the constant back into a memory operand on every
+        // packed AND, twice per signed-byte input vector. Broadcast it once.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static short AnglePi16() => HalfPiBits;
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static long AnglePi64() => BitConverter.DoubleToInt64Bits(Math.PI);
 
         private static (long pi, long magnitude, long infinity, long quiet) AngleBits(NPTypeCode output)
             => output switch
             {
-                NPTypeCode.Half => (0x4248L, (long)short.MaxValue, 0x7c00L, 0x0200L),
+                NPTypeCode.Half => (HalfPiBits, (long)short.MaxValue, 0x7c00L, 0x0200L),
                 NPTypeCode.Single => ((long)BitConverter.SingleToInt32Bits(MathF.PI), (long)int.MaxValue, 0x7f800000L, 0x00400000L),
                 _ => (BitConverter.DoubleToInt64Bits(Math.PI), long.MaxValue, 0x7ff0000000000000L, 0x0008000000000000L)
             };
