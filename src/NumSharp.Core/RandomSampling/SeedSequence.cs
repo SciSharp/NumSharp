@@ -875,9 +875,11 @@ namespace NumSharp
         ///     handful of words, not an NDArray.
         /// </summary>
         /// <param name="nWords">The word count (non-negative).</param>
-        /// <returns>The words.</returns>
+        /// <returns>A new array of the words: the same ones for every call, and a shorter request gives the first of them.</returns>
+        /// <exception cref="ValueError"><paramref name="nWords"/> is negative, in the words of <see cref="generate_state"/>.</exception>
         public unsafe uint[] GenerateState(int nWords)
         {
+            ThrowIfNegative(nWords);
             var state = new uint[nWords];
             fixed (uint* p = state)
                 FillState(p, nWords);
@@ -889,13 +891,25 @@ namespace NumSharp
         ///     <c>generate_state(n_words, np.uint64)</c> — twice as many uint32 words viewed little-endian) as a managed array.
         /// </summary>
         /// <param name="nWords">The word count (non-negative).</param>
-        /// <returns>The words.</returns>
+        /// <returns>A new array of the words: the same ones for every call, and a shorter request gives the first of them.</returns>
+        /// <exception cref="ValueError"><paramref name="nWords"/> is negative, in the words of <see cref="generate_state"/>.</exception>
         public unsafe ulong[] GenerateState64(int nWords)
         {
+            ThrowIfNegative(nWords);
             var result = new ulong[nWords];
             fixed (ulong* p = result)
                 FillState((uint*)p, 2L * nWords); // little-endian: word 2i is the low half of result[i]
             return result;
+        }
+
+        /// <summary>Refuses a negative word count as NumPy's <c>np.zeros(n_words)</c> does. A managed array would answer with .NET's
+        ///     OverflowException, which says nothing of the argument.</summary>
+        /// <param name="nWords">The word count.</param>
+        /// <exception cref="ValueError">It is negative.</exception>
+        private static void ThrowIfNegative(int nWords)
+        {
+            if (nWords < 0)
+                throw new ValueError("negative dimensions are not allowed");
         }
 
         // ---- spawning ----

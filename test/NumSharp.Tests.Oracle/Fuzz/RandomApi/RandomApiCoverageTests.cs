@@ -169,6 +169,8 @@ namespace NumSharp.Tests.Fuzz.RandomApi
             ["NumPyRandom.ToString"] = "Python's str(), no parameters",
             ["Generator.ToString"] = "Python's str(), no parameters",
             ["SeedSequence.ToString"] = "Python's repr(), no parameters",
+            ["SeedSequence.GenerateState"] = "generate_state(n_words, np.uint32) as a C# array; its cases record NumPy's method of that one name",
+            ["SeedSequence.GenerateState64"] = "generate_state(n_words, np.uint64) as a C# array; its cases record NumPy's method of that one name",
         };
 
         /// <summary>

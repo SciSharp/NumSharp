@@ -3520,9 +3520,10 @@ Plan and state: [random-oracle-coverage.md](https://github.com/SciSharp/NumSharp
 hand-written dispatch (one C# call per NumPy call pattern); this family covers the WHOLE random world by exact
 overload: every public member of `NumPyRandom`, `NumPyRandom.State`, `NativeRandomState`, `Generator`, `BitGenerator`,
 the five engines (`MT19937`, `PCG64`, `PCG64DXSM`, `Philox`, `SFC64`) and their `State` classes, `SeedSequence`,
-`SeedlessSeedSequence` and the two seed-sequence interfaces — 493 members in `test/oracle/random_surface.json` (439 at
+`SeedlessSeedSequence` and the two seed-sequence interfaces — 547 members in `test/oracle/random_surface.json` (439 at
 the plan's P7; the wholeness pass added the 50 `np.random.<Class>(...)` factories and the `NDArray`/`BigInteger` bounds
-of `integers` and `randint`), which the G1 gate keeps equal to reflection.
+of `integers` and `randint`), which the G1 gate keeps equal to reflection. `SeedSequence.GenerateState`, `GenerateState64`
+and `DEFAULT_POOL_SIZE` are NumSharp's own: `generate_state` as managed words (`NumSharpOnlyMembers`), recorded from it.
 
 - **Signature-addressed cases.** Each case names the canonical C# signature it exercises (`params.sig`); the harness
   (`RandomApi/RandomApiHarness.cs`) resolves it by reflection and invokes exactly that member — an omitted optional
@@ -3545,10 +3546,10 @@ of `integers` and `randint`), which the G1 gate keeps equal to reflection.
   sequence); seed sequences by pool hash and repr. Every answered case on a stateful receiver ALSO records the
   receiver's full state after the call, so over- and under-drawing is caught, not only wrong values. OS-entropy words
   are masked identically on both sides.
-- **Tiers.** `random_api.jsonl` (portable, 9,820), `random_api_host.jsonl` (samplers consuming libm, win-amd64
-  authored, 15,795), `random_api_mvn.jsonl` (`multivariate_normal`, byte-exact only through NumPy's own
-  scipy-openblas at one thread, 730) and `random_api_lp64.jsonl` (answers that depend on C long being 64-bit, from
-  Linux NumPy through the generator's WSL sub-run, 234; hard-gated on x64 Windows and Linux). 10 fixed seeds; committed
+- **Tiers.** `random_api.jsonl` (portable, 9,479), `random_api_host.jsonl` (samplers consuming libm, win-amd64
+  authored, 14,122), `random_api_mvn.jsonl` (`multivariate_normal`, byte-exact only through NumPy's own
+  scipy-openblas at one thread, 444) and `random_api_lp64.jsonl` (answers that depend on C long being 64-bit, from
+  Linux NumPy through the generator's WSL sub-run, 222; hard-gated on x64 Windows and Linux). 10 fixed seeds; committed
   floors in `FuzzCorpusTests.RandomApi.RandomApiMinCases`. A case moves to the LP64 tier when Linux's answer leaves
   int32, when the platforms disagree on raising, or when a PORTABLE case's value differs between them (no libm is
   involved there, so the difference is the C long: `randint`'s float bounds in a non-C layout take the 64-bit
