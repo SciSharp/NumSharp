@@ -189,8 +189,11 @@ namespace NumSharp.Backends
         /// <param name="n">The run's length.</param>
         /// <param name="entering">The chain's value before the run (1 for a fresh one; a NaN stays).</param>
         /// <returns>The chain's value after the run.</returns>
-        /// <remarks>[AggressiveOptimization]: the loop is entered once per block, too rarely for the tiered JIT to replace a
-        ///     tier-0 body before a one-shot evaluation is over.</remarks>
+        /// <remarks>
+        ///     Eager products start from one. Streamed products resume from the previous block.
+        ///     A NaN persists through the rest of the chain, so replay only a NaN result to recover NumPy's
+        ///     first NaN even if the JIT swapped operands. Optimize on the first call for single-block products.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T ContinueProduct<T>(T* x, long n, T entering) where T : unmanaged, IFloatingPointIeee754<T>
         {

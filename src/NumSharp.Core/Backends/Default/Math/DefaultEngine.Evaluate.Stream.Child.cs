@@ -109,7 +109,7 @@ namespace NumSharp.Backends
                             dims[d] = d == reduced ? 1 : Dims[d];
                         else if (d != reduced)
                             dims[d < reduced ? d : d - 1] = Dims[d];
-                    return Shape.ReductionOutputShape(dims, DenseLayout(Dims, Order), reduced);
+                    return Shape.ReductionOutputShape(dims, DenseInOrder(Dims, Order), reduced);
                 }
 
                 var strides = new long[dims.Length];

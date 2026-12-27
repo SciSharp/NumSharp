@@ -635,7 +635,7 @@ namespace NumSharp.Backends
                 return shape;
             var lone = pass.Tuple.Describe(output);
             var its = lone.Of(inputs);
-            return NumPyMemoryOrder(lone.Program, its, lone.Program.IteratorOperands(its), null, shape) is { } order ? DenseLayout(shape.dimensions, order) : shape;
+            return NumPyMemoryOrder(lone.Program, its, lone.Program.IteratorOperands(its), null, shape) is { } order ? DenseInOrder(shape.dimensions, order) : shape;
         }
     }
 }

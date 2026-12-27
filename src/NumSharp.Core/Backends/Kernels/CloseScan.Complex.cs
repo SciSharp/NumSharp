@@ -90,9 +90,6 @@ namespace NumSharp.Backends.Kernels
             return Avx.Sqrt(Fma.MultiplyAdd(ratio, ratio, Vector256.Create(1d))) * larger;
         }
 
-        // Complex.IsNaN excludes (infinity, NaN). NumPy tests the components independently.
-        private static bool HasNaN(Complex z) => double.IsNaN(z.Real) || double.IsNaN(z.Imaginary);
-
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool ScanComplexScalar(Complex* x, Complex* y, long start, long end,
                                         double rtol, double atol, bool equalNan, byte* output)
@@ -102,7 +99,7 @@ namespace NumSharp.Backends.Kernels
                 Complex a = x[i], b = y[i];
                 // NaN in either component marks the whole element. Only b needs to be finite.
                 bool match = a == b ||
-                    (equalNan && HasNaN(a) && HasNaN(b)) ||
+                    (equalNan && NDDot.HasNaN(a) && NDDot.HasNaN(b)) ||
                     (double.IsFinite(b.Real) && double.IsFinite(b.Imaginary)
                      && NDComplexMath.Abs(a - b) <= atol + rtol * NDComplexMath.Abs(b));
                 if (output != null) output[i] = match ? (byte)1 : (byte)0;

@@ -520,10 +520,10 @@ namespace NumSharp.Backends.Iteration
         private static bool Joins(ulong axes, NDArray @out, NDArray where)
             => @out is not null && (LongAxes(@out) & ~axes) != 0 || where is not null && (LongAxes(where) & ~axes) != 0;
 
-        /// <summary>The axes along which an array is longer than one element.</summary>
+        /// <summary>The axes with extent other than one, including empty axes.</summary>
         /// <param name="array">The array.</param>
         /// <returns>A bit per axis, the last axis lowest, as broadcasting lines them up.</returns>
-        private static ulong LongAxes(NDArray array)
+        internal static ulong LongAxes(NDArray array)
         {
             var dims = array.Shape.dimensions;
             ulong axes = 0;

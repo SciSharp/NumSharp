@@ -56,7 +56,7 @@ namespace NumSharp
             // A span is one run of memory; a transposed, F-ordered, stepped or broadcast array's logical elements are not.
             if (!nd.Shape.IsContiguous)
                 throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
-                    $"Cannot view a non-C-contiguous array of shape {TupleText(nd.Shape.dimensions)} as {kind}<{element}>: a view covers one C-order run of the buffer, and this array's elements are not one; cast to {element}[] for a copy, or view np.ascontiguousarray(a)."));
+                    $"Cannot view a non-C-contiguous array of shape {Shape.PythonTupleRepr(nd.Shape.dimensions)} as {kind}<{element}>: a view covers one C-order run of the buffer, and this array's elements are not one; cast to {element}[] for a copy, or view np.ascontiguousarray(a)."));
 
             // NumPy refuses a writable buffer of a read-only array; the read-only views are the way in.
             if (writable && !nd.Shape.IsWriteable)

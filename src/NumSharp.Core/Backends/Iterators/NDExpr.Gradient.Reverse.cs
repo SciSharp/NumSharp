@@ -73,7 +73,7 @@ public abstract partial class NDExpr
         {
             foreach (var variable in wrt)
             {
-                if (variable is ArrayNode { Array: { } array } && !IsFloating(array.typecode))
+                if (variable is ArrayNode { Array: { } array } && !array.typecode.IsFloatingPoint())
                     throw new ArgumentException($"A gradient needs a variable of a floating dtype, not {array.dtype}.", nameof(wrt));
                 if (LeafKeys.Of(variable) is { } key)
                     _wantedLeaves.Add(key);
@@ -86,7 +86,7 @@ public abstract partial class NDExpr
             RefuseViewsOfVariables();
             if (!isPartial)
             {
-                if (!IsFloating(TypeOf(_root)))
+                if (!TypeOf(_root).IsFloatingPoint())
                     throw new NotSupportedException("A gradient requires a real floating-point output.");
                 if (seed is not null && !ShapeOf(seed).dimensions.AsSpan().SequenceEqual(shape.dimensions))
                     throw new ArgumentException("The VJP seed must have the same shape as the output.", nameof(seed));
@@ -97,7 +97,7 @@ public abstract partial class NDExpr
                     if (!_reached.IsSubsetOf(_order))
                         throw new ArgumentException("A requested intermediate must be a node of the expression.", nameof(wrt));
                     foreach (var v in _reached)
-                        if (!IsFloating(TypeOf(v)))
+                        if (!TypeOf(v).IsFloatingPoint())
                             throw new ArgumentException("A gradient requires floating-point variables.", nameof(wrt));
                 }
             }
@@ -158,17 +158,12 @@ public abstract partial class NDExpr
                 {
                     var array = inputs[index];
                     if (!ReferenceEquals(array, own) && NDMemOverlap.SolveMayShareMemory(array, own, -1) != MemOverlap.No)
-                        throw new NotSupportedException($"The expression reads a variable of shape {GradientArrayFunction.Tuple(own.Shape.dimensions)} through another array over the same memory, of shape {GradientArrayFunction.Tuple(array.Shape.dimensions)}: that part would be missing from the gradient. Use NDExpr.Take for tracked indexing, or pass a copy for an independent input.");
+                        throw new NotSupportedException($"The expression reads a variable of shape {Shape.PythonTupleRepr(own.Shape.dimensions)} through another array over the same memory, of shape {Shape.PythonTupleRepr(array.Shape.dimensions)}: that part would be missing from the gradient. Use NDExpr.Take for tracked indexing, or pass a copy for an independent input.");
                 }
             }
         }
 
         // What is known of a node
-
-        /// <summary>Whether a dtype can carry a gradient.</summary>
-        /// <param name="type">The dtype.</param>
-        /// <returns>True for the real floating dtypes.</returns>
-        private static bool IsFloating(NPTypeCode type) => type is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal;
 
         /// <summary>Whether a variable is among what a node reads.</summary>
         /// <param name="node">The node.</param>
@@ -204,7 +199,7 @@ public abstract partial class NDExpr
             if (node.IsLeaf)
                 return Shape.NewScalar();
             if (!node.TryShapeOver(operands, out var shape))
-                throw new NotSupportedException($"The operands of {node} do not go together: {string.Join(", ", operands.Select(o => GradientArrayFunction.Tuple(o.dimensions)))}.");
+                throw new NotSupportedException($"The operands of {node} do not go together: {string.Join(", ", operands.Select(o => Shape.PythonTupleRepr(o.dimensions)))}.");
             return shape;
         }
 
@@ -361,7 +356,7 @@ public abstract partial class NDExpr
         private E InTypeOf(E operand, E node, E g)
         {
             var type = TypeOf(operand);
-            return type == TypeOf(node) || !IsFloating(type) ? g : IsNumber(g, out double value) ? Number(value, type) : E.Cast(g, type);
+            return type == TypeOf(node) || !type.IsFloatingPoint() ? g : IsNumber(g, out double value) ? Number(value, type) : E.Cast(g, type);
         }
 
         /// <summary>Adds a gradient to what a node or a variable has received.</summary>

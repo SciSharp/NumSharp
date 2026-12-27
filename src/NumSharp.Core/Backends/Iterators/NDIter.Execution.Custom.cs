@@ -658,28 +658,11 @@ namespace NumSharp.Backends.Iteration
                     if (!complexTan || !DenseUnaryLookup.TryRepeatedTan((Complex*)data[0], (Complex*)data[1],
                             1, count, 0, strides[0] / sizeof(Complex)))
                         kernel(data, strides, count, aux);
-                    RepeatContiguousRow((byte*)data[1], outerStrides[1], rows);
+                    RowCopy.Repeat((byte*)data[1], outerStrides[1], rows);
                 });
             }
             BroadcastUnaryRuns++;
             return true;
-        }
-
-        /// <summary>Replicate the first row of a fresh, dense output with a positive row size in bytes.</summary>
-        internal static void RepeatContiguousRow(byte* output, long rowBytes, long rows)
-        {
-            // Double narrow rows into a small tile. Keep reading the same hot prefix for the rest.
-            const int TileBytes = 4096;
-            long total = rows * rowBytes;
-            long filled = rowBytes;
-            long tile = rowBytes;
-            while (filled < total)
-            {
-                long chunk = Math.Min(tile, total - filled);
-                Buffer.MemoryCopy(output, output + filled, chunk, chunk);
-                filled += chunk;
-                if (tile < TileBytes) tile = filled;
-            }
         }
 
         /// <summary>Packed-key unary form: a cache hit allocates nothing.</summary>

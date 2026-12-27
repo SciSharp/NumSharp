@@ -884,7 +884,7 @@ namespace NumSharp
         /// <returns>The message, formatted with the invariant culture.</returns>
         private static string RankMismatchMessage(NDArray nd, string target, int rank)
             => string.Create(CultureInfo.InvariantCulture,
-                $"Cannot convert a {nd.ndim}-D array of shape {TupleText(nd.Shape.dimensions)} to {target}, which has {rank} dimension{(rank == 1 ? "" : "s")}: use the cast whose rank equals the array's, or reshape the array first.");
+                $"Cannot convert a {nd.ndim}-D array of shape {Shape.PythonTupleRepr(nd.Shape.dimensions)} to {target}, which has {rank} dimension{(rank == 1 ? "" : "s")}: use the cast whose rank equals the array's, or reshape the array first.");
 
         /// <summary>
         ///     The refusal text of a <c>byte</c> cast a text array cannot satisfy: a text's bytes are one byte[] (or one
@@ -903,7 +903,7 @@ namespace NumSharp
                 ? string.Concat(Enumerable.Repeat("List<", depth)) + "byte" + new string('>', depth)
                 : "byte" + string.Concat(Enumerable.Repeat("[]", depth));
             return string.Create(CultureInfo.InvariantCulture,
-                $"Cannot convert a {nd.ndim}-D text array of shape {TupleText(nd.Shape.dimensions)} to {target}: a text's bytes are one {(list ? "List<byte>" : "byte[]")} per element, so this array's bytes are {form}; parse numbers with astype(np.uint8) instead.");
+                $"Cannot convert a {nd.ndim}-D text array of shape {Shape.PythonTupleRepr(nd.Shape.dimensions)} to {target}: a text's bytes are one {(list ? "List<byte>" : "byte[]")} per element, so this array's bytes are {form}; parse numbers with astype(np.uint8) instead.");
         }
 
         /// <summary>The refusal text of a text element that is not one C# character.</summary>
@@ -936,19 +936,8 @@ namespace NumSharp
                 coordinates[d] = flat % dims[d];
                 flat /= dims[d];
             }
-            return TupleText(coordinates);
+            return Shape.PythonTupleRepr(coordinates);
         }
-
-        /// <summary>
-        ///     Integers as Python's tuple text - <c>()</c>, <c>(3,)</c>, <c>(2, 3)</c> - the form NumPy's messages print
-        ///     shapes and coordinates in, so every refusal text of these casts reads one way.
-        /// </summary>
-        /// <param name="values">The tuple's items (a shape's dimensions, or coordinates); read, never kept.</param>
-        /// <returns>The tuple text, formatted with the invariant culture.</returns>
-        private static string TupleText(long[] values)
-            => values.Length == 1
-                ? "(" + values[0].ToString(CultureInfo.InvariantCulture) + ",)"
-                : "(" + string.Join(", ", values.Select(v => v.ToString(CultureInfo.InvariantCulture))) + ")";
 
         // ----- rank-specialised builders for the text paths (statically typed: no reflection, NativeAOT-safe) -----
 
@@ -1448,7 +1437,7 @@ namespace NumSharp
             // A span is one run of memory; a transposed, F-ordered, stepped or broadcast array's logical elements are not.
             if (!nd.Shape.IsContiguous)
                 throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
-                    $"Cannot view a non-C-contiguous array of shape {TupleText(nd.Shape.dimensions)} as {kind}<{element}>: a view covers one C-order run of the buffer, and this array's elements are not one; cast to {element}[] for a copy, or view np.ascontiguousarray(a)."));
+                    $"Cannot view a non-C-contiguous array of shape {Shape.PythonTupleRepr(nd.Shape.dimensions)} as {kind}<{element}>: a view covers one C-order run of the buffer, and this array's elements are not one; cast to {element}[] for a copy, or view np.ascontiguousarray(a)."));
 
             // NumPy refuses a writable buffer of a read-only array; the read-only views are the way in.
             if (writable && !nd.Shape.IsWriteable)
@@ -1615,14 +1604,14 @@ namespace NumSharp
             {
                 if (dims[d] > int.MaxValue)
                     throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-                        $"Cannot convert an array of shape {TupleText(dims)} to {target}: axis {d} has length {dims[d]}, which exceeds int.MaxValue ({int.MaxValue}); .NET arrays are int-indexed."));
+                        $"Cannot convert an array of shape {Shape.PythonTupleRepr(dims)} to {target}: axis {d} has length {dims[d]}, which exceeds int.MaxValue ({int.MaxValue}); .NET arrays are int-indexed."));
                 // An empty axis empties every level below it: no piece is built at all, whatever the other lengths.
                 if (dims[d] == 0)
                     break;
                 // Overflow-safe running product: past Array.MaxLength the flat piece array below could not be allocated.
                 if (pieces > System.Array.MaxLength / dims[d])
                     throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-                        $"Cannot convert an array of shape {TupleText(dims)} to {target}: its {levels} leading axes make more than Array.MaxLength ({System.Array.MaxLength}) sub-arrays, more than this cast can build."));
+                        $"Cannot convert an array of shape {Shape.PythonTupleRepr(dims)} to {target}: its {levels} leading axes make more than Array.MaxLength ({System.Array.MaxLength}) sub-arrays, more than this cast can build."));
                 pieces *= dims[d];
             }
 
@@ -1696,7 +1685,7 @@ namespace NumSharp
                 ? string.Create(CultureInfo.InvariantCulture,
                     $"Cannot convert a 0-D array to {target}: it splits an array along its leading axis, and a 0-d array has none (NumPy: iteration over a 0-d array); read its element with a scalar cast or item() instead.")
                 : string.Create(CultureInfo.InvariantCulture,
-                    $"Cannot convert a {nd.ndim}-D array of shape {TupleText(nd.Shape.dimensions)} to {target}, which splits {levels} leading axes: the array has {nd.ndim}; use a cast of at most {nd.ndim} level{(nd.ndim == 1 ? "" : "s")}.");
+                    $"Cannot convert a {nd.ndim}-D array of shape {Shape.PythonTupleRepr(nd.Shape.dimensions)} to {target}, which splits {levels} leading axes: the array has {nd.ndim}; use a cast of at most {nd.ndim} level{(nd.ndim == 1 ? "" : "s")}.");
 """
 
 

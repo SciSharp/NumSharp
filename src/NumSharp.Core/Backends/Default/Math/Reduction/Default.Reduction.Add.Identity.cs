@@ -19,17 +19,6 @@ namespace NumSharp.Backends
     public partial class DefaultEngine
     {
         /// <summary>
-        ///     True for the loop dtypes whose identity add is NOT the identity on bits — float16, float32, float64 and
-        ///     complex128: <c>+0.0 + x</c> turns <c>x = -0.0</c> into <c>+0.0</c> and quiets a signalling NaN. For every
-        ///     other loop the identity add returns <c>x</c> exactly (integers / bool / char wrap nothing at 0, and .NET's
-        ///     <c>0m + x</c> keeps a decimal's value, scale and sign), so the single-element routes may copy there.
-        /// </summary>
-        /// <param name="loopType">The reduction's loop dtype.</param>
-        /// <returns>Whether the single-element routes must run the identity add rather than a copy.</returns>
-        private static bool IsIeeeLoop(NPTypeCode loopType)
-            => loopType is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex;
-
-        /// <summary>
         ///     Writes <c>identity + (loop)src</c> into <paramref name="result"/>, element by element: NumPy's add reduction
         ///     of outputs that each own exactly one element. <paramref name="src"/> must have <paramref name="result"/>'s
         ///     logical shape; any layout (strided, reversed, F, a 0-d view at an offset) is read through its strides.
@@ -45,7 +34,7 @@ namespace NumSharp.Backends
         /// </remarks>
         private void WriteIdentityPlus(NDArray src, NDArray result, NPTypeCode loopType)
         {
-            if (!IsIeeeLoop(loopType))
+            if (!loopType.IsIeeeLoop())
             {
                 NDIter.Copy(result, src);
                 return;
@@ -328,7 +317,7 @@ namespace NumSharp.Backends
         private bool TryReduceAddInCastLoopFlatBlocked(NDArray arr, bool keepdims, NPTypeCode loopType, NDArray @out, out NDArray result)
         {
             result = null;
-            if (IsIeeeLoop(loopType) || loopType == NPTypeCode.Decimal)
+            if (loopType.IsIeeeLoop() || loopType == NPTypeCode.Decimal)
                 return false;
 
             var shape = arr.Shape;

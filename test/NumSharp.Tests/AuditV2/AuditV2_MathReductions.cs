@@ -207,7 +207,7 @@ public class AuditV2_MathReductions
     //   np.arctan2(int32, int32) -> float64
     //   np.arctan2(int64, int64) -> float64
     //
-    // NumSharp's PromoteATan2Single in Default.ATan2.cs:110-120 matches this exactly.
+    // NumSharp's PromoteToFloatLoop in NPTypeCode.cs matches this exactly.
     // No fix needed.
 
     /// <summary>
@@ -220,7 +220,7 @@ public class AuditV2_MathReductions
         // NumPy 2.4.2: np.arctan2(int8([1]), int8([1])).dtype == float16
         var r = np.arctan2(np.array(new sbyte[] { 1 }), np.array(new sbyte[] { 1 }));
         r.typecode.Should().Be(NPTypeCode.Half,
-            "NumPy 2.4.2: arctan2 over int8/int8 returns float16; NumSharp PromoteATan2Single agrees.");
+            "NumPy 2.4.2: arctan2 over int8/int8 returns float16; NumSharp PromoteToFloatLoop agrees.");
 
         var r2 = np.arctan2(np.array(new short[] { 1 }), np.array(new short[] { 1 }));
         r2.typecode.Should().Be(NPTypeCode.Single, "NumPy 2.4.2: int16/int16 -> float32");

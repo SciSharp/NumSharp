@@ -204,7 +204,7 @@ namespace NumSharp.Backends
                     var angles = DirectILKernelGenerator.GetMixedTypeKernel(new MixedTypeKernelKey(input, input, output, op, ExecutionPath.SimdFull));
                     return new StagedLoop((at, _, n, _) => angles(at[0], at[1], at[2], null, null, null, 1, n), 0, from, from, to).InnerLoop;
                 }
-                case BinaryOp.ATan2 when input is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 && output == PromoteATan2Single(input):
+                case BinaryOp.ATan2 when input is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 && output == input.PromoteToFloatLoop():
                 {
                     var key = new MixedTypeKernelKey(input, input, output, op, ExecutionPath.SimdFull);
                     return new StagedLoop((at, _, n, total) =>

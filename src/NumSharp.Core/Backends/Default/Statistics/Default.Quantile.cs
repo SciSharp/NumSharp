@@ -620,7 +620,7 @@ namespace NumSharp.Backends
                                     medianMean: medianMean,
                                     kExact: kExactPtr,
                                     nKExact: kExactManaged.Length);
-                                if (!isNaNOfTheData || !double.IsNaN(Utilities.Converts.ToDouble(resultRaw.GetAtIndex(0))) || !AnyNaN(staged))
+                                if (!isNaNOfTheData || !double.IsNaN(Utilities.Converts.ToDouble(resultRaw.GetAtIndex(0))) || !HasNaN(staged))
                                     break;
 
                                 // Once more into the data's dtype, not a cast of what is here: the answer is an element, whose bits
@@ -712,15 +712,6 @@ namespace NumSharp.Backends
                 return false;
             using var nan = x.TensorEngine.IsNan(x, null, null, null);
             return nan.TensorEngine.All(nan);
-        }
-
-        /// <summary>Whether a float array holds a NaN: a pass over it, for the rare answer that depends on it.</summary>
-        /// <param name="x">A float16 / float32 / float64 array (any layout).</param>
-        /// <returns>True when an element is NaN.</returns>
-        private static bool AnyNaN(NDArray x)
-        {
-            using var nan = x.TensorEngine.IsNan(x, null, null, null);
-            return nan.TensorEngine.Any(nan);
         }
 
         /// <summary>

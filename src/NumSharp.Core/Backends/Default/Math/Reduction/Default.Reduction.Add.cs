@@ -358,15 +358,7 @@ namespace NumSharp.Backends
             if (axis < -nd || axis >= nd)
                 return false;
             int ax = axis < 0 ? axis + nd : axis;
-            if (shape.dimensions[ax] <= NDIterBufferManager.CurrentBufferSize)
-                return false;
-            // A kept axis with a strictly smaller stride is iterated inside the reduced one: every output is then a
-            // sequential sum in both routes, whatever the fills. (A tie counts as a run: the iterator decides it.)
-            long axisStride = Math.Abs(shape.strides[ax]);
-            for (int d = 0; d < nd; d++)
-                if (d != ax && shape.dimensions[d] > 1 && Math.Abs(shape.strides[d]) < axisStride)
-                    return false;
-            return true;
+            return shape.dimensions[ax] > NDIterBufferManager.CurrentBufferSize && ReducedAxisIsInnermost(shape, ax);
         }
 
         /// <summary>

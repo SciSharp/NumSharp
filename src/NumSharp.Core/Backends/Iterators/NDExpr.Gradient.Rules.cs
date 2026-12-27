@@ -25,12 +25,12 @@ public abstract partial class NDExpr
                     // It is the input's gradient, whatever shape the node has (a determinant's is a matrix). One that is larger is summed to
                     // the input's shape, as PyTorch does with what a Function returns.
                     if (!DefaultEngine.TryBroadcast(new[] { ShapeOf(contribution), ShapeOf(rule.Input) }, out var joint))
-                        throw new NotSupportedException($"The gradient that {node} gives to an operand of shape {GradientArrayFunction.Tuple(DimsOf(rule.Input))} has shape {GradientArrayFunction.Tuple(DimsOf(contribution))}.");
+                        throw new NotSupportedException($"The gradient that {node} gives to an operand of shape {Shape.PythonTupleRepr(DimsOf(rule.Input))} has shape {Shape.PythonTupleRepr(DimsOf(contribution))}.");
                     var reduced = Unbroadcast(contribution, joint, ShapeOf(rule.Input));
                     // A rule can return a mask or a wider value even when its input and output
                     // share a dtype. Convert each contribution before adding paths (bool + bool is OR).
                     var target = TypeOf(rule.Input);
-                    if (IsFloating(target) && !(ReferenceEquals(contribution, g) && target == TypeOf(node))
+                    if (target.IsFloatingPoint() && !(ReferenceEquals(contribution, g) && target == TypeOf(node))
                         && !(reduced is CastNode cast && cast.Target == target))
                         reduced = E.Cast(reduced, target);
                     Accumulate(rule.Input, reduced);
@@ -44,7 +44,7 @@ public abstract partial class NDExpr
             var type = TypeOf(node);
             if (type == NPTypeCode.Complex)
                 throw NoDerivative(node);
-            if (!IsFloating(type))
+            if (!type.IsFloatingPoint())
                 return;
             switch (node)
             {

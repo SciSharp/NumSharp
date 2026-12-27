@@ -179,8 +179,7 @@ namespace NumSharp
             return got;
         }
 
-        /// <summary>The <see cref="Advance(long[], int, int, NDArray, long[], long[], ref long, ref long)"/> odometer step
-        ///     over a dimensions array (rightmost non-axis dimension fastest).</summary>
+        /// <summary>Advances both offsets along the batch axes, rightmost non-transform axis first.</summary>
         /// <param name="idx">The odometer.</param>
         /// <param name="ndim">The number of dimensions.</param>
         /// <param name="ax">The transform axis, skipped.</param>

@@ -4785,7 +4785,7 @@ namespace NumSharp
             var self = left as NDMaskedArray;
             object other = right;
             if (self is null && right is NDMaskedArray reflected)
-                (self, other, op) = (reflected, left, NDArray.Mirrored(op));
+                (self, other, op) = (reflected, left, DirectILKernelGenerator.MirrorComparison(op));
             // The operand of the masked type is null: None beside a plain operand, whose own comparison it is.
             if (self is null)
                 return Yield(scope, (NDMaskedArray)NDArray.CompareWithNone(op, NDArray.ComparisonOperand(left), NDArray.ComparisonOperand(right)));

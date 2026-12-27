@@ -139,7 +139,7 @@ namespace NumSharp.Backends
             long prefix = 0;
             if (yType == xType && result.size >= 512 &&
                 yType is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 &&
-                resultType == PromoteATan2Single(yType))
+                resultType == yType.PromoteToFloatLoop())
             {
                 if (path == ExecutionPath.SimdFull)
                     prefix = IntegerAtan2.WritePrefix(y, x, result);
@@ -208,33 +208,6 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Maps a single input dtype to its NumPy arctan2 output target: the float loop table every float-tier binary ufunc
-        /// (arctan2, hypot, copysign, heaviside, logaddexp, logaddexp2, nextafter) reads.
-        /// NumPy 2.x rules: bool/i8/u8 → f16, i16/u16/char → f32, i32+/i64+ → f64,
-        /// float types preserved, decimal preserved (NumSharp extension).
-        /// </summary>
-        /// <param name="t">One operand's dtype.</param>
-        /// <returns>The float loop that operand reaches safely.</returns>
-        /// <remarks>NumSharp's char is uint16 to every promotion table (the "uint16 masquerade"); it ranked with the 32/64-bit
-        ///     integers here, so <c>np.hypot(char, float32)</c> and <c>np.arctan2(char, char)</c> were float64 where uint16's
-        ///     NumPy answer is float32 (parity QA-17).</remarks>
-        private static NPTypeCode PromoteATan2Single(NPTypeCode t) => t switch
-        {
-            NPTypeCode.Boolean or NPTypeCode.SByte or NPTypeCode.Byte => NPTypeCode.Half,
-            NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char => NPTypeCode.Single,
-            NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 => NPTypeCode.Double,
-            NPTypeCode.Half => NPTypeCode.Half,
-            NPTypeCode.Single => NPTypeCode.Single,
-            NPTypeCode.Double => NPTypeCode.Double,
-            NPTypeCode.Decimal => NPTypeCode.Decimal,
-            _ => NPTypeCode.Double,
-        };
-
-        /// <summary>
-        /// Binary promotion for arctan2: take the "larger" of the two single-input targets.
-        /// Order: Decimal > Double > Single > Half.
-        /// </summary>
-        /// <summary>
         ///     The NEP50-aware form the ufunc entry points use: a C# literal (<see cref="NDArray.WasPythonLiteral"/>) is a
         ///     weak scalar — <c>np.arctan2(f32, 1)</c> is <c>f32 × marked int32-0-d</c> — so the common type is resolved by
         ///     <see cref="np._FindCommonType(NDArray, NDArray)"/> exactly as every other binary ufunc does and THEN
@@ -256,13 +229,14 @@ namespace NumSharp.Backends
             var (yw, xw) = NDArray.WeakOperands(y, x);
             if (yw == xw)
                 return PromoteATan2Binary(y.GetTypeCode, x.GetTypeCode);
-            return PromoteATan2Single(np._FindCommonType(y, x));
+            return np._FindCommonType(y, x).PromoteToFloatLoop();
         }
 
+        /// <summary>Two strong operands choose the wider floating loop, with Decimal taking precedence.</summary>
         private static NPTypeCode PromoteATan2Binary(NPTypeCode y, NPTypeCode x)
         {
-            var py = PromoteATan2Single(y);
-            var px = PromoteATan2Single(x);
+            var py = y.PromoteToFloatLoop();
+            var px = x.PromoteToFloatLoop();
             if (py == px) return py;
 
             // Decimal dominates (NumSharp extension).

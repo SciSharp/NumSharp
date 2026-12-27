@@ -57,10 +57,6 @@ public abstract partial class NDExpr
             formula.Write(Keywords is { } keywords ? ", " + keywords + ")" : ")");
         }
 
-        /// <summary>Dimensions as NumPy prints a tuple, for keys and formulas.</summary>
-        /// <param name="dims">The dimensions.</param>
-        /// <returns>For example <c>(2, 3)</c>.</returns>
-        public static string Tuple(IReadOnlyCollection<long> dims) => "(" + string.Join(", ", dims.Select(d => d.ToString(CultureInfo.InvariantCulture))) + (dims.Count == 1 ? ",)" : ")");
     }
 
     /// <summary><c>np.matmul</c>, either operand transposed in its last two axes: the gradient of a product needs both, and a view of its own for
@@ -125,10 +121,10 @@ public abstract partial class NDExpr
 
         /// <summary>Stores the shape.</summary>
         /// <param name="dims">The validated dimensions. Takes ownership of the array.</param>
-        public ReshapeFunction(long[] dims) : base("reshape", Tuple(dims)) => _dims = dims;
+        public ReshapeFunction(long[] dims) : base("reshape", Shape.PythonTupleRepr(dims)) => _dims = dims;
 
         /// <inheritdoc/>
-        protected override string Keywords => Tuple(_dims);
+        protected override string Keywords => Shape.PythonTupleRepr(_dims);
 
         /// <inheritdoc/>
         internal override bool TryShapeOver(Shape[] operands, out Shape result)
@@ -152,7 +148,7 @@ public abstract partial class NDExpr
         public TransposeFunction(int[] axes) : base("transpose", string.Join(",", axes)) => Axes = axes;
 
         /// <inheritdoc/>
-        protected override string Keywords => Tuple(Array.ConvertAll(Axes, axis => (long)axis));
+        protected override string Keywords => Shape.PythonTupleRepr(Array.ConvertAll(Axes, axis => (long)axis));
 
         /// <inheritdoc/>
         internal override bool TryShapeOver(Shape[] operands, out Shape result)
@@ -173,10 +169,10 @@ public abstract partial class NDExpr
 
         /// <summary>Stores the shape.</summary>
         /// <param name="dims">The validated dimensions. Takes ownership of the array.</param>
-        public BroadcastToFunction(long[] dims) : base("broadcast_to", Tuple(dims)) => _dims = dims;
+        public BroadcastToFunction(long[] dims) : base("broadcast_to", Shape.PythonTupleRepr(dims)) => _dims = dims;
 
         /// <inheritdoc/>
-        protected override string Keywords => Tuple(_dims);
+        protected override string Keywords => Shape.PythonTupleRepr(_dims);
 
         /// <inheritdoc/>
         internal override bool TryShapeOver(Shape[] operands, out Shape result)
@@ -400,7 +396,7 @@ public abstract partial class NDExpr
         /// <summary>Stores the shape of the result.</summary>
         /// <param name="dims">The dimensions.</param>
         /// <param name="alongLast">Whether a position is one of the last axis.</param>
-        public ScatterAddFunction(long[] dims, bool alongLast) : base("scatter_add", $"{Tuple(dims)},{alongLast}") => (_dims, AlongLast) = (dims, alongLast);
+        public ScatterAddFunction(long[] dims, bool alongLast) : base("scatter_add", $"{Shape.PythonTupleRepr(dims)},{alongLast}") => (_dims, AlongLast) = (dims, alongLast);
 
         /// <inheritdoc/>
         internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands) => operands[1].Own;

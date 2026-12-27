@@ -65,7 +65,7 @@ namespace NumSharp
                 return Scalar(op == ComparisonOp.NotEqual).IntoGeneric<bool>();
             // A C# number or string is Python's own object. It cannot order itself against None any more than None can, so that error
             // names the operator as it is written.
-            return lhs is null && rhs is { WasScalarArgument: false } ? Comparison(Mirrored(op), rhs, null) : Comparison(op, lhs, rhs);
+            return lhs is null && rhs is { WasScalarArgument: false } ? Comparison(DirectILKernelGenerator.MirrorComparison(op), rhs, null) : Comparison(op, lhs, rhs);
         }
 
         /// <summary>The operand an operator's <c>object</c> stands for in a comparison: null stays null, Python's <c>None</c>.</summary>
@@ -73,18 +73,5 @@ namespace NumSharp
         /// <returns>The array of <see cref="OperatorOperand"/> (a new one unless <paramref name="value"/> is an array), or null.</returns>
         /// <exception cref="System.NotSupportedException">The value has no NumSharp array form.</exception>
         internal static NDArray ComparisonOperand(object value) => value is null ? null : OperatorOperand(value);
-
-        /// <summary>The comparison that Python asks of the right operand when the left one cannot answer: <c>a &lt; b</c> is
-        ///     <c>b &gt; a</c>.</summary>
-        /// <param name="op">The operator as it is written.</param>
-        /// <returns>The operator with its operands exchanged.</returns>
-        internal static ComparisonOp Mirrored(ComparisonOp op) => op switch
-        {
-            ComparisonOp.Less => ComparisonOp.Greater,
-            ComparisonOp.LessEqual => ComparisonOp.GreaterEqual,
-            ComparisonOp.Greater => ComparisonOp.Less,
-            ComparisonOp.GreaterEqual => ComparisonOp.LessEqual,
-            _ => op,
-        };
     }
 }

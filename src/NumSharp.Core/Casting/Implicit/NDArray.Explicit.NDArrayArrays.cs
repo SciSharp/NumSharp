@@ -72,14 +72,14 @@ namespace NumSharp
             {
                 if (dims[d] > int.MaxValue)
                     throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-                        $"Cannot convert an array of shape {TupleText(dims)} to {target}: axis {d} has length {dims[d]}, which exceeds int.MaxValue ({int.MaxValue}); .NET arrays are int-indexed."));
+                        $"Cannot convert an array of shape {Shape.PythonTupleRepr(dims)} to {target}: axis {d} has length {dims[d]}, which exceeds int.MaxValue ({int.MaxValue}); .NET arrays are int-indexed."));
                 // An empty axis empties every level below it: no piece is built at all, whatever the other lengths.
                 if (dims[d] == 0)
                     break;
                 // Overflow-safe running product: past Array.MaxLength the flat piece array below could not be allocated.
                 if (pieces > System.Array.MaxLength / dims[d])
                     throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-                        $"Cannot convert an array of shape {TupleText(dims)} to {target}: its {levels} leading axes make more than Array.MaxLength ({System.Array.MaxLength}) sub-arrays, more than this cast can build."));
+                        $"Cannot convert an array of shape {Shape.PythonTupleRepr(dims)} to {target}: its {levels} leading axes make more than Array.MaxLength ({System.Array.MaxLength}) sub-arrays, more than this cast can build."));
                 pieces *= dims[d];
             }
 
@@ -153,7 +153,7 @@ namespace NumSharp
                 ? string.Create(CultureInfo.InvariantCulture,
                     $"Cannot convert a 0-D array to {target}: it splits an array along its leading axis, and a 0-d array has none (NumPy: iteration over a 0-d array); read its element with a scalar cast or item() instead.")
                 : string.Create(CultureInfo.InvariantCulture,
-                    $"Cannot convert a {nd.ndim}-D array of shape {TupleText(nd.Shape.dimensions)} to {target}, which splits {levels} leading axes: the array has {nd.ndim}; use a cast of at most {nd.ndim} level{(nd.ndim == 1 ? "" : "s")}.");
+                    $"Cannot convert a {nd.ndim}-D array of shape {Shape.PythonTupleRepr(nd.Shape.dimensions)} to {target}, which splits {levels} leading axes: the array has {nd.ndim}; use a cast of at most {nd.ndim} level{(nd.ndim == 1 ? "" : "s")}.");
 
         // ----- jagged: NDArray[] ... -----
 

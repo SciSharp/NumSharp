@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Reflection;
+using static NumSharp.Tests.Casting.ExplicitManagedArrayCastSupport;
 
 namespace NumSharp.Tests.Casting
 {
@@ -31,33 +31,6 @@ namespace NumSharp.Tests.Casting
     [TestClass]
     public class ExplicitManagedArrayCastTests
     {
-        /// <summary>The highest rank with an operator of its own (the generator's MAX_RANK).</summary>
-        private const int MaxRank = 6;
-
-        /// <summary>
-        ///     The dimensions of the source array built for a target of rank <paramref name="rank"/>: five elements for a
-        ///     vector, and lengths 2 and 3 mixed above it so that a transposed axis order would be visible (96 elements at
-        ///     rank 6).
-        /// </summary>
-        /// <param name="rank">The target's rank, 1 to <see cref="MaxRank"/>.</param>
-        /// <returns>A fresh dimension array.</returns>
-        private static long[] DimsFor(int rank)
-            => rank == 1 ? new long[] { 5 } : new long[] { 2, 3, 2, 2, 2, 2 }.Take(rank).ToArray();
-
-        /// <summary>The CLR element type of a dtype.</summary>
-        /// <param name="code">One of the 15 dtypes.</param>
-        /// <returns>The element type (<see cref="char"/> for <see cref="NPTypeCode.Char"/>).</returns>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="code"/> is not one of the 15.</exception>
-        private static Type ElementType(NPTypeCode code) => code switch
-        {
-            NPTypeCode.Boolean => typeof(bool), NPTypeCode.Byte => typeof(byte), NPTypeCode.SByte => typeof(sbyte),
-            NPTypeCode.Int16 => typeof(short), NPTypeCode.UInt16 => typeof(ushort), NPTypeCode.Int32 => typeof(int),
-            NPTypeCode.UInt32 => typeof(uint), NPTypeCode.Int64 => typeof(long), NPTypeCode.UInt64 => typeof(ulong),
-            NPTypeCode.Char => typeof(char), NPTypeCode.Half => typeof(Half), NPTypeCode.Single => typeof(float),
-            NPTypeCode.Double => typeof(double), NPTypeCode.Decimal => typeof(decimal), NPTypeCode.Complex => typeof(Complex),
-            _ => throw new ArgumentOutOfRangeException(nameof(code), code, null),
-        };
-
         /// <summary>
         ///     The value element <paramref name="k"/> of <c>np.arange(n)</c> holds after conversion to
         ///     <paramref name="code"/>, computed with plain C# conversions (every k used here is exact in every dtype).
@@ -75,34 +48,6 @@ namespace NumSharp.Tests.Casting
             NPTypeCode.Double => (double)k, NPTypeCode.Decimal => (decimal)k, NPTypeCode.Complex => new Complex(k, 0),
             _ => throw new ArgumentOutOfRangeException(nameof(code), code, null),
         };
-
-        /// <summary>
-        ///     The target types that get an operator, per element type: the vector, the jagged depths 2 to
-        ///     <see cref="MaxRank"/> and the rectangular ranks 2 to <see cref="MaxRank"/>.
-        /// </summary>
-        /// <param name="element">The element type.</param>
-        /// <returns>(shape kind, rank, target type) triples.</returns>
-        private static IEnumerable<(string Kind, int Rank, Type Target)> Targets(Type element)
-        {
-            yield return ("vector", 1, element.MakeArrayType());
-            var jagged = element.MakeArrayType();
-            for (int depth = 2; depth <= MaxRank; depth++)
-            {
-                jagged = jagged.MakeArrayType();
-                yield return ("jagged", depth, jagged);
-            }
-            for (int rank = 2; rank <= MaxRank; rank++)
-                yield return ("rect", rank, element.MakeArrayType(rank));
-        }
-
-        /// <summary>The public <c>op_Explicit(NDArray)</c> overload that returns <paramref name="target"/>, if any.</summary>
-        /// <param name="target">The conversion's target type.</param>
-        /// <returns>The operator's method, or null when NDArray declares none.</returns>
-        /// <exception cref="InvalidOperationException">More than one such overload (impossible in valid C#).</exception>
-        private static MethodInfo ArrayOperator(Type target)
-            => typeof(NDArray).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .SingleOrDefault(m => m.Name == "op_Explicit" && m.ReturnType == target
-                                      && m.GetParameters() is { Length: 1 } p && p[0].ParameterType == typeof(NDArray));
 
         /// <summary>
         ///     Flattens a C# array result in logical order: a jagged array level by level, a rectangular one row-major
@@ -139,27 +84,19 @@ namespace NumSharp.Tests.Casting
             {
                 foreach (var (kind, rank, target) in Targets(element))
                 {
-                    ArrayOperator(target).Should().NotBeNull($"{kind} rank {rank} of {element.Name} needs an operator");
+                    Operator(target).Should().NotBeNull($"{kind} rank {rank} of {element.Name} needs an operator");
                     found++;
                 }
 
                 Type jagged7 = element;
                 for (int i = 0; i < 7; i++)
                     jagged7 = jagged7.MakeArrayType();
-                ArrayOperator(jagged7).Should().BeNull("depth 7 is past MAX_RANK");
-                ArrayOperator(element.MakeArrayType(7)).Should().BeNull("rank 7 is past MAX_RANK");
+                Operator(jagged7).Should().BeNull("depth 7 is past MAX_RANK");
+                Operator(element.MakeArrayType(7)).Should().BeNull("rank 7 is past MAX_RANK");
             }
             found.Should().Be(16 * 11);
-            ArrayOperator(typeof(object[])).Should().NotBeNull("(object[])nd is tolist() as nested arrays");
+            Operator(typeof(object[])).Should().NotBeNull("(object[])nd is tolist() as nested arrays");
         }
-
-        /// <summary>The 15 dtypes, in NumSharp's canonical order.</summary>
-        private static readonly NPTypeCode[] Dtypes =
-        {
-            NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16, NPTypeCode.Int32,
-            NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Char, NPTypeCode.Half, NPTypeCode.Single,
-            NPTypeCode.Double, NPTypeCode.Decimal, NPTypeCode.Complex,
-        };
 
         /// <summary>
         ///     Each of a dtype's 11 operators, fed an array of that dtype and the target's rank, returns the EXACT target
@@ -190,11 +127,11 @@ namespace NumSharp.Tests.Casting
             foreach (var (kind, rank, target) in Targets(element))
             {
                 var dims = DimsFor(rank);
-                int size = (int)dims.Aggregate(1L, (a, b) => a * b);
+                int size = Size(dims);
                 // Same dtype, and an integer source that the operator converts: both must give the same elements.
                 foreach (var source in new[] { np.arange(size).reshape(new Shape(dims)).astype(dtype), np.arange(size).reshape(new Shape(dims)) })
                 {
-                    var result = (Array)ArrayOperator(target).Invoke(null, new object[] { source });
+                    var result = (Array)Operator(target).Invoke(null, new object[] { source });
 
                     result.GetType().Should().Be(target, $"{kind} rank {rank} from {source.dtype}");
                     var elements = new List<object>();
