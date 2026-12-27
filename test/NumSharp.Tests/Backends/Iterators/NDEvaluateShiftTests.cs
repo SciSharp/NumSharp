@@ -270,6 +270,275 @@ namespace NumSharp.Tests.Backends.Iterators
             }
         }
 
+        /// <summary>
+        ///     Several statements of a formula may read one value with a shift in it. Whether that is evaluated first, which pays over large
+        ///     arrays, does not show: beside something else it is as much shorter as that is.
+        /// </summary>
+        /// <remarks>
+        ///     Six elements are too few for an evaluation of their own, and a thousand are enough. The formulas that worked over six raised
+        ///     over a thousand: an array of the value lacked a place that the array beside it had. <c>Shift(v, -1)</c> was one element too
+        ///     short without a word, and a sum of it another number.
+        /// </remarks>
+        /// <param name="n">The number of elements.</param>
+        [DataRow(6)]
+        [DataRow(1000)]
+        [NDScoped]
+        [TestMethod]
+        public void AValueThatIsSharedStaysInItsPlace(int n)
+        {
+            var random = np.random.default_rng(7);
+            NDArray x = random.normal(size: n), w = random.normal(size: n), m = random.normal(size: new Shape(n / 2, 5));
+            NDExpr X = x, W = w, M = m, v = NDExpr.Tanh(X - NDExpr.Shift(X, 1)), u = NDExpr.Tanh(X), rows = NDExpr.Tanh(M - NDExpr.Shift(M, 1, axis: 0));
+            NDArray d = np.tanh(x["1:"] - x[":-1"]), t = np.tanh(x), e = np.tanh(m["1:"] - m[":-1"]);
+            using var scope = new AssertionScope();
+            foreach (var (what, expression, expected) in new (string, NDExpr, NDArray)[]
+                     {
+                         ("beside an array", NDExpr.Sum(v) + v * W, np.sum(d) + d * w["1:"]), ("beside its own operand", v * X / NDExpr.Sum(v), d * x["1:"] / np.sum(d)), ("in two reductions", NDExpr.Sum(v * W) + NDExpr.Sum(v), np.sum(d * w["1:"]) + np.sum(d)),
+                         ("read ahead", NDExpr.Sum(v) + NDExpr.Shift(v, -1), np.sum(d) + d), ("the sum of it read ahead", NDExpr.Sum(NDExpr.Shift(v, -1)) + NDExpr.Sum(v * v), np.sum(d) + np.sum(d * d)), ("read further back", NDExpr.Sum(v) + NDExpr.Shift(v, 1), np.sum(d) + d[":-1"]),
+                         ("beside an array that is made of a number", NDExpr.Sum(v) + v * NDExpr.BroadcastTo(2.0, n), np.sum(d) + d * 2), ("beside a shift the other way", NDExpr.Sum(v) + v * NDExpr.Shift(W, -1), np.sum(d) + d[":-1"] * w["2:"]), ("with itself, read back", NDExpr.Sum(v * NDExpr.Shift(v, 1)) / NDExpr.Sum(v * v), np.sum(d["1:"] * d[":-1"]) / np.sum(d * d)),
+                         ("in an fmax", NDExpr.FMax(u, NDExpr.Shift(u, 1)) * NDExpr.Max(u), np.fmax(t["1:"], t[":-1"]) * np.max(t)), ("in a running total", NDExpr.Sum(v) + NDExpr.CumSum(v), np.sum(d) + np.cumsum(d)),
+                         ("a matrix beside itself", NDExpr.Sum(rows) + rows * M, np.sum(e) + e * m["1:"]), ("beside its own sums", rows * M / NDExpr.Sum(rows, 0), e * m["1:"] / np.sum(e, 0)), ("alone but for them", rows / NDExpr.Sum(rows, 0), e / np.sum(e, 0)),
+                     })
+                np.allclose(np.evaluate(expression), expected, rtol: 1e-12, atol: 1e-12).Should().BeTrue("{0}: {1} over {2} elements", what, expression, n);
+
+            // A row's own sum has as many rows as the array of v, one less than what the shift reads: refused at every size.
+            ((Action)(() => np.evaluate(rows / NDExpr.Sum(rows, 1, keepdims: true)))).Should().Throw<IncorrectShapeException>("every operand beside a shift has the length before it is shortened");
+        }
+
+        /// <summary>
+        ///     The operands of a scan are read side by side, whatever is evaluated before the scan: a scan of a scan, each over a value and the
+        ///     one before it, at a size at which the inner scan is a value of its own.
+        /// </summary>
+        /// <param name="depth">How many scans there are, one in the other.</param>
+        [DataRow(1)]
+        [DataRow(2)]
+        [DataRow(3)]
+        [NDScoped]
+        [TestMethod]
+        public void AScanOfAScan_KeepsItsOperandsTogether(int depth)
+        {
+            var x = np.random.default_rng(3).normal(size: new Shape(30, 50));
+            NDExpr tree = NDExpr.Tanh(x);
+            var level = np.tanh(x);
+            for (int k = 0; k < depth; k++)
+            {
+                tree = NDExpr.Scan(0.3 * NDExpr.Prev + tree * NDExpr.Shift(tree, 1), 0.2, -1);
+                // The same step written out, over the slices.
+                NDArray product = level[":, 1:"] * level[":, :-1"], next = np.empty(product.shape), last = np.full(30, 0.2);
+                for (int i = 0; i < product.shape[1]; i++)
+                    next[$":, {i}"] = last = 0.3 * last + product[$":, {i}"];
+                level = next;
+            }
+
+            var y = np.evaluate(NDExpr.Sum(tree * tree) + tree * 0);
+            y.shape.Should().Equal(30, 50 - depth);
+            np.allclose(y, np.sum(level * level) + level * 0, rtol: 1e-12).Should().BeTrue();
+        }
+
+        /// <summary>
+        ///     Random formulas that read their own parts several times, with everything evaluated first that may be, with what pays, and with
+        ///     nothing: the numbers are the same, and so is a refusal.
+        /// </summary>
+        /// <remarks>The last of the three evaluates region by region, which <see cref="RandomFormulas_AreTheRolledOnes"/> compares with the
+        ///     reference. Each formula is built for each limit: it keeps the program that it had, and what that decided.</remarks>
+        [DoNotParallelize]
+        [NDScoped]
+        [TestMethod]
+        public void WhatIsEvaluatedFirst_DoesNotShow()
+        {
+            var limit = NDExprRepeats.WorthAnEvaluation;
+            int refused = 0, shorter = 0;
+            using var scope = new AssertionScope();
+            try
+            {
+                for (int seed = 0; seed < 1500; seed++)
+                {
+                    long[] whole = null, left = null;
+                    string[] texts = new[] { long.MaxValue, 0, limit }.Select(worth =>
+                    {
+                        NDExprRepeats.WorthAnEvaluation = worth;
+                        NDExprProgramCache.Clear();
+                        try
+                        {
+                            var y = np.evaluate(Draw(seed, out whole));
+                            left = y.shape;
+                            return Text(y);
+                        }
+                        catch (IncorrectShapeException) { return "refused"; }
+                    }).ToArray();
+                    texts.Should().AllBe(texts[0], "{0}, formula {1}", Draw(seed, out _), seed);
+                    refused += left is null ? 1 : 0;
+                    shorter += left is { Length: 2 } && (left[0] < whole[0] || left[1] < whole[1]) ? 1 : 0;
+                }
+            }
+            finally
+            {
+                NDExprRepeats.WorthAnEvaluation = limit;
+            }
+
+            refused.Should().BeInRange(1, 300, "most formulas have a value");
+            shorter.Should().BeGreaterThan(300);
+
+            // A formula, with the shape of its largest operands. Half of the parts are ones that it has already.
+            static NDExpr Draw(int seed, out long[] whole)
+            {
+                var rng = new System.Random(seed);
+                var data = np.random.default_rng(seed);
+                long[] shape = whole = new long[] { rng.Next(1, 6), rng.Next(1, 7) };
+                NDExpr[] operands = { data.normal(size: new Shape(shape)), data.normal(size: new Shape(shape)), data.normal(size: new Shape(shape[1])), data.normal(size: new Shape(shape[0], 1)), np.array(0.7) };
+                int[] ranks = { 2, 2, 1, 2, 0 };
+                var parts = new List<(NDExpr Tree, int Rank)>();
+                return Part(rng.Next(3, 7)).Tree;
+
+                (NDExpr Tree, int Rank) Part(int depth)
+                {
+                    if (parts.Count > 0 && rng.Next(3) == 0)
+                        return parts[rng.Next(parts.Count)];
+                    if (depth == 0 || rng.Next(10) == 0)
+                    {
+                        int k = rng.Next(operands.Length);
+                        return (operands[k], ranks[k]);
+                    }
+
+                    var (x, rank) = Part(depth - 1);
+                    (NDExpr Tree, int Rank) made;
+                    switch (rng.Next(13))
+                    {
+                        case 0: made = (NDExpr.Tanh(x), rank); break;
+                        case 1 or 2 or 3 or 4 when rank > 0: made = (NDExpr.Shift(x, rng.Next(-2, 3), rng.Next(-rank, rank)), rank); break;
+                        case 5 when rank > 0: made = (NDExpr.Sum(x, rng.Next(-rank, rank), keepdims: true), rank); break;
+                        case 6: made = (NDExpr.Mean(x), 0); break;
+                        case 7 when rank > 0: made = (NDExpr.CumSum(x, rng.Next(-rank, rank)), rank); break;
+                        default:
+                            var (y, other) = Part(depth - 1);
+                            int most = System.Math.Max(rank, other);
+                            made = (rng.Next(5) switch { 0 => x + y, 1 => x * y, 2 => NDExpr.FMax(x, y), 3 when most > 0 => NDExpr.Scan(0.3 * NDExpr.Prev + x * y, 0.2, rng.Next(-most, most)), _ => NDExpr.Where(x > y, x, y * 0.5) }, most);
+                            break;
+                    }
+
+                    parts.Add(made);
+                    return made;
+                }
+            }
+        }
+
+        /// <summary>
+        ///     What stands alone is evaluated once all the same. The formulas over returns, <c>r = log(p / p[-1])</c>, read them several times and
+        ///     compute one logarithm for each, here a delegate that counts.
+        /// </summary>
+        /// <remarks>An answer does not show it, and neither does a small array: over ten returns the loops compute them again.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void AValueThatStandsAlone_IsComputedOnce()
+        {
+            const int n = 1000;
+            int calls = 0;
+            var random = np.random.default_rng(1);
+            NDExpr price = np.exp(np.cumsum(random.normal(0, 0.01, new Shape(n)))), prices = np.exp(np.cumsum(random.normal(0, 0.01, new Shape(n / 10, 10)), 0)), volume = random.normal(size: n);
+            NDExpr r = Log(price / NDExpr.Shift(price, 1)), rows = Log(prices / NDExpr.Shift(prices, 1, axis: 0)), ahead = Log(NDExpr.Shift(price, -1) / price);
+            using var scope = new AssertionScope();
+            foreach (var (what, formula, returns, times) in new (string, NDExpr, int, int)[]
+                     {
+                         ("a standard score", (r - NDExpr.Mean(r)) / NDExpr.Std(r), n - 1, 1), ("of each column", (rows - NDExpr.Mean(rows, 0)) / NDExpr.Std(rows, 0), n - 10, 1), ("with an axis of one element", (rows - NDExpr.Mean(rows, 0, keepdims: true)) / NDExpr.Std(rows, 0), n - 10, 1),
+                         ("gains over losses", NDExpr.Sum(NDExpr.Where(r > 0, r, 0)) / NDExpr.Sum(NDExpr.Where(r < 0, -r, 0)), n - 1, 1), ("of each column", NDExpr.Sum(NDExpr.Where(rows > 0, rows, 0), 0) / NDExpr.Sum(NDExpr.Where(rows < 0, -rows, 0), 0), n - 10, 1),
+                         ("an autocorrelation", NDExpr.Sum(r * NDExpr.Shift(r, 1)) / NDExpr.Sum(r * r), n - 1, 1), ("the other way", NDExpr.Sum(ahead * NDExpr.Shift(ahead, -1)) / NDExpr.Sum(ahead * ahead), n - 1, 1),
+                         ("beside another array", NDExpr.Sum(r * volume) / NDExpr.Sum(r), n - 1, 2),
+                     })
+            {
+                calls = 0;
+                np.evaluate(formula);
+                calls.Should().Be(times * returns, what);
+            }
+
+            NDExpr Log(NDExpr x) => NDExpr.Call((double v) => { calls++; return System.Math.Log(v); }, x);
+        }
+
+        /// <summary>
+        ///     One handle over operands of many shapes, in turns: whether a value stands alone is another question for each of them. A row beside
+        ///     a matrix has the axis of the shift, and a column has not.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void AHandle_AsksForEachShape()
+        {
+            NDExpr x = NDExpr.Input(0), y = NDExpr.Input(1), v = NDExpr.Tanh(x - NDExpr.Shift(x, 1));
+            var handle = (NDExpr.Sum(v) + v * y).Compile(np.float64, np.float64);
+            var random = np.random.default_rng(4);
+            using var scope = new AssertionScope();
+            for (int round = 0; round < 3; round++)
+                foreach (var (left, right) in new (long[], long[])[]
+                         {
+                             (new long[] { 60, 50 }, new long[] { 60, 50 }), (new long[] { 60, 50 }, new long[] { 60, 1 }), (new long[] { 60, 50 }, new long[] { 50 }), (new long[] { 60, 50 }, new long[] { 1 }), (new long[] { 70, 40 }, new long[] { 70, 1 }),
+                             (new long[] { 60, 2 }, new long[] { 60, 2 }), (new long[] { 60, 2 }, new long[] { 60, 1 }), (new long[] { 3000 }, new long[] { 3000 }), (new long[] { 3000 }, new long[] { 40, 1 }), (new long[] { 3, 20, 50 }, new long[] { 20, 1 }),
+                         })
+                {
+                    NDArray a = random.normal(size: new Shape(left)), b = random.normal(size: new Shape(right)), d = np.tanh(a["..., 1:"] - a["..., :-1"]);
+                    var expected = np.sum(d) + d * (right[^1] == 1 ? b : b["..., 1:"]);
+                    np.allclose(handle.Evaluate(new[] { a, b }), expected, rtol: 1e-12, atol: 1e-12).Should().BeTrue("({0}) beside ({1})", string.Join(",", left), string.Join(",", right));
+                }
+        }
+
+        /// <summary>
+        ///     A delegate over shifted operands that two expressions of one call read. Where it stands alone in both it is there before them, once
+        ///     for each element; where one of them shortens it further, or reads a whole array beside it, each computes its own.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void ADelegateOfSeveralExpressions_IsShortenedInEach()
+        {
+            NDArray x = np.array(new[] { 1, 4, 9.5, 16, 2, -3, 8 }), w = np.arange(7.0) + 0.5, d = x["1:"] - x[":-1"];
+            NDExpr X = x, W = w;
+            int calls = 0;
+            NDExpr inner = NDExpr.Call((double v) => { calls++; return v + 1; }, W), step = NDExpr.Call((double v) => { calls++; return v * v; }, X - NDExpr.Shift(X, 1)), both = NDExpr.Call((double v) => v * v, X - NDExpr.Shift(X, 1)) * NDExpr.Shift(inner, 1);
+            var square = d * d;
+            using var scope = new AssertionScope();
+            foreach (var (what, expressions, expected, count) in new (string, NDExpr[], NDArray[], int)[]
+                     {
+                         ("beside an array", new[] { step * W, NDExpr.Sum(step) }, new[] { square * w["1:"], np.sum(square) }, 12), ("beside a shift the other way", new[] { step * NDExpr.Shift(W, -1), step }, new[] { square[":-1"] * w["2:"], square }, 11),
+                         ("read ahead", new[] { NDExpr.Shift(step, -1) + 0, step }, new[] { square, square }, 12), ("alone", new[] { step, step + 1 }, new[] { square, square + 1 }, 6), ("with its own sum", new[] { step / NDExpr.Sum(step), step * 2 }, new[] { square / np.sum(square), square * 2 }, 6),
+                         ("read further back", new[] { step * NDExpr.Shift(step, 1), step }, new[] { square["1:"] * square[":-1"], square }, 6), ("beside an array that is made of a number", new[] { step * NDExpr.BroadcastTo(2.0, 7), step }, new[] { square * 2, square }, 12),
+                         ("a delegate inside a value of two expressions", new[] { both * X, NDExpr.Sum(both) }, new[] { square * (w[":-1"] + 1) * x["1:"], np.sum(square * (w[":-1"] + 1)) }, 7),
+                     })
+            {
+                calls = 0;
+                var results = np.evaluate(expressions);
+                for (int i = 0; i < results.Length; i++)
+                    Text(results[i]).Should().Be(Text(expected[i]), "{0}, expression {1}", what, i);
+                calls.Should().Be(count, what);
+            }
+        }
+
+        /// <summary>
+        ///     Over an np.matrix or a chararray an expression is taken apart by another hand (np.evaluate.Subclass.cs), which evaluates what
+        ///     several read before the rest as well. The elements are those over the plain array.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void OverAClassOfArrays_ValuesStayInTheirPlaceToo()
+        {
+            NDArray plain = (np.arange(15.0) * 7 % 11).reshape(3, 5), w = np.arange(15.0).reshape(3, 5) + 0.5, words = np.array(new[] { "a", "a", "b", "b", "b", "c" });
+            NDExpr W = w;
+            using var scope = new AssertionScope();
+            foreach (var (what, of) in new (string, Func<NDExpr, NDExpr[]>)[]
+                     {
+                         ("a delegate's value and its sum", x => { var v = Squared(x - NDExpr.Shift(x, 1)); return new[] { NDExpr.Sum(v) + NDExpr.Multiply(v, W) }; }), ("in two reductions", x => { var v = Squared(x - NDExpr.Shift(x, 1)); return new[] { NDExpr.Sum(NDExpr.Multiply(v, W)) + NDExpr.Max(v) }; }),
+                         ("in two expressions", x => { var v = Squared(x - NDExpr.Shift(x, 1)); return new[] { NDExpr.Multiply(v, W), NDExpr.Sum(v) }; }), ("one of them shorter", x => { var v = Squared(x - NDExpr.Shift(x, 1)); return new[] { NDExpr.Multiply(v, NDExpr.Shift(W, -1)), v }; }),
+                         ("rows", x => { var v = Squared(x - NDExpr.Shift(x, 1, axis: 0)); return new[] { NDExpr.Multiply(v, W), v / NDExpr.Sum(v) }; }), ("one in the other", x => { var v = Squared(x - NDExpr.Shift(Squared(x), 1)); return new[] { NDExpr.Multiply(v, W), NDExpr.Sum(v) + NDExpr.Multiply(W, v) }; }),
+                     })
+            {
+                NDArray[] expected = np.evaluate(of(plain)), results = np.evaluate(of(np.asmatrix(plain)));
+                for (int i = 0; i < results.Length; i++)
+                    Text(np.asarray(results[i])).Should().Be(Text(expected[i]), "{0}, expression {1}", what, i);
+            }
+
+            // The product with numbers might be a chararray's, which repeats text: that is known when its left side is computed.
+            var weights = np.arange(6.0) + 0.5;
+            foreach (var t in new[] { words, np.@char.array(words) })
+                Text(np.evaluate(NDExpr.Equal(t, NDExpr.Shift(t, 1)) * weights)).Should().Be(Text(np.array(new[] { 1.5, 0, 3.5, 4.5, 0 })), "of a {0}", t.GetType());
+
+            static NDExpr Squared(NDExpr x) => NDExpr.Call((double v) => v * v, x);
+        }
+
         /// <summary>A value that calls a delegate is computed once for each of its elements, however often it is read shifted; a delegate beside a
         ///     shift is asked for what is needed.</summary>
         [NDScoped]

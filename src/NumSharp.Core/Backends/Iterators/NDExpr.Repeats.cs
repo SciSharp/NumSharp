@@ -131,19 +131,11 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     The axes along which an array is longer than one element.
+        ///     The non-singleton axes and a marker that distinguishes an array from a literal.
         /// </summary>
         /// <param name="array">The array, of at most 62 axes.</param>
         /// <returns>A bit per axis, the last axis lowest, as broadcasting lines them up, and <see cref="ReadsAnArray"/>.</returns>
-        private static ulong AxesOf(NDArray array)
-        {
-            var dims = array.Shape.dimensions;
-            ulong axes = ReadsAnArray;
-            for (int k = 0; k < dims.Length; k++)
-                if (dims[k] != 1)
-                    axes |= 1UL << (dims.Length - 1 - k);
-            return axes;
-        }
+        private static ulong AxesOf(NDArray array) => ReadsAnArray | NDExprStepNodes.LongAxes(array);
 
         /// <summary>
         ///     Whether a call of some size can have a part that is worth evaluating first.

@@ -149,9 +149,17 @@ var reversedLoss = NDExpr.SquaredNorm(new ReverseGradient(x));
 using var reversed = reversedLoss.Backward(x)[0];    // [-2. -4. -6.]
 ```
 
-The forward value stays 14. The reverse pass combines incoming gradients before calling the override. Its argument may be a broadcastable scalar. Return a symbolic contribution, or `null` to stop this path. The reverse pass then differentiates the definition, so include each derivative only once. For a separate derivative per input, use [`NDExpr.CustomGradient`](../NDIter.md#inspecting-and-differentiating-graphs) inside the definition.
+The forward value stays 14. The reverse pass combines incoming gradients before calling the override. Its argument has the shape of the node's value. Return a symbolic contribution, or `null` to stop this path. The reverse pass then differentiates the definition, so include each derivative only once. For a separate derivative per input, use [`NDExpr.CustomGradient`](../NDIter.md#inspecting-and-differentiating-graphs) inside the definition.
 
-Inside `NDExpr.Scan`, a reverse rule sees the value of `Definition` at the current step. For example, suppose the definition is `NDExpr.Prev + x` and the override returns `upstream * Definition`. For input `[1, 2, 3]` and initial value zero, the scan produces `[1, 3, 6]`. Differentiating the sum with that custom rule gives `[22, 21, 6]`. Working backwards, the last step contributes 6, the middle step contributes `3 * (1 + 6)`, and the first contributes `1 * (1 + 21)`.
+`Gradient`, `Vjp` and `Backward` capture the variable order before calling your rules. Each rule runs on the calling thread while the derivative graph is built. Evaluating a compiled derivative reuses that graph. If several threads differentiate the same graph, their calls can overlap, so keep mutable callback state local to each call.
+
+Contributions are converted to the variable's floating dtype before paths are added. For example, two rules that each return a true mask element contribute a total of 2 at that position.
+
+Inside `NDExpr.Scan`, a reverse rule sees the value of `Definition` at the current step. For example, suppose the definition is `NDExpr.Prev + x` and the override returns `upstream * Definition`. For input `[1, 2, 3]` and initial value zero, the scan produces `[1, 3, 6]`. Differentiating the sum with that custom rule gives `[22, 21, 6]`. Working backwards, the last step contributes 6, the middle step contributes `3 * (1 + 6)`, and the first contributes `1 * (1 + 21)`. A rule may clip the gradient of its step, take its sign or ignore it. Reducing it raises `NotSupportedException`, because one step does not have the others' gradients.
+
+A scan rule can return another subclass or use `NDExpr.StopGradient`. Later derivatives honor those rules, or raise `NotSupportedException` where they would have to ask a rule for a part of its gradient. Two clipped parts are not the clipped sum. Use the original symbolic inputs, `Definition` or `NDExpr.Prev` to refer to step values. Introducing a new `NDExpr.Input(i)` in a reverse rule raises `NotSupportedException`.
+
+A callback can evaluate the same compiled expression again. Each call has its own working storage. Keep shared input arrays alive and use separate output buffers for concurrent writes.
 
 The subclass contract is symbolic. Use `NDExpr.Call` in a definition for a scalar function that needs your own code. An override of the low-level IL emission methods does not replace the definition used by `np.evaluate`.
 

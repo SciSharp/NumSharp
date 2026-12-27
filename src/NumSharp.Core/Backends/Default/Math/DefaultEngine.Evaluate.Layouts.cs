@@ -295,7 +295,7 @@ namespace NumSharp.Backends
             var outermostFirst = new int[nd];
             for (int i = 0; i < nd; i++)
                 outermostFirst[i] = nd - 1 - order[nd - 1 - i];
-            layout = DenseLayout(dims, outermostFirst);
+            layout = DenseInOrder(dims, outermostFirst);
             return outermostFirst;
 
             // The position in the tables of an operand: an input, or -1 - a statement.
@@ -369,25 +369,6 @@ namespace NumSharp.Backends
                     order[k] = order[k - 1];
                 order[to] = axis;
             }
-        }
-
-        /// <summary>A dense array's shape in a given memory order, NumPy's <c>npyiter_new_temp_array</c>.</summary>
-        /// <param name="dims">The dimensions, kept by reference.</param>
-        /// <param name="order">The axes, outermost first; null for row-major order.</param>
-        /// <returns>The shape, strides in elements and all positive.</returns>
-        private static Shape DenseLayout(long[] dims, int[] order)
-        {
-            if (order is null)
-                return new Shape(dims, copy: false);
-            var strides = new long[dims.Length];
-            long stride = 1;
-            for (int i = dims.Length - 1; i >= 0; i--)
-            {
-                strides[order[i]] = stride;
-                stride *= dims[order[i]];
-            }
-
-            return new Shape(dims, strides, copy: false);
         }
     }
 }

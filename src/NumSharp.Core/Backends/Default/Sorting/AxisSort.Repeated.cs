@@ -34,7 +34,7 @@ namespace NumSharp.Backends.Sorting
             {
                 long bytes = length * width;
                 Buffer.MemoryCopy(src, dst, bytes, bytes);
-                Iteration.NDIterRef.RepeatContiguousRow(dst, bytes, count);
+                RowCopy.Repeat(dst, bytes, count);
             }
             else
             {

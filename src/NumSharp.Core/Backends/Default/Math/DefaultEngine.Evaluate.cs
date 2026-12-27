@@ -502,7 +502,7 @@ namespace NumSharp.Backends
             // (np.evaluate((NDExpr)x * 2) of a permuted x was C where NumPy's x * 2 keeps the permutation).
             if (@out is null && options.IsCallerKeepOrder)
                 targetShape = NumPyMemoryOrder(program, inputs, ops, where, iterShape) is { } memory
-                    ? DenseLayout(iterShape.dimensions, memory)
+                    ? DenseInOrder(iterShape.dimensions, memory)
                     : iterShape;
 
             var target = @out ?? NewArray(targetType, targetShape, false);

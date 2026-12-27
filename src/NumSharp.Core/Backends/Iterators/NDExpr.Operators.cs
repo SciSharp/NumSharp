@@ -1991,7 +1991,7 @@ namespace NumSharp.Backends.Iteration
             // None orders nothing itself, so Python asks the array on its right for the mirrored comparison, which a refusal names. A
             // number answers no better than None does, and the refusal names the operator as it is written.
             if (a is null && b is not (null or ConstNode))
-                return NDExprCompareWithNone.Of(NDArray.Mirrored(op), b, null, isOperator: true);
+                return NDExprCompareWithNone.Of(DirectILKernelGenerator.MirrorComparison(op), b, null, isOperator: true);
             return a is null || b is null ? NDExprCompareWithNone.Of(op, a, b, isOperator: true) : new ComparisonNode(op, a, b, NDExprComparisonForm.Operator);
         }
 
@@ -2002,7 +2002,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="x">The right operand; null is <c>None</c>, which answers no better, so the refusal names the operator as it is
         ///     written.</param>
         /// <returns>The node.</returns>
-        private static NDExpr Reflected(ComparisonOp op, NDExpr number, NDExpr x) => x is null ? Compare(op, number, x) : Compare(NDArray.Mirrored(op), x, number);
+        private static NDExpr Reflected(ComparisonOp op, NDExpr number, NDExpr x) => x is null ? Compare(op, number, x) : Compare(DirectILKernelGenerator.MirrorComparison(op), x, number);
 
         /// <summary>An array as an operand of a comparison: null stays null, Python's <c>None</c>.</summary>
         /// <param name="array">The array, or null.</param>

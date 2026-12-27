@@ -28,6 +28,10 @@ using System.Text;
 // an operand, which the region may read and shorten too. It has to be there first, so such a tree becomes statements before anything
 // else (ToEvaluateFirst), and what is left of it reads arrays only. A value that calls a delegate and is read shifted is one of them:
 // it is computed once for each of its own elements, as `v = f(x); v[1:] - v[:-1]` does.
+//
+// A VALUE WITH A SHIFT IN IT is no such operand. The array of v = tanh(x - Shift(x, 1)) lacks the first place, and the x beside it in
+// v * x does not: evaluated first, for the sake of another statement that reads v too, it no longer fits. Where nothing beside it has the
+// axis, as in v / Sum(v), it may be there first. Anywhere else it is computed in place (OnlyInPlace).
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -57,6 +61,7 @@ namespace NumSharp.Backends.Iteration
             Child = Reads(child, "x");
             By = by;
             Axis = axis;
+            Is(NDExprContent.Shift);
         }
 
         /// <inheritdoc/>
@@ -232,6 +237,238 @@ namespace NumSharp.Backends.Iteration
                 else if ((isShifted ? metShifted : met).Add(node))
                     VisitOperands(node, isShifted);
             }
+        }
+
+        /// <summary>What <see cref="OnlyInPlace(IReadOnlyList{NDExpr}, Func{NDExpr, int, Shape?})"/> knows of an axis that is counted from the
+        ///     front, without a shape to count in. The others are negative, from the last one.</summary>
+        private const int SomeAxis = 0;
+
+        /// <summary>
+        ///     The values that cannot be evaluated once for all that read them, because a shift in them shortens what stands beside them as
+        ///     well. For whoever has to know before the shapes of what is computed are: a program over several expressions, and an evaluation
+        ///     over a class of arrays, which takes an expression apart itself.
+        /// </summary>
+        /// <param name="root">The expression, or a tuple of several.</param>
+        /// <param name="shapeOf">The shape of a leaf, <c>()</c> for a number, or null where that is not known.</param>
+        /// <returns>The values, or null when there are none. More than have to be: what is computed is taken to have every axis, unless it is
+        ///     one number.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        ///     (<see cref="NDExprStack"/>).</exception>
+        internal static HashSet<NDExpr> OnlyInPlace(NDExpr root, Func<NDExpr, Shape?> shapeOf)
+        {
+            if (!root.Holds(NDExprContent.Shift))
+                return null;
+            var order = NDExprSharedNodes.OperandsFirst(root, out _);
+            // One number, which is repeated along every axis: an operation on numbers, or a reduction over all axes. (A function over whole
+            // arrays may make an array of a number.)
+            var numbers = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            foreach (var node in order)
+                if (node is ReduceNode { Axis: null } or WeightedAverageNode { Axis: null } || node is not ArrayFunctionNode && ReadsNumbersOnly(node))
+                    numbers.Add(node);
+            return OnlyInPlace(order, (node, _) => node.IsLeaf ? shapeOf(node) : numbers.Contains(node) ? (Shape?)Shape.NewScalar() : null);
+
+            bool ReadsNumbersOnly(NDExpr node)
+            {
+                for (int k = 0; k < node.OperandCount; k++)
+                    if (node.OperandAt(k) is var operand && !(operand.IsLeaf ? shapeOf(operand) is { size: 1 } : numbers.Contains(operand)))
+                        return false;
+                return true;
+            }
+        }
+
+        /// <summary>
+        ///     The values that have to be computed where they are read, because a shift in them shortens what stands beside them as well. As an
+        ///     array, which another statement could share, <c>v = tanh(x - Shift(x, 1))</c> has one element less than the x of <c>v * x</c>.
+        /// </summary>
+        /// <param name="nodes">The computed nodes of an expression, each after what it reads, the root last.</param>
+        /// <param name="shapeOf">Asked for a node with its number in <paramref name="nodes"/>, or for a leaf with -1: the shape of its value
+        ///     before anything is cut off, or null where that is not known.</param>
+        /// <returns>The values, or null when there are none. The others with a shift in them may be evaluated first.</returns>
+        /// <remarks>
+        ///     <para>One that stands alone may be: <c>v / Sum(v)</c> and <c>Where(v > 0, v, 0)</c> read nothing else that has the axis of the
+        ///         shift. It may be read further on in its own direction too, as in <c>v * Shift(v, 1)</c>, the product of two returns: v lacks
+        ///         the first place and the product the first two. Against it, places come back. <c>Shift(v, -1)</c> has as many elements as v,
+        ///         and over an array of v it would have one less.</para>
+        ///     <para>That is found region by region, readers first. A value stands alone when every way from the region's root to something with
+        ///         the axis leads through it: when nothing that was read before the value stands behind it in the order. So each node is looked
+        ///         at once for every region that reads it, as often as the evaluation of the regions looks at it.</para>
+        /// </remarks>
+        internal static HashSet<NDExpr> OnlyInPlace(IReadOnlyList<NDExpr> nodes, Func<NDExpr, int, Shape?> shapeOf)
+        {
+            const int nobody = -1;   // the reader of a region's root, the number of a leaf, and what no node of the order stands behind
+            int n = nodes.Count;
+            var numbers = new NDExprNodeMap<int>();
+            var axes = new List<int>();      // the axes that something is shifted along
+            var along = new int[n];          // per node: which of them, when it is a shift
+            for (int i = 0; i < n; i++)
+            {
+                numbers.Set(nodes[i], i);
+                along[i] = nobody;
+                if (nodes[i] is not ShiftNode { By: not 0 } shift)
+                    continue;
+                // (An axis that the operand does not have is refused when the shift is evaluated.)
+                int axis = shift.Axis < 0 ? shift.Axis : shapeOf(shift.Child, NumberOf(shift.Child)) is { } shape ? shift.Axis - shape.NDim : SomeAxis;
+                along[i] = axes.IndexOf(axis);
+                if (along[i] < 0)
+                {
+                    along[i] = axes.Count;
+                    axes.Add(axis);
+                }
+            }
+
+            int width = axes.Count;
+            if (width == 0)
+                return null;
+
+            // Per node with a shift in it and per axis: how far on the arrays are read that it is computed from, the least and the most. What
+            // it is shortened by.
+            var nothing = (Least: long.MaxValue, Most: long.MinValue);
+            var isOpen = new bool[n];
+            var within = new (long Least, long Most)[n * width];
+            Array.Fill(within, nothing);
+            for (int i = 0; i < n; i++)
+            {
+                if (IsApart(nodes[i]))
+                    continue;   // what it gives is an array like any other
+                isOpen[i] = along[i] >= 0;
+                for (int k = 0; k < nodes[i].OperandCount; k++)
+                    isOpen[i] |= NumberOf(nodes[i].OperandAt(k)) is >= 0 and var number && isOpen[number];
+                for (int k = 0; k < nodes[i].OperandCount && isOpen[i]; k++)
+                {
+                    var operand = nodes[i].OperandAt(k);
+                    int number = NumberOf(operand);
+                    for (int a = 0; a < width; a++)
+                        if (number >= 0 && isOpen[number])
+                            Extend(ref within[i * width + a], Moved(within[number * width + a], i, a));
+                        else if (ReadsAnArray(operand))
+                            Extend(ref within[i * width + a], Moved((0, 0), i, a));
+                }
+            }
+
+            HashSet<NDExpr> found = null;
+            var region = new PriorityQueue<int, int>();   // its nodes with a shift in them that are still to be looked at, readers first
+            var readIn = new int[n];                      // per node: the number of the latest region that reads it
+            var read = new (long Least, long Most)[n * width];   // per node and axis: how far on this region reads its value
+            var furthest = new int[width];                // per axis: the furthest node in the order that has it, of all read so far
+            int regions = 0;
+            for (int i = n - 1; i >= 0; i--)
+            {
+                var node = nodes[i];
+                if (!IsApart(node))
+                {
+                    if (i == n - 1)
+                        Walk(new[] { node });
+                    continue;
+                }
+
+                // (See Of: the operands of a scan are read side by side.)
+                var together = new List<NDExpr>();
+                for (int k = 0; k < node.OperandCount; k++)
+                    if (node is ArrayFunctionNode function && function.Function.ReadsTogether(k, node.OperandCount))
+                        together.Add(node.OperandAt(k));
+                    else
+                        Walk(new[] { node.OperandAt(k) });
+                Walk(together);
+            }
+
+            return found;
+
+            static bool IsApart(NDExpr node) => IsWhole(node) || node is TupleNode;
+
+            // Numbered inputs in a program and the caller's arrays in an expression that is none yet, or what a function over whole arrays
+            // gives, which may have been made of a number (BroadcastTo).
+            static bool ReadsAnArray(NDExpr node) => node.Holds(NDExprContent.Input | NDExprContent.Array | NDExprContent.ArrayFunction);
+
+            int NumberOf(NDExpr node) => !node.IsLeaf && numbers.TryGet(node, out int number) ? number : nobody;
+
+            void Walk(IReadOnlyList<NDExpr> roots)
+            {
+                regions++;
+                Array.Fill(furthest, n);
+                foreach (var root in roots)
+                    Read(root, nobody);
+                while (region.TryDequeue(out int i, out _))
+                {
+                    if (StandsBesideSomething(i))
+                        (found ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(nodes[i]);
+                    for (int k = 0; k < nodes[i].OperandCount; k++)
+                        Read(nodes[i].OperandAt(k), i);
+                }
+            }
+
+            void Read(NDExpr operand, int reader)
+            {
+                if (!ReadsAnArray(operand))
+                    return;   // a literal is everywhere
+                int number = NumberOf(operand);
+                if (number >= 0 && !isOpen[number])
+                    number = nobody;   // an array of it has every place: like an operand
+                else if (number >= 0 && readIn[number] != regions)
+                {
+                    readIn[number] = regions;
+                    Array.Fill(read, nothing, number * width, width);
+                    region.Enqueue(number, -number);
+                }
+
+                var shape = shapeOf(operand, NumberOf(operand));
+                for (int a = 0; a < width; a++)
+                {
+                    var at = reader < 0 ? (0, 0) : Moved(read[reader * width + a], reader, a);
+                    bool isShifted = at != (0, 0);
+                    if (number >= 0)
+                    {
+                        Extend(ref read[number * width + a], at);
+                        isShifted |= IsShortened(within[number * width + a]);
+                    }
+
+                    // One without the axis is repeated along it, and shortens the rest only from another place.
+                    if (isShifted || shape is not { } known || Has(known, axes[a]))
+                        furthest[a] = Math.Min(furthest[a], number);
+                }
+            }
+
+            bool StandsBesideSomething(int i)
+            {
+                bool isShifted = false, isShortened = false;
+                for (int a = 0; a < width; a++)
+                {
+                    var (least, most) = within[i * width + a];
+                    var at = read[i * width + a];
+                    isShifted |= at != (0, 0);
+                    if (!IsShortened((least, most)))
+                        continue;
+                    isShortened = true;
+                    if (furthest[a] < i)
+                        return true;
+                    // The two add up when they go the same way: shortened by one and read one further on is two. Against each other they do not.
+                    if (most > 0 && at.Most < 0 || most < 0 && at.Most > 0 || least < 0 && at.Least > 0 || least > 0 && at.Least < 0)
+                        return true;
+                }
+
+                // (Two shifts may be along one axis where one of them is counted from the front.)
+                return isShifted && isShortened && axes.Contains(SomeAxis);
+            }
+
+            static bool IsShortened((long Least, long Most) by) => by.Least < 0 || by.Most > 0;
+
+            static bool Has(in Shape shape, int axis) => axis == SomeAxis ? shape.size != 1 : shape.NDim + axis is >= 0 and var own && own < shape.NDim && shape.dimensions[own] != 1;
+
+            // The distances of what a node reads, given those of the node: further on by its own shift.
+            (long Least, long Most) Moved((long Least, long Most) by, int node, int axis)
+                => along[node] == axis && by != nothing ? (Further(by.Least, ((ShiftNode)nodes[node]).By), Further(by.Most, ((ShiftNode)nodes[node]).By)) : by;
+
+            static void Extend(ref (long Least, long Most) all, (long Least, long Most) more)
+                => all = (Math.Min(all.Least, more.Least), Math.Max(all.Most, more.Most));
+        }
+
+        /// <summary>Adds a shift to a distance.</summary>
+        /// <param name="by">The distance.</param>
+        /// <param name="shift">The shift.</param>
+        /// <returns>The sum, no further than any array reaches: a shift may be as far as a number can say.</returns>
+        private static long Further(long by, long shift)
+        {
+            const long far = 1L << 60;
+            return Math.Clamp(by + Math.Clamp(shift, -far, far), -far, far);
         }
 
         /// <summary>Takes the shifts out of an expression.</summary>

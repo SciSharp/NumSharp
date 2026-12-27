@@ -29,7 +29,7 @@ public abstract partial class NDExpr
                     Send(x, () => E.Transpose(InFull(g, y), Inverse(transpose.Axes)));
                     break;
                 case BroadcastToFunction:
-                    Send(x, () => Unbroadcast(g, ShapeOf(y), ShapeOf(x)));
+                    Send(x, () => Unbroadcast(g, ShapeOf(y), ShapeOf(x), TypeOf(y)));
                     break;
                 case FlipFunction flip:
                     Send(x, () => E.Flip(InFull(g, y), flip.Axis));
@@ -60,11 +60,13 @@ public abstract partial class NDExpr
                     if (take.Axis is not (0 or null) || take.Axis is null && DimsOf(x).Length != 1)
                         throw NoDerivative(y);
                     long rows = DimsOf(x)[0];
-                    // The positions the look-up read, which for these two modes are not the ones it was given.
+                    // The positions the look-up read, which for these two modes are not the ones it was given. In int64, where the number of
+                    // rows has room: 300 of them do not go into the dtype of int8 positions.
+                    E At() => E.Cast(y.OperandAt(1), NPTypeCode.Int64);
                     E at0 = ClipModes.ClipmodeConverter(take.Mode) switch
                     {
-                        ClipModes.ClipModeWrap => E.Mod(y.OperandAt(1), (E)rows),
-                        ClipModes.ClipModeClip => E.Clip(y.OperandAt(1), 0, (E)(rows - 1)),
+                        ClipModes.ClipModeWrap => E.Mod(At(), (E)rows),
+                        ClipModes.ClipModeClip => E.Clip(At(), 0, (E)(rows - 1)),
                         _ => y.OperandAt(1)
                     };
                     Send(x, () => new ArrayFunctionNode(new ScatterAddFunction(DimsOf(x), alongLast: false), at0, InFull(g, y)));
@@ -131,7 +133,7 @@ public abstract partial class NDExpr
             Receive(b, tb ? E.MatMul(full, a, true, ta) : E.MatMul(a, full, !ta));
 
             // An operand with fewer batch axes was read for each of the others.
-            void Receive(E operand, E contribution) => Accumulate(operand, InTypeOf(operand, y, Unbroadcast(contribution, ShapeOf(contribution), ShapeOf(operand))));
+            void Receive(E operand, E contribution) => Accumulate(operand, InTypeOf(operand, y, Unbroadcast(contribution, ShapeOf(contribution), ShapeOf(operand), TypeOf(y))));
         }
 
         /// <summary>The gradient of a running total: the running total from the other end. Of a running product it is a recurrence from there, so
@@ -185,7 +187,7 @@ public abstract partial class NDExpr
             // positions before summing the axes shared by several output elements.
             if (filled < n && own >= 0 && shape.dimensions[own] == n)
                 there = new ArrayFunctionNode(new PadIntoFunction(axis, start, n), there);
-            Accumulate(fill, InTypeOf(fill, y, Unbroadcast(there, ShapeOf(there), shape)));
+            Accumulate(fill, InTypeOf(fill, y, Unbroadcast(there, ShapeOf(there), shape, TypeOf(y))));
         }
 
         /// <summary>The gradients of a recurrence, <c>y[t] = f(y[t - 1], x[t])</c>: backpropagation through time, which is a recurrence from the
@@ -197,6 +199,7 @@ public abstract partial class NDExpr
         ///     With <c>d[t]</c> the derivative of step t by the element before, the gradient of the element at t is what its readers give it and
         ///     what the next step passes back: <c>back[t] = g[t] + d[t + 1] * back[t + 1]</c>. The factors are elementwise expressions over the
         ///     operands and the results shifted by one, so nothing here is a loop of its own: NumSharp's kernels run both ways.
+        ///     A step with a rule of the caller's need not have such a factor (<see cref="OfRuledRecurrence"/>).
         /// </remarks>
         /// <exception cref="NotSupportedException">Several axes read as one row.</exception>
         private void OfRecurrence(E y, NDExprRecurrence scan, E g)
@@ -215,28 +218,47 @@ public abstract partial class NDExpr
             var before = E.Shift(y, 1, axis, fill: initDims.Count == 0 ? init : E.Reshape(init, initDims.ToArray()));
 
             var types = Enumerable.Range(0, inputs).Select(i => i == scan.Carried ? TypeOf(y) : TypeOf(Operand(i))).ToArray();
-            var factors = new ReversePass(scan.Body, Enumerable.Repeat(Shape.NewScalar(), inputs).ToArray(), types)
-                .Run(null, Enumerable.Range(0, inputs).Select(i => (E)E.Input(i)).ToArray(), isPartial: true);
-            E Factor(int input) => factors[input]?.BindArrays(new NDExprBindContext { KeepsLeaves = true, LeafRewrite = leaf => leaf is InputNode read ? read.Index == scan.Carried ? before : Operand(read.Index) : null });
-
-            E back = InFull(g, y), step = Factor(scan.Carried);
-            if (step is not null)
+            E passed;
+            if (scan.Body.Holds(NDExprContent.Extension))
+                passed = OfRuledRecurrence(y, scan, InFull(g, y), axis, before, Operand, types);
+            else
             {
-                // From the end: the factor of the step that comes after, which is one place earlier there; behind the last there is none.
-                E later = ShapeOf(step).NDim == 0 ? step : E.Shift(E.Flip(InFull(step, y), axis), 1, axis, fill: 0.0);
-                back = E.Flip(E.Scan(E.Flip(back, axis) + later * E.Prev, 0.0, scan.Axis), axis);
+                var factors = new ReversePass(scan.Body, scan.StepInputs, types, Shape.NewScalar(), this)
+                    .Run(null, scan.StepInputs, isPartial: true);
+                E Factor(int input) => factors[input] is { } factor ? Bound(factor, StepsAsArrays(y, scan, before, Operand)) : null;
+
+                E back = InFull(g, y), step = Factor(scan.Carried);
+                if (step is not null)
+                    back = FromTheEnd(y, scan, back, step, axis);
+                for (int i = 0; i < inputs; i++)
+                    if (i != scan.Carried && factors[i] is not null)
+                        Give(y, Operand(i), Times(back, Factor(i)));
+                passed = step is null ? null : Times(back, step);
             }
 
-            for (int i = 0; i < inputs; i++)
-                if (i != scan.Carried && factors[i] is not null)
-                    Give(y, Operand(i), Times(back, Factor(i)));
-            if (step is not null && Reaches(init))
+            // What the first step hands to the element before it is init's. Of no steps there is none.
+            if (passed is not null && Reaches(init) && dims[axis] > 0)
             {
-                var first = E.Slice(Times(back, step), axis, 0, 1);
+                var first = E.Slice(passed, axis, 0, 1);
                 var kept = DimsOf(first).ToList();
                 kept.RemoveAt(axis);
-                Accumulate(init, InTypeOf(init, y, Unbroadcast(E.Reshape(first, kept.ToArray()), new Shape(kept.ToArray(), copy: false), ShapeOf(init))));
+                Accumulate(init, InTypeOf(init, y, Unbroadcast(E.Reshape(first, kept.ToArray()), new Shape(kept.ToArray(), copy: false), ShapeOf(init), TypeOf(y))));
             }
+        }
+
+        /// <summary>The gradient of each element of a scan, from the last one on: what its readers give it, and what the step that comes after it
+        ///     hands back.</summary>
+        /// <param name="y">The node.</param>
+        /// <param name="scan">The recurrence.</param>
+        /// <param name="g">What its readers give each element.</param>
+        /// <param name="step">The derivative of each step by the element before it.</param>
+        /// <param name="axis">The axis, not negative.</param>
+        /// <returns>An expression of the scan's shape.</returns>
+        private E FromTheEnd(E y, NDExprRecurrence scan, E g, E step, int axis)
+        {
+            // In that order the factor of the step that comes after is one place earlier; behind the last step there is none.
+            E later = ShapeOf(step).NDim == 0 ? step : E.Shift(E.Flip(InFull(step, y), axis), 1, axis, fill: 0.0);
+            return E.Flip(E.Scan(E.Flip(g, axis) + later * E.Prev, 0.0, scan.Axis), axis);
         }
 
     }

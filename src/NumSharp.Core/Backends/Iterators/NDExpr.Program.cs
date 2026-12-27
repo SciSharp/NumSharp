@@ -1108,8 +1108,6 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InvalidOperationException">A leaf names a position past the operands.</exception>
         internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs, out NDExprSupply supply)
         {
-            if (Holds(NDExprContent.Extension))
-                return ExpandExtensions().GetProgram(positional, out inputs, out supply);
             var kernels = Kernels;
             var r = _resolved;
             supply = r?.OrNull;   // a tree's own: the same whatever it is evaluated over
@@ -1378,9 +1376,8 @@ namespace NumSharp.Backends.Iteration
 
             var types = (NPTypeCode[])inputTypes.Clone();
             var kernels = Kernels;
-            var forward = ExpandExtensions();
-            var resolved = NDExprStack.WithRoom(() => forward.ProgramFor(types, kernels));
-            forward._resolved = resolved;
+            var resolved = NDExprStack.WithRoom(() => ProgramFor(types, kernels));
+            _resolved = resolved;
             return new CompiledExpression(this, resolved.Program, null, types, resolved.Sources, resolved.OrNull);
         }
 

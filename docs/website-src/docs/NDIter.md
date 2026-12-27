@@ -1855,7 +1855,7 @@ To define a graph operation in your own assembly, derive from `NDExpr` and pass 
 
 Inspect a graph before evaluation with `OperandCount`, `OperandAt(i)`, `IsLeaf` and `ContainsReduce`. Operands appear in evaluation order. If several nodes read the same subexpression, compare references to visit it once. Concrete types expose details such as `BinaryNode.Op`, `ClipNode.Lower`, `ShiftNode.Axis` and `ReduceNode.Kind`.
 
-For a custom function, give `CustomGradient` a rule for each input that needs a gradient. Its callback receives the upstream gradient and the output expression. The original node keeps its behavior wherever else you use it.
+For a custom function, give `CustomGradient` a rule for each input that needs a gradient. Its callback receives the upstream gradient, in the shape of the output, and the output expression. An input is an array or a node that the value reads, the same object. Keep an intermediate in a variable, because an expression that is written a second time is another node. The original node keeps its behavior wherever else you use it.
 
 ```csharp
 using NumSharp;
@@ -1873,7 +1873,18 @@ using var dx = loss.Backward(input)[0];
 Console.WriteLine(dx);                             // [2. 4. 6.]
 ```
 
-`loss.Backward(input)` evaluates the derivative immediately. Use `NDExpr.Gradient(loss, input)` to build reusable expressions or `NDExpr.Vjp(output, seed, input)` to supply the incoming gradient for an array result. Differentiation requires embedded arrays of known shape and real floating-point variables. Rebuild the graph when shapes change.
+`loss.Backward(input)` evaluates the derivative immediately. Use `NDExpr.Gradient(loss, input)` to build reusable expressions or `NDExpr.Vjp(output, seed, input)` to supply the incoming gradient for an array result. Differentiation requires embedded arrays of known shape and real floating-point variables. Rebuild the graph when shapes change. An `np.matrix` is refused, because its `*` is the matrix product. Pass `np.asarray(m)`, a view of the same memory.
+
+In the body of a `Scan`, the rule of a value that reads `NDExpr.Prev` belongs to one step. This recurrence clips what flows back from each step to the one before:
+
+```csharp
+NDExpr samples = np.array(new[] { 0.3, -0.7, 1.1 }), weight = np.array(0.8);
+var state = NDExpr.Prev * weight + samples;
+var clipped = NDExpr.CustomGradient(state, (state, (g, _) => NDExpr.Clip(g, -0.5, 0.5)));
+var dSamples = NDExpr.Sum(NDExpr.Scan(NDExpr.Tanh(clipped), init: 0)).Backward(samples)[0];
+```
+
+Such a rule can clip or scale the gradient of its step and cannot reduce it. Around a value that does not read `Prev` the rule gets the gradient of all steps.
 
 | Graph operation | Contract |
 |---|---|

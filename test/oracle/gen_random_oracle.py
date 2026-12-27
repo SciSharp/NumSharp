@@ -3199,6 +3199,24 @@ def emit_ss_member(out, m, name, owner, receivers):
             emit_m(out, PORTABLE, member, m, recv, {}, "get", lambda r, py, name=name: getattr(r, name))
 
 
+@family("SeedSequence", "GenerateState", "GenerateState64", "DEFAULT_POOL_SIZE")
+def fam_seedseq_managed(out, surface, name, seeds):
+    """The members with C# names. GenerateState / GenerateState64 are generate_state in its two dtypes as C# arrays (the engines
+    seed through them): a method each, for the array's element type cannot be an argument. DEFAULT_POOL_SIZE is a constant of
+    NumPy's C code, which Python sees as the pool_size of a sequence made without one."""
+    for m in overloads(surface, "SeedSequence", name):
+        if name == "DEFAULT_POOL_SIZE":
+            emit_m(out, PORTABLE, "SeedSequence.pool_size", m, Recv("none"), {}, "get",
+                   lambda r, py: np.random.SeedSequence(0).pool_size, state=False)
+            continue
+        dtype = np.uint32 if name == "GenerateState" else np.uint64
+        # An odd count of uint64 words, and more words than the pool of either size has.
+        for recv in ss_receivers():
+            for tag, n in (("n4", 4), ("n0", 0), ("n1", 1), ("n3", 3), ("n9", 9), ("n1000", 1000), ("neg", -1)):
+                emit_m(out, PORTABLE, "SeedSequence.generate_state", m, recv, {"nWords": n}, tag,
+                       lambda r, py: r.generate_state(py["nWords"], dtype))
+
+
 @family("SeedlessSeedSequence", "ctor", "generate_state", "spawn")
 def fam_seedless(out, surface, name, seeds):
     """SeedlessSeedSequence: constructible, cannot generate state (NumPy's NotImplementedError), spawns itself."""

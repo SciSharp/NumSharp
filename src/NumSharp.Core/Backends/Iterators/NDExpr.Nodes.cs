@@ -78,6 +78,10 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>A consumer-defined expression that expands before compilation.</summary>
         Extension = 1 << 9,
+
+        /// <summary>A shift without a fill (<see cref="ShiftNode"/>): it shortens the elementwise expression around it, so no node of
+        ///     that expression has a shape of its own.</summary>
+        Shift = 1 << 10,
     }
 
     /// <summary>
@@ -196,10 +200,10 @@ namespace NumSharp.Backends.Iteration
 
     public abstract partial class NDExpr
     {
-        // One word per node: the serial number above eleven bits of facts, NDExprContent and the leaf mark.
-        private const int SerialShift = 11;
-        private const ulong ContentMask = 0x3FF;
-        private const ulong LeafMark = 0x400;
+        // One word per node: the serial number above twelve bits of facts, NDExprContent and the leaf mark.
+        private const int SerialShift = 12;
+        private const ulong ContentMask = 0x7FF;
+        private const ulong LeafMark = 0x800;
 
         /// <summary>The number of blocks of serial numbers handed to threads so far.</summary>
         private static long s_serialBlocks;
@@ -212,7 +216,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Numbers a node that computes something.</summary>
         private protected NDExpr()
         {
-            // Threads take their numbers from blocks of 2^21 (the word's middle 21 bits), so that building trees on many threads
+            // Threads take their numbers from blocks of 2^20 (the word's middle 20 bits), so that building trees on many threads
             // never meets on one counter. A thread without a block, or at the end of one, gets the next.
             ulong word = t_lastSerial + (1UL << SerialShift);
             if (word <= uint.MaxValue || (uint)word == 0)
@@ -242,6 +246,12 @@ namespace NumSharp.Backends.Iteration
         /// <param name="what">What to look for; any one of several is enough.</param>
         /// <returns>True when it does. No walk: the answer was collected as the expression was built.</returns>
         internal bool Holds(NDExprContent what) => (_word & (ulong)what) != 0;
+
+        /// <summary>
+        ///     Whether the expression is made of numbers alone: a literal, or operations on literals. Unless one of them is a cast, it has no
+        ///     dtype of its own: it adapts to what it meets, and as an array by itself it would be a float64 or an int64.
+        /// </summary>
+        internal bool IsOfNumbers => !Holds(NDExprContent.Array | NDExprContent.Input | NDExprContent.Reduction | NDExprContent.ArrayFunction | NDExprContent.Call);
 
         /// <summary>The number of nodes this one reads.</summary>
         public virtual int OperandCount => Holds(NDExprContent.Extension) ? 1 : 0;
@@ -319,11 +329,18 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The array, still the caller's.</returns>
         internal NDArray FirstArray()
         {
-            var node = ExpandExtensions();
+            var node = this;
             while (node.Holds(NDExprContent.Array))
             {
                 if (node is ArrayNode leaf)
                     return leaf.Array;
+                // (Not through OperandAt, which a class of the caller's may override.)
+                if (node.HasDefinition)
+                {
+                    node = node.Definition;
+                    continue;
+                }
+
                 int i = 0;
                 while (!node.OperandAt(i).Holds(NDExprContent.Array))
                     i++;

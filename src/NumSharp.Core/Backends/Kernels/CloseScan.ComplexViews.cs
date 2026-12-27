@@ -121,7 +121,7 @@ namespace NumSharp.Backends.Kernels
                     double distance = _single ? SingleAbs((float)delta.Real, (float)delta.Imaginary, _scalars)
                         : _scalars ? ScalarAbs(delta, _bothLiterals) : NDComplexMath.Abs(delta);
                     bool match = a == b || (finite && distance <= tolerance)
-                        || (_equalNan && HasNaN(a) && HasNaN(b));
+                        || (_equalNan && NDDot.HasNaN(a) && NDDot.HasNaN(b));
                     if (_write) dst[i * sd] = match ? (byte)1 : (byte)0;
                     else if (!match) return false;
                 }

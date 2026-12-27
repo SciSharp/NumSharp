@@ -147,7 +147,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Rounds up to a whole number of cache lines.</summary>
         /// <param name="bytes">A size, or an address.</param>
         /// <returns>The next multiple of 64.</returns>
-        private static long Aligned(long bytes) => (bytes + 63) & -64;
+        internal static long Aligned(long bytes) => (bytes + NDIterBufferManager.Alignment - 1) & -NDIterBufferManager.Alignment;
 
         /// <summary>Computes the selected elements, block by block.</summary>
         /// <param name="kernel">The kernel.</param>

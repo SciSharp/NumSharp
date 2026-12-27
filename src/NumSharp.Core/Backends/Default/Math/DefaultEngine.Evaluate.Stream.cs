@@ -543,24 +543,35 @@ namespace NumSharp.Backends
 
                 long chunk = NDIterBufferManager.CurrentBufferSize;
                 long want = Math.Min(chunk, n);
-                if (_integerMeanChunk is null || _integerMeanChunk.Length < want)
-                    _integerMeanChunk = new double[want];
-
-                fixed (double* buf = _integerMeanChunk)
+                // Produce can invoke a delegate that streams another mean on this thread.
+                // Lend the cached buffer to just one active reduction at a time.
+                var buffer = _integerMeanChunk;
+                if (buffer is null || buffer.Length < want)
+                    buffer = new double[want];
+                _integerMeanChunk = null;
+                try
                 {
-                    for (long start = 0; start < n; start += chunk)
+                    fixed (double* buf = buffer)
                     {
-                        long m = Math.Min(chunk, n - start);
-                        // The conversion goes block by block, so the child's values never leave L1.
-                        for (long k = 0; k < m; k += stream.Block)
+                        for (long start = 0; start < n; start += chunk)
                         {
-                            long c = Math.Min(stream.Block, m - k);
-                            stream.Produce(start + k, c, stream.Scratch);
-                            NDIterBufferManager.CastContiguousRun(stream.Scratch, childType, (byte*)(buf + k), NPTypeCode.Double, c);
-                        }
+                            long m = Math.Min(chunk, n - start);
+                            // The conversion goes block by block, so the child's values never leave L1.
+                            for (long k = 0; k < m; k += stream.Block)
+                            {
+                                long c = Math.Min(stream.Block, m - k);
+                                stream.Produce(start + k, c, stream.Scratch);
+                                NDIterBufferManager.CastContiguousRun(stream.Scratch, childType, (byte*)(buf + k), NPTypeCode.Double, c);
+                            }
 
-                        PairwiseSumInto((byte*)buf, m, NPTypeCode.Double, slot);
+                            PairwiseSumInto((byte*)buf, m, NPTypeCode.Double, slot);
+                        }
                     }
+                }
+                finally
+                {
+                    if (_integerMeanChunk is null || _integerMeanChunk.Length < buffer.Length)
+                        _integerMeanChunk = buffer;
                 }
             }
             finally

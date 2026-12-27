@@ -941,6 +941,8 @@ namespace NumSharp.Tests.Fuzz
 
             // ---- SeedSequence / bit generators (managed state; random_raw allocates only its result) ----
             E(l, "SeedSequence.generate_state", "uint32 words", f => new SeedSequence(5).generate_state(4));
+            E(l, "SeedSequence.GenerateState", "uint32 words as a C# array", f => Box(new SeedSequence(5).GenerateState(4).Length));
+            E(l, "SeedSequence.GenerateState64", "uint64 words as a C# array", f => Box(new SeedSequence(5).GenerateState64(4).Length));
             E(l, "BitGenerator.random_raw", "scalar + output=False", f =>
             {
                 BitGenerator g = new PCG64(3);
@@ -1249,6 +1251,7 @@ namespace NumSharp.Tests.Fuzz
             E(l, "DType.GetTypeCode", "code", f => Box(np.float64.GetTypeCode()));
             E(l, "DType.ToString", "str + repr", f => np.float64.ToString() + np.float64.ToString(true));
             E(l, "DType.newbyteorder", "swap", f => np.float64.newbyteorder(">"));
+            E(l, "DType.Copy", "a fresh descriptor of a singleton", f => np.float64.Copy());
             E(l, "DType.__len__", "field count of a non-structured dtype", f => Box(np.float64.__len__()));
             T(l, "DType.__getitem__", "by design: NumPy's KeyError (a non-structured dtype has no fields)", f => np.float64.__getitem__(0));
             // DType's operators are pure descriptor logic (registry lookups, the safe-cast table) and must

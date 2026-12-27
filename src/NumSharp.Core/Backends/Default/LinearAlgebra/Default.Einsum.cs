@@ -231,7 +231,7 @@ namespace NumSharp.Backends
                 result = SingleTermEinsum(terms[0].Array, terms[0].Term, outputTerm, computeType);
                 // One operand is c_einsum's whatever optimize= says. Copied into out= it is added to the zeros there; a sum starts from
                 // its own.
-                if (HasNegativeZero(computeType) && SumsNothing(inputTerms, outputTerm))
+                if (computeType.IsIeeeLoop() && SumsNothing(inputTerms, outputTerm))
                     result = result.TensorEngine.Evaluate((NDExpr)result + 0.0);
             }
             else
@@ -299,11 +299,6 @@ namespace NumSharp.Backends
         /// <returns>True when nothing is summed.</returns>
         private static bool SumsNothing(string[] inputTerms, string outputTerm)
             => Array.TrueForAll(inputTerms, term => term.AsSpan().IndexOfAnyExcept(outputTerm) < 0);
-
-        /// <summary>Whether <c>x + 0.0</c> is another number than x for some x of a dtype.</summary>
-        /// <param name="type">The dtype.</param>
-        /// <returns>True for the floats of IEEE and complex128.</returns>
-        private static bool HasNegativeZero(NPTypeCode type) => type is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex;
 
         /// <summary>
         ///     <c>r[i] = 0 + r[i]</c> in place: a <c>-0.0</c> becomes the <c>+0.0</c> it is where NumPy adds its products to an output of
@@ -675,7 +670,7 @@ namespace NumSharp.Backends
             right = right.reshape(newShapeB);
 
             bool isComplex = computeType == NPTypeCode.Complex;
-            if (!oneLoop || !isComplex && !(isLast && HasNegativeZero(computeType)))
+            if (!oneLoop || !isComplex && !(isLast && computeType.IsIeeeLoop()))
                 return left.TensorEngine.Multiply(left, right);
 
             // One pass that multiplies and adds the zero takes 1.3 us more to set up than np.multiply. Up to 64 KB it is cheaper to go over

@@ -137,7 +137,9 @@ namespace NumSharp
         ///     slowest (probed 2.4.2: copying a <c>(4, 3)</c> row-broadcast with order='K'
         ///     yields byte strides <c>(8, 32)</c> — F-contiguous).
         /// </summary>
-        public readonly Shape KeepOrder()
+        /// <returns>These dimensions with the strides of a dense buffer in this memory order, at offset 0; no array is shared with this
+        ///     shape.</returns>
+        internal readonly Shape KeepOrder()
         {
             var dims = (long[])dimensions.Clone();
             return new Shape(dims, StridesForPerm(dims, SortedStridePerm(strides)), copy: false);
@@ -626,7 +628,7 @@ namespace NumSharp
         ///     every non-unit axis has a distinct stride in a dense layout, and their relative order is all that the
         ///     identity above needs.
         /// </remarks>
-        public int[] DenseAxisOrder()
+        internal int[] DenseAxisOrder()
         {
             int nd = dimensions.Length;
             var perm = new int[nd];
@@ -654,7 +656,7 @@ namespace NumSharp
         ///     extents — compared SIGNED, so a negative or a stride-0 (broadcast) axis never qualifies.
         /// </summary>
         /// <returns>True when a 1-D view starting at the array's first element reads every element in memory order.</returns>
-        public bool IsDenseInSomeAxisOrder()
+        internal bool IsDenseInSomeAxisOrder()
         {
             var perm = SortedStridePerm(strides);
             long expected = 1;

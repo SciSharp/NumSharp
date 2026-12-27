@@ -74,7 +74,9 @@ namespace NumSharp
             /// <param name="op1">The first operand (borrowed).</param>
             /// <param name="op2">The second operand (borrowed).</param>
             /// <exception cref="IncorrectShapeException">The operands do not broadcast together.</exception>
-            public Broadcast(NDArray op1, NDArray op2) : this(new[] { op1, op2 }) { }
+            /// <remarks>Outside the library <c>new np.Broadcast(a, b)</c> binds to the constructor for any number of operands and builds the
+            ///     same object, so this form adds nothing there.</remarks>
+            internal Broadcast(NDArray op1, NDArray op2) : this(new[] { op1, op2 }) { }
 
             /// <summary>
             ///     NumPy's <c>np.broadcast(*arrays)</c> class constructor: broadcast N operands together. The result

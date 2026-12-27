@@ -281,7 +281,7 @@ namespace NumSharp
                 byte* data = (byte*)result.Address;
                 int itemSize = result.itemsize;
                 if (outAxisStride == 1)
-                    NDIterRef.RepeatContiguousRow(data, nout * itemSize, copies);
+                    RowCopy.Repeat(data, nout * itemSize, copies);
                 else
                 {
                     // KEEPORDER puts broadcast batch axes first in physical memory
@@ -393,23 +393,6 @@ namespace NumSharp
             return "irfft";
         }
 
-        // Advance the all-but-axis odometer (rightmost non-axis dim fastest), updating both bases.
-        private static void Advance(long[] idx, int ndim, int ax, NDArray src,
-            long[] inStrides, long[] outStrides, ref long inBase, ref long outBase)
-        {
-            for (int d = ndim - 1; d >= 0; d--)
-            {
-                if (d == ax) continue;
-                idx[d]++;
-                inBase += inStrides[d];
-                outBase += outStrides[d];
-                if (idx[d] < src.Shape.dimensions[d]) return;
-                idx[d] = 0;
-                inBase -= src.Shape.dimensions[d] * inStrides[d];
-                outBase -= src.Shape.dimensions[d] * outStrides[d];
-            }
-        }
-
         // Same layout as copy_input in _pocketfft_umath.cpp. All transform lengths
         // originate in the Int32 n argument, including the padded half-spectrum.
         private static void CopyInput<T>(T* src, long stride, T* dst, long count, long length) where T : unmanaged
@@ -491,7 +474,7 @@ namespace NumSharp
                     if (!direct)
                         for (long k = 0; k < n; k++)
                             opAddr[outBase + k * outAxisStride] = new Complex(buf[k].r, buf[k].i);
-                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
+                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src.Shape.dimensions, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
         }
@@ -535,7 +518,7 @@ namespace NumSharp
                             opAddr[outBase + (npts / 2) * outAxisStride] = new Complex(buf[npts - 1], 0.0);
                     }
 
-                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
+                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src.Shape.dimensions, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
         }
@@ -572,7 +555,7 @@ namespace NumSharp
                         for (long k = 0; k < nout; k++)
                             opAddr[outBase + k * outAxisStride] = buf[k];
 
-                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
+                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src.Shape.dimensions, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
         }
@@ -619,7 +602,7 @@ namespace NumSharp
                         CmplxF v = buf[k];
                         opAddr[outBase + k * outAxisStride] = new Complex(v.r, v.i);
                     }
-                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
+                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src.Shape.dimensions, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
         }
@@ -652,7 +635,7 @@ namespace NumSharp
                     if ((npts & 1) == 0)
                         opAddr[outBase + (npts / 2) * outAxisStride] = new Complex(buf[npts - 1], 0.0);
 
-                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
+                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src.Shape.dimensions, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
         }
@@ -697,7 +680,7 @@ namespace NumSharp
                     for (long k = 0; k < nout; k++)
                         opAddr[outBase + k * outAxisStride] = buf[k];   // float -> double on write
 
-                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
+                    if (lane + 1 < lanes) Advance(idx, ndim, ax, src.Shape.dimensions, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
         }

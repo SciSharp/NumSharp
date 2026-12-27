@@ -490,10 +490,12 @@ namespace NumSharp
         public static readonly Shape Scalar = new Shape(Array.Empty<long>(), copy: false);
 
         /// <summary>
-        ///     Create a new scalar shape
+        ///     A scalar shape: no dimensions, size 1, NumPy's <c>()</c>. A program outside the library uses <see cref="Scalar"/>, which
+        ///     is the same value.
         /// </summary>
+        /// <returns>A new shape, equal to <see cref="Scalar"/>.</returns>
         [MethodImpl(Inline)]
-        public static Shape NewScalar()
+        internal static Shape NewScalar()
         {
             return new Shape();
         }

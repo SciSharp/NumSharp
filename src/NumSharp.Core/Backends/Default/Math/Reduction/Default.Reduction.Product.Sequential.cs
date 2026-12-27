@@ -60,8 +60,8 @@ namespace NumSharp.Backends
             byte* p = (byte*)arr.Address + arr.Shape.offset * arr.dtypesize;
             long n = arr.size;
             return arr.GetTypeCode == NPTypeCode.Double
-                ? ChainProduct((double*)p, n)
-                : (object)ChainProduct((float*)p, n);
+                ? ContinueProduct((double*)p, n, 1.0)
+                : (object)ContinueProduct((float*)p, n, 1f);
         }
 
         /// <summary>
@@ -115,25 +115,6 @@ namespace NumSharp.Backends
             if (keepdims)
                 ExpandReducedAxis(result, arr.Shape, axis);
             return result.PyArray_Return();
-        }
-
-        /// <summary>
-        ///     One sequential product of <paramref name="n"/> contiguous elements from the identity 1 (NumPy's reduce form).
-        /// </summary>
-        /// <typeparam name="T"><see cref="float"/> or <see cref="double"/>.</typeparam>
-        /// <param name="p">The first element.</param>
-        /// <param name="n">The element count.</param>
-        /// <returns>The product; a NaN one is NumPy's (recomputed with its loop).</returns>
-        /// <remarks>The loop has no NaN test: a NaN at any step makes the final value NaN, and only then is the run
-        ///     computed again by NumPy's loop, whose first NaN is the answer (the plain loop's NaN could be another one:
-        ///     RyuJIT may swap a multiply's operands).</remarks>
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static unsafe T ChainProduct<T>(T* p, long n) where T : unmanaged, IFloatingPointIeee754<T>
-        {
-            T acc = T.One;
-            for (long i = 0; i < n; i++)
-                acc *= p[i];
-            return T.IsNaN(acc) ? NumPyMultiplyLoops.ReduceRun(T.One, p, 1, n) : acc;
         }
 
         /// <summary>
@@ -212,7 +193,7 @@ namespace NumSharp.Backends
                 r[row + 7] = T.IsNaN(c7) ? NumPyMultiplyLoops.ReduceRun(T.One, p7, 1, k) : c7;
             }
             for (; row < rows; row++)
-                r[row] = ChainProduct(a + row * k, k);
+                r[row] = ContinueProduct(a + row * k, k, T.One);
         }
     }
 }

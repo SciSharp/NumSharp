@@ -418,20 +418,12 @@ namespace NumSharp.Backends
         ///     assigns them.
         /// </summary>
         /// <param name="dims">The dimensions (adopted by the returned shape).</param>
-        /// <param name="outerFirst">A permutation of the axes, outermost first (<see cref="Shape.DenseAxisOrder"/>).</param>
+        /// <param name="outerFirst">A permutation of the axes, outermost first (<see cref="Shape.DenseAxisOrder"/>), or null for C order.</param>
         /// <returns>The dense shape.</returns>
         private static Shape DenseInOrder(long[] dims, int[] outerFirst)
-        {
-            var strides = new long[dims.Length];
-            long stride = 1;
-            for (int i = outerFirst.Length - 1; i >= 0; i--)
-            {
-                int ax = outerFirst[i];
-                strides[ax] = stride;
-                stride *= dims[ax];
-            }
-            return new Shape(dims, strides, copy: false);
-        }
+            => outerFirst is null
+                ? new Shape(dims, copy: false)
+                : new Shape(dims, Shape.StridesForPerm(dims, outerFirst), copy: false);
 
         /// <summary>
         ///     <c>ret = umr_sum(x², axis, dtype, keepdims)</c> without the whole <c>x²</c> in memory: the deviations are

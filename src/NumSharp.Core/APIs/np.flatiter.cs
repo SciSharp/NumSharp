@@ -123,8 +123,11 @@ namespace NumSharp
             private readonly long _size;
             private long _cursor;
 
-            /// <summary>Walk the borrowed array in C order, as <c>np.flat(a)</c> does.</summary>
-            public FlatIterator(NDArray a)
+            /// <summary>Walk the borrowed array in C order. A program outside the library calls <c>np.flat(a)</c> or
+            ///     <c>a.flatiter</c>, which are NumPy's ways in.</summary>
+            /// <param name="a">The array. It is borrowed: assignments through the iterator reach it, and the caller keeps it alive.</param>
+            /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
+            internal FlatIterator(NDArray a)
             {
                 _base = a ?? throw new ArgumentNullException(nameof(a));
                 _ndim = a.ndim;
@@ -514,8 +517,14 @@ namespace NumSharp
             private readonly NDArray _op;
             private readonly bool _writeable;
 
-            /// <summary>Walk elements of the exact type <typeparamref name="T"/> in C order.</summary>
-            public FlatRefIter(NDArray op, bool writeable = false)
+            /// <summary>Walk elements of the exact type <typeparamref name="T"/> in C order. A program outside the library calls
+            ///     <c>np.flat&lt;T&gt;(a)</c>, which reads only unless it is told otherwise.</summary>
+            /// <param name="op">The array, borrowed for the walk.</param>
+            /// <param name="writeable">Whether the references may be written through.</param>
+            /// <exception cref="ArgumentNullException"><paramref name="op"/> is null.</exception>
+            /// <exception cref="ArgumentException"><paramref name="op"/> holds another type than <typeparamref name="T"/> (a reference
+            ///     cannot convert), or it is read-only and <paramref name="writeable"/> is set.</exception>
+            internal FlatRefIter(NDArray op, bool writeable)
             {
                 Backends.Iteration.TypedIterHelpers.Validate<T>(op, writeable, nameof(op));
                 _op = op;

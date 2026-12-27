@@ -870,7 +870,7 @@ namespace NumSharp.Backends.Iteration
         ///     remainder.</summary>
         private const int ElementGranularity = 64;
 
-        private const int CacheLine = 64;
+        private const int CacheLine = NDIterBufferManager.Alignment;
 
         /// <summary>The parts in the order they run.</summary>
         internal ReadOnlySpan<Step> Steps => _steps;
@@ -992,10 +992,10 @@ namespace NumSharp.Backends.Iteration
 
             long block = Math.Min(count, _block);
             // Per operand of each part a pointer, a stride and what a block advances it by; then the parameters and the cells.
-            long tables = Align(_operands * 3L * sizeof(long) + (_parameters + _cells.Length) * (long)NDExprParamPlan.SlotBytes);
+            long tables = NDIterRef.Aligned(_operands * 3L * sizeof(long) + (_parameters + _cells.Length) * (long)NDExprParamPlan.SlotBytes);
             long bytes = tables;
             foreach (int size in _bufferBytes)
-                bytes += Align(block * size);
+                bytes += NDIterRef.Aligned(block * size);
             if (bytes <= StackBytes)
             {
                 RunOnStack(dataptrs, strides, count, aux, block, tables);
@@ -1006,18 +1006,13 @@ namespace NumSharp.Backends.Iteration
             var scratch = SizeBucketedBufferPool.Take(bytes);
             try
             {
-                RunBlocks(dataptrs, strides, count, aux, block, tables, (byte*)Align((long)scratch));
+                RunBlocks(dataptrs, strides, count, aux, block, tables, (byte*)NDIterRef.Aligned((long)scratch));
             }
             finally
             {
                 SizeBucketedBufferPool.Return(scratch, bytes);
             }
         }
-
-        /// <summary>Rounds up to a whole number of cache lines.</summary>
-        /// <param name="bytes">A size, or an address.</param>
-        /// <returns>The next multiple of 64.</returns>
-        private static long Align(long bytes) => (bytes + CacheLine - 1) & -CacheLine;
 
         /// <summary><see cref="RunBlocks"/> with its scratch on the stack; apart, so that long loops do not carry the frame.</summary>
         /// <param name="dataptrs">The operands' addresses.</param>
@@ -1030,7 +1025,7 @@ namespace NumSharp.Backends.Iteration
         private void RunOnStack(void** dataptrs, long* strides, long count, void* aux, long block, long tables)
         {
             byte* scratch = stackalloc byte[StackBytes + CacheLine];
-            RunBlocks(dataptrs, strides, count, aux, block, tables, (byte*)Align((long)scratch));
+            RunBlocks(dataptrs, strides, count, aux, block, tables, (byte*)NDIterRef.Aligned((long)scratch));
         }
 
         /// <summary>
@@ -1080,7 +1075,7 @@ namespace NumSharp.Backends.Iteration
             for (int b = 0; b < places.Length; b++)
             {
                 places[b] = place;
-                place += Align(block * _bufferBytes[b]);
+                place += NDIterRef.Aligned(block * _bufferBytes[b]);
             }
 
             int k = 0, p = 0;

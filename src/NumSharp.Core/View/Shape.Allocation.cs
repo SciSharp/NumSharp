@@ -68,7 +68,7 @@ namespace NumSharp
         ///     did; <see cref="Clean"/> clones them.
         ///     </para>
         /// </remarks>
-        public readonly Shape ForFreshAllocation()
+        internal readonly Shape ForFreshAllocation()
         {
             // default(Shape) has no dimensions to lay out; the allocators raise their own error for it.
             if (IsEmpty)
@@ -275,7 +275,7 @@ namespace NumSharp
         ///     runs and which only reaches here for the rare permuted layout.
         /// </remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public readonly bool IsDensePermutation()
+        internal readonly bool IsDensePermutation()
         {
             var dims = dimensions;
             var strd = strides;

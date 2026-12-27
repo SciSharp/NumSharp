@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Kernels;
+using NumSharp.Utilities;
 
 namespace NumSharp.Backends
 {
@@ -729,7 +730,7 @@ namespace NumSharp.Backends
 
         private readonly unsafe struct MaxComplexRow : IArgRow<Complex>
         {
-            public static bool Decided(Complex v) => double.IsNaN(v.Real) || double.IsNaN(v.Imaginary);
+            public static bool Decided(Complex v) => NDDot.HasNaN(v);
             public static bool Better(Complex v, Complex best)
                 => Decided(v) || v.Real > best.Real || (v.Real == best.Real && v.Imaginary > best.Imaginary);
             public static long RowSimd(Complex* row, long n)
@@ -738,7 +739,7 @@ namespace NumSharp.Backends
 
         private readonly unsafe struct MinComplexRow : IArgRow<Complex>
         {
-            public static bool Decided(Complex v) => double.IsNaN(v.Real) || double.IsNaN(v.Imaginary);
+            public static bool Decided(Complex v) => NDDot.HasNaN(v);
             public static bool Better(Complex v, Complex best)
                 => Decided(v) || v.Real < best.Real || (v.Real == best.Real && v.Imaginary < best.Imaginary);
             public static long RowSimd(Complex* row, long n)

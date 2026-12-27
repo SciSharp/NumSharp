@@ -1050,7 +1050,7 @@ namespace NumSharp.Backends
                 if (op != UnaryOp.Conjugate || input == NPTypeCode.Complex)
                     kernel(q, q, null, null, 0, runs * cols);
             }
-            if (rs == 0 && rows > 1) NDIterRef.RepeatContiguousRow(q, cols * outWidth, rows);
+            if (rs == 0 && rows > 1) RowCopy.Repeat(q, cols * outWidth, rows);
             return true;
         }
 

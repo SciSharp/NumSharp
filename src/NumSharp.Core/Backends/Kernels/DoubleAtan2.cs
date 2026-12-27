@@ -326,7 +326,7 @@ namespace NumSharp.Backends.Kernels
                 numerator = Avx.Subtract(Avx.Subtract(a, Avx.Multiply(c, head)),
                                          Avx.Multiply(c, Avx.Subtract(b, head)));
             }
-            var t = Avx.Divide(numerator, MultiplyAdd(c, a, b));
+            var t = Avx.Divide(numerator, FloatTranscendentals.MulAdd(c, a, b));
 
             // The split high parts are multiples of 2^-36, so adding or
             // subtracting the quadrant before the correction is exact.
@@ -340,10 +340,10 @@ namespace NumSharp.Backends.Kernels
 
             // |t| <= 1/512 up to rounding. The first omitted term is t^9/9.
             var u = Avx.Multiply(t, t);
-            var p = MultiplyAdd(u, Vector256.Create(-1.0 / 7), Vector256.Create(1.0 / 5));
-            p = MultiplyAdd(p, u, Vector256.Create(-1.0 / 3));
+            var p = FloatTranscendentals.MulAdd(u, Vector256.Create(-1.0 / 7), Vector256.Create(1.0 / 5));
+            p = FloatTranscendentals.MulAdd(p, u, Vector256.Create(-1.0 / 3));
             t = Avx.Xor(t, sign);
-            var step = Avx.Add(MultiplyAdd(Avx.Multiply(p, u), t, lo), t);
+            var step = Avx.Add(FloatTranscendentals.MulAdd(Avx.Multiply(p, u), t, lo), t);
             var sum = Avx.Add(hi, step);
             Avx.Store(dst, Avx.Xor(sum, Avx.And(y, signBit)));
 
@@ -365,10 +365,6 @@ namespace NumSharp.Backends.Kernels
             Avx2.IsSupported ? Avx2.GatherVector256(table, index, 8) :
             Vector256.Create(table[index.GetElement(0)], table[index.GetElement(1)],
                              table[index.GetElement(2)], table[index.GetElement(3)]);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector256<double> MultiplyAdd(Vector256<double> a, Vector256<double> b, Vector256<double> c)
-            => Fma.IsSupported ? Fma.MultiplyAdd(a, b, c) : Avx.Add(Avx.Multiply(a, b), c);
 
         // For k = 0..256 evaluate A = atan(k/256) at 100 decimal digits.
         // High = round(A * 2^36) / 2^36, Low = round64(A - High).

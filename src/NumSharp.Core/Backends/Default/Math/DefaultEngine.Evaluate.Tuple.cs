@@ -50,8 +50,11 @@ namespace NumSharp.Backends
             foreach (var expr in exprs)
                 if (expr is null)
                     throw new ArgumentNullException(nameof(exprs), "no expression may be null.");
+            // A callback may reuse either list before later statements or deferred copies run.
+            // Validate the same targets that will receive the results.
             if (@out is not null)
             {
+                @out = (NDArray[])@out.Clone();
                 if (@out.Length != exprs.Length)
                     throw new ValueError(string.Create(CultureInfo.InvariantCulture,
                         $"np.evaluate: out= must have one entry per expression, null for a fresh result ({exprs.Length} expressions, {@out.Length} entries)."));
@@ -64,6 +67,7 @@ namespace NumSharp.Backends
                 return Array.Empty<NDArray>();
             if (exprs.Length == 1)
                 return new[] { Evaluate(exprs[0], operands, @out?[0]) };
+            operands = (NDArray[])operands?.Clone();
             if (operands is not null)
                 ThrowIfNoOperands(operands);
 
@@ -631,7 +635,7 @@ namespace NumSharp.Backends
                 return shape;
             var lone = pass.Tuple.Describe(output);
             var its = lone.Of(inputs);
-            return NumPyMemoryOrder(lone.Program, its, lone.Program.IteratorOperands(its), null, shape) is { } order ? DenseLayout(shape.dimensions, order) : shape;
+            return NumPyMemoryOrder(lone.Program, its, lone.Program.IteratorOperands(its), null, shape) is { } order ? DenseInOrder(shape.dimensions, order) : shape;
         }
     }
 }

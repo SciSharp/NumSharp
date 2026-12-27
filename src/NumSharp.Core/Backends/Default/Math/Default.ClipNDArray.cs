@@ -454,7 +454,7 @@ namespace NumSharp.Backends
                                 p, q, runs * cols, lo, hi);
                         }
                         if (runs == 1 && dims[0] > 1)
-                            NDIterRef.RepeatContiguousRow(q, cols * width, dims[0]);
+                            RowCopy.Repeat(q, cols * width, dims[0]);
                     }
                     GC.KeepAlive(lhs);
                     GC.KeepAlive(min);

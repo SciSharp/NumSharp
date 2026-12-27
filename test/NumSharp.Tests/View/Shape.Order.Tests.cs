@@ -284,6 +284,20 @@ namespace NumSharp.Tests.View
             scalar.Order.Should().Be('C');
         }
 
+        /// <summary>
+        ///     A view may be read as one run in memory order when some order of its axes is dense: a transposed array is, a stretched one
+        ///     is not, because its rows are the same elements again. <c>ravel(order='K')</c> returns a view or a copy by this answer.
+        /// </summary>
+        [TestMethod]
+        public void DenseInSomeAxisOrder_HoldsForATransposedArray_NotForAStretchedOne()
+        {
+            using var a = np.arange(24).reshape(2, 3, 4);
+            using var turned = np.transpose(a, new[] { 1, 0, 2 });
+            turned.Shape.IsContiguous.Should().BeFalse("its axes are in another order than its elements");
+            turned.Shape.IsDenseInSomeAxisOrder().Should().BeTrue("no element is left out or read twice");
+            np.broadcast_to(new Shape(3), new Shape(2, 3)).IsDenseInSomeAxisOrder().Should().BeFalse("both rows are the same three elements");
+        }
+
         // ================================================================
         //  Empty arrays (any dim == 0) are trivially both C and F contig
         // ================================================================

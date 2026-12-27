@@ -219,8 +219,14 @@ namespace NumSharp
             private readonly NDArray _arr;
             private readonly bool _writeable;
 
-            /// <summary>Enumerate coordinates and element references in C order.</summary>
-            public NDEnumerateRef(NDArray arr, bool writeable = false)
+            /// <summary>Enumerate coordinates and element references in C order. A program outside the library calls
+            ///     <c>np.ndenumerate&lt;T&gt;(arr).AsRef()</c>, which reads only unless it is told otherwise.</summary>
+            /// <param name="arr">The array, borrowed for the walk.</param>
+            /// <param name="writeable">Whether the references may be written through.</param>
+            /// <exception cref="ArgumentNullException"><paramref name="arr"/> is null.</exception>
+            /// <exception cref="ArgumentException"><paramref name="arr"/> holds another type than <typeparamref name="T"/> (a reference
+            ///     cannot convert), or it is read-only and <paramref name="writeable"/> is set.</exception>
+            internal NDEnumerateRef(NDArray arr, bool writeable)
             {
                 TypedIterHelpers.Validate<T>(arr, writeable, nameof(arr));
                 _arr = arr;

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Text;
 using NumSharp.Backends.Kernels;
+using NumSharp.Backends.Strings;
 
 // =============================================================================
 // NDExpr.Functions.cs — functions of NumPy that other nodes compute
@@ -112,12 +113,6 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="MissingMethodException">There is none: it was renamed, which the first use tells.</exception>
         private protected static MethodInfo Method(Type type, string name, params Type[] parameters)
             => type.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, parameters, null) ?? throw new MissingMethodException(type.FullName, name);
-
-        /// <summary>NumPy's refusal of operands a ufunc has no loop for.</summary>
-        /// <param name="ufunc">The ufunc's name.</param>
-        /// <returns>The exception, for the caller to throw.</returns>
-        private protected static TypeError NoLoop(string ufunc) => new(
-            $"ufunc '{ufunc}' not supported for the input types, and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''");
 
         /// <summary>A number that has a dtype, for a place where nothing beside it gives it one: np.where of two Python floats is
         ///     float64.</summary>
@@ -592,14 +587,14 @@ namespace NumSharp.Backends.Iteration
             /// <inheritdoc/>
             /// <exception cref="TypeError">The operand is complex: NumPy's text.</exception>
             internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals)
-                => operands[0].Own == NPTypeCode.Complex ? throw NoLoop(Name)
+                => operands[0].Own == NPTypeCode.Complex ? throw NDStringUfuncs.NotSupportedForInputTypes(Name)
                     : ReferenceEquals(this, Exponent) ? NPTypeCode.Int32
-                    : NDExprLdexp.FloatOf(operands[0].Own);
+                    : operands[0].Own.PromoteToFloatLoop();
 
             /// <inheritdoc/>
             internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
             {
-                var type = NDExprLdexp.FloatOf(types[0]);
+                var type = types[0].PromoteToFloatLoop();
                 if (Name == "modf")
                 {
                     // The whole number is np.trunc, once the operand is a float, and an infinity is its own.
@@ -729,19 +724,13 @@ namespace NumSharp.Backends.Iteration
         {
             var exponent = operands[1].Own;
             if (operands[0].Own == NPTypeCode.Complex || exponent == NPTypeCode.UInt64 || exponent != NPTypeCode.Boolean && !NDExprTypeRules.IsIntegerKind(exponent))
-                throw NoLoop(Name);
-            return FloatOf(operands[0].Own);
+                throw NDStringUfuncs.NotSupportedForInputTypes(Name);
+            return operands[0].Own.PromoteToFloatLoop();
         }
-
-        /// <summary>The narrowest float dtype that holds a dtype's numbers: that of a ufunc with float loops only.</summary>
-        /// <param name="type">The dtype, not complex.</param>
-        /// <returns>float16, float32, float64 or decimal.</returns>
-        internal static NPTypeCode FloatOf(NPTypeCode type)
-            => type == NPTypeCode.Decimal || NDExprTypeRules.IsFloatKind(type) ? type : NDExprTypeRules.FloatTier(type);
 
         /// <inheritdoc/>
         internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
-            => CallNode.OfLibrary(Method(typeof(DirectILKernelGenerator), nameof(DirectILKernelGenerator.Ldexp), FloatOf(types[0]).AsType(), typeof(long)), operands[0], operands[1]);
+            => CallNode.OfLibrary(Method(typeof(DirectILKernelGenerator), nameof(DirectILKernelGenerator.Ldexp), types[0].PromoteToFloatLoop().AsType(), typeof(long)), operands[0], operands[1]);
 
         /// <inheritdoc/>
         internal override NDArray OverText(DefaultEngine engine, NDArray[] operands) => engine.Ldexp(operands[0], operands[1]);
@@ -851,7 +840,7 @@ namespace NumSharp.Backends.Iteration
             {
                 var type = IsNumber == other.IsNumber ? NDExprTypeRules.PromoteStrong(Type, other.Type)
                     : (IsNumber ? this : other).Type == NPTypeCode.Complex ? NPTypeCode.Complex
-                    : Inexact((IsNumber ? other : this).Type);
+                    : DefaultEngine.InexactPromote((IsNumber ? other : this).Type);
                 return new Term(operation(In(type), other.In(type)), type, IsNumber && other.IsNumber);
             }
 
@@ -864,12 +853,6 @@ namespace NumSharp.Backends.Iteration
             /// <returns>The value, whose dtype is float64 for a complex one.</returns>
             internal Term Magnitude() => new(NDExpr.Abs(Node), Type == NPTypeCode.Complex ? NPTypeCode.Double : Type, IsNumber);
         }
-
-        /// <summary>The dtype of <c>result_type(y, 1.)</c>.</summary>
-        /// <param name="type">The dtype of y.</param>
-        /// <returns>A float or complex dtype as it is; float64 for any other. (np.isclose takes a decimal for a float64.)</returns>
-        private static NPTypeCode Inexact(NPTypeCode type)
-            => type is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex ? type : NPTypeCode.Double;
 
         /// <summary>Whether an operand is a number of the formula.</summary>
         /// <param name="bit">The operand's bit.</param>
@@ -884,7 +867,7 @@ namespace NumSharp.Backends.Iteration
             var reference = operands[1].Own;
             for (int i = 1; i < literals.Length; i++)
                 literals[i] = operands[i].Own == NPTypeCode.Complex ? NPTypeCode.Complex : NPTypeCode.Double;
-            literals[0] = operands[0].Own == NPTypeCode.Complex ? NPTypeCode.Complex : Is(NumberB) ? literals[1] : Inexact(reference);
+            literals[0] = operands[0].Own == NPTypeCode.Complex ? NPTypeCode.Complex : Is(NumberB) ? literals[1] : DefaultEngine.InexactPromote(reference);
             return NPTypeCode.Boolean;
         }
 
@@ -899,7 +882,8 @@ namespace NumSharp.Backends.Iteration
         {
             Term Operand(int i, int bit) => new(operands[i], types[i], Is(bit));
             var x = types[0] == NPTypeCode.Decimal ? new Term(NDExpr.Cast(operands[0], NPTypeCode.Double), NPTypeCode.Double, false) : new Term(operands[0], types[0], false);
-            var y = Is(NumberB) ? Operand(1, NumberB) : new Term(At(operands[1], types[1], Inexact(types[1])), Inexact(types[1]), false);
+            var referenceType = DefaultEngine.InexactPromote(types[1]);
+            var y = Is(NumberB) ? Operand(1, NumberB) : new Term(At(operands[1], types[1], referenceType), referenceType, false);
 
             var tolerance = Operand(3, NumberAtol).With(Operand(2, NumberRtol).With(y.Magnitude(), NDExpr.Multiply), NDExpr.Add);
             var within = x.With(y, NDExpr.Subtract).Magnitude().With(tolerance, NDExpr.LessEqual).Node;
@@ -913,7 +897,7 @@ namespace NumSharp.Backends.Iteration
         internal override NDArray OverText(DefaultEngine engine, NDArray[] operands)
         {
             if (operands[1].typecode != NPTypeCode.String && (operands[2].typecode == NPTypeCode.String || operands[3].typecode == NPTypeCode.String))
-                throw NoLoop("isfinite");
+                throw NDStringUfuncs.NotSupportedForInputTypes("isfinite");
             return engine.IsClose(operands[0], operands[1], equal_nan: Is(EqualNaN));
         }
 
@@ -979,17 +963,12 @@ namespace NumSharp.Backends.Iteration
         /// <returns>It, or float64 for complex128.</returns>
         private static NPTypeCode PartOf(NPTypeCode type) => type == NPTypeCode.Complex ? NPTypeCode.Double : type;
 
-        /// <summary>Whether a dtype has a NaN and infinities.</summary>
-        /// <param name="type">The dtype.</param>
-        /// <returns>False for the ones np.nan_to_num gives back as they are.</returns>
-        private static bool IsInexact(NPTypeCode type) => type == NPTypeCode.Complex || NDExprTypeRules.IsFloatKind(type);
-
         /// <inheritdoc/>
         /// <exception cref="InvalidCastException">A fill is complex: np.copyto's refusal.</exception>
         internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals)
         {
             var type = operands[0].Own;
-            for (int i = 1; i < operands.Length && IsInexact(type); i++)
+            for (int i = 1; i < operands.Length && type.IsIeeeLoop(); i++)
             {
                 if (operands[i].Own == NPTypeCode.Complex)
                     throw new InvalidCastException($"Cannot cast scalar from dtype('complex128') to dtype('{PartOf(type).AsNumpyDtypeName()}') according to the rule 'same_kind'");
@@ -1004,7 +983,7 @@ namespace NumSharp.Backends.Iteration
         internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
         {
             var x = operands[0];
-            if (!IsInexact(types[0]))
+            if (!types[0].IsIeeeLoop())
                 return x;
             double largest = PartOf(types[0]) switch { NPTypeCode.Half => 65504, NPTypeCode.Single => float.MaxValue, _ => double.MaxValue };
             var fills = new NDExpr[] { 0.0, largest, -largest };

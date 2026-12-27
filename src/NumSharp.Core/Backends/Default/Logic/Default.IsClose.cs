@@ -209,10 +209,6 @@ namespace NumSharp.Backends
         /// <c>result_type(x, result_type(y, 1.0))</c> — so float32/float16/complex compute at native
         /// precision instead of being widened to float64.
         /// </summary>
-        private static NPTypeCode InexactPromote(NPTypeCode tc) => tc switch
-        {
-            NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex => tc,
-            _ => NPTypeCode.Double,
-        };
+        internal static NPTypeCode InexactPromote(NPTypeCode tc) => tc.IsIeeeLoop() ? tc : NPTypeCode.Double;
     }
 }

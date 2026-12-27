@@ -96,6 +96,103 @@ public class NDExprGradientTests
     }
 
     [TestMethod, NDScoped]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(7)]
+    [DataRow(17)]
+    [DataRow(64)]
+    [DataRow(65)]
+    public void TakeGradient_OffsetSlicesAccumulateRepeatedRowsInIndexOrder(int width)
+    {
+        var table = np.zeros(new Shape(3, width), np.float32);
+        var ids = np.array(new long[] { 99, -1, 0, 2, -1 })["1:"].reshape(2, 2);
+        var weights = new float[1 + 4 * width];
+        var expected = new float[3 * width];
+        // np.add.at(table, ids, seed): row 2 receives (1e20 - 1e20) - (j + 1).
+        // Grouping the last two contributions first would lose the small value.
+        for (int j = 0; j < width; j++)
+        {
+            weights[1 + j] = 1e20f;
+            weights[1 + width + j] = expected[j] = j + 1;
+            weights[1 + 2 * width + j] = -1e20f;
+            weights[1 + 3 * width + j] = expected[2 * width + j] = -(j + 1);
+        }
+        var seed = np.array(weights)["1:"].reshape(2, 2, width);
+        var gradient = NDExpr.Vjp(NDExpr.Take(table, ids, 0), seed, table)[0];
+        var result = np.evaluate(gradient);
+        result.shape.Should().Equal(3L, (long)width);
+        result.typecode.Should().Be(NPTypeCode.Single);
+        result.ToArray<float>().Should().Equal(expected);
+    }
+
+    [TestMethod, NDScoped]
+    [DataRow(NPTypeCode.Half)]
+    [DataRow(NPTypeCode.Single)]
+    [DataRow(NPTypeCode.Double)]
+    [DataRow(NPTypeCode.Decimal)]
+    public void TakeGradient_StridedIndicesAndTransposedSeedAddWholeSlabs(NPTypeCode dtype)
+    {
+        var table = np.zeros(new Shape(3, 2, 9), dtype);
+        var ids = np.array(new[] { 99, -1, 99, 0, 99, 2 })["1::2"];
+        var seed = np.arange(54).astype(dtype).reshape(2, 9, 3).transpose(2, 0, 1);
+        var result = np.evaluate(NDExpr.Vjp(NDExpr.Take(table, ids, 0), seed, table)[0]);
+        result.typecode.Should().Be(dtype);
+        result.shape.Should().Equal(3L, 2L, 9L);
+        // np.add.at(table, [-1, 0, 2], seed) adds columns 0 and 2 of arange(54).reshape(18, 3).
+        var expected = new double[54];
+        for (int j = 0; j < 18; j++)
+        {
+            expected[j] = 3 * j + 1;
+            expected[36 + j] = 6 * j + 2;
+        }
+        result.astype(np.float64).ToArray<double>().Should().Equal(expected);
+    }
+
+    [TestMethod, NDScoped]
+    public void TakeGradient_BroadcastSeedAccumulatesAndChecksBoundsOnReuse()
+    {
+        var table = np.zeros(new Shape(3, 17), np.float32);
+        var ids = np.array(new[] { -1, 0, 2, -3 });
+        var gradient = NDExpr.Gradient(NDExpr.Take(table, ids, 0), table)[0];
+        var values = np.evaluate(gradient).ToArray<float>();
+        for (int i = 0; i < values.Length; i++)
+            values[i].Should().Be(i / 17 == 1 ? 0f : 2f);
+        ids.SetAtIndex<int>(-4, 3);
+        Assert.ThrowsException<IndexOutOfRangeException>(() => np.evaluate(gradient))
+            .Message.Should().Be("index -4 is out of bounds for axis with size 3");
+    }
+
+    [TestMethod, NDScoped]
+    public void TakeGradient_NewStepStartsWithZerosEvenForRecycledTables()
+    {
+        // At 128 KiB a dense batch can reuse the previous step's buffer on Windows.
+        const int rows = 512, width = 64;
+        var table = np.zeros(new Shape(rows, width), np.float32);
+        var ids = np.zeros(rows / 2, np.int32);
+        var gradient = NDExpr.Gradient(NDExpr.Take(table, ids, 0), table)[0];
+        using (var first = np.evaluate(gradient))
+            first.GetAtIndex<float>(0).Should().Be(rows / 2);
+        ids.fill(-1);
+        var expected = new float[rows * width];
+        Array.Fill(expected, (float)(rows / 2), expected.Length - width, width);
+        np.evaluate(gradient).ToArray<float>().Should().Equal(expected);
+    }
+
+    [TestMethod, NDScoped]
+    public void TakeGradient_RepeatedRowsKeepTheIncomingNaNInVectorAndTail()
+    {
+        // np.add.at on the pinned Windows build keeps the second NaN, including sign and payload.
+        var table = np.zeros(new Shape(1, 17), np.float32);
+        var ids = np.array(new[] { 0, 0 });
+        var seed = new float[34];
+        Array.Fill(seed, BitConverter.UInt32BitsToSingle(0x7fc00001), 0, 17);
+        Array.Fill(seed, BitConverter.UInt32BitsToSingle(0xffc00002), 17, 17);
+        var gradient = NDExpr.Vjp(NDExpr.Take(table, ids, 0), np.array(seed).reshape(2, 17), table)[0];
+        foreach (float value in np.evaluate(gradient).ToArray<float>())
+            BitConverter.SingleToUInt32Bits(value).Should().Be(0xffc00002u);
+    }
+
+    [TestMethod, NDScoped]
     public void EmptyInput_AndRepeatedVariable()
     {
         var empty = np.zeros(new Shape(0, 3), np.float64);
