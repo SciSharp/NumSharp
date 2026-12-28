@@ -77,9 +77,13 @@ namespace NumSharp.Backends
         {
             byte* source = (byte*)pointers[0];
             byte* destination = (byte*)pointers[1];
+            // When the iterator cannot normalize the reversed input, NumPy uses scalar hypotf.
+            bool useHypot = strides[0] < 0;
             for (long i = 0; i < count; i++)
             {
-                Unsafe.WriteUnaligned(destination, NDComplexMath.Abs64(Unsafe.ReadUnaligned<Complex64>(source)));
+                Complex64 z = Unsafe.ReadUnaligned<Complex64>(source);
+                float magnitude = useHypot ? NDHypotMath.HypotF(z.Real, z.Imaginary) : NDComplexMath.Abs64(z);
+                Unsafe.WriteUnaligned(destination, magnitude);
                 source += strides[0];
                 destination += strides[1];
             }

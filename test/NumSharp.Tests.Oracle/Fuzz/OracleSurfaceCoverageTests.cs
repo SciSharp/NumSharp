@@ -73,7 +73,7 @@ namespace NumSharp.Tests.Fuzz
             // functions both sides map to the same computation, gen_surface_oracle.FROMPY_FUNCS).
             "vectorize",
             "finfo", "flat",
-            "iinfo", "load", "load_npy", "load_npz",
+            "iinfo", "load_npy", "load_npz",
             "memmap", // file modes, mapping lifetime and contents are gated by IO/MemmapTests.cs
             "nditer_chunks", "save", "savez",
             "savez_compressed",
@@ -601,9 +601,10 @@ namespace NumSharp.Tests.Fuzz
         // has nothing to bit-compare. A NEW property must be added here (with its gate) or fail.
         // BytesDType / StrDType (the fixed-width string classes) are gated by NpDtypesModuleTests and
         // the string oracle's dtype section (Strings/corpus/strings_dtype.jsonl: descriptors, promotion, casts).
+        // Complex64DType is covered by Complex64DTypeTests and the complex64_storage surface corpus.
         private static readonly HashSet<string> DtypesKnownProperties = new()
         {
-            "BoolDType", "ByteDType", "BytesDType", "CLongDoubleDType", "CharDType", "Complex128DType",
+            "BoolDType", "ByteDType", "BytesDType", "CLongDoubleDType", "CharDType", "Complex128DType", "Complex64DType",
             "DateTime64DType", "DecimalDType", "Float16DType", "Float32DType", "Float64DType",
             "Int16DType", "Int32DType", "Int64DType", "Int8DType", "IntDType", "LongDType",
             "LongDoubleDType", "LongLongDType", "ShortDType", "StrDType", "TimeDelta64DType", "UByteDType",

@@ -314,22 +314,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Dividend (float32-exact components).</param><param name="b">Divisor.</param>
         /// <returns>The complex64 quotient; a zero divisor gives the component-wise IEEE inf/nan.</returns>
         internal static Complex PolyComplex64Divide(Complex a, Complex b)
-        {
-            float in1r = (float)a.Real, in1i = (float)a.Imaginary, in2r = (float)b.Real, in2i = (float)b.Imaginary;
-            float in2rAbs = MathF.Abs(in2r), in2iAbs = MathF.Abs(in2i);
-            if (in2rAbs >= in2iAbs)
-            {
-                // Divide by zero: component-wise division by +0 (NumPy's complex inf / nan).
-                if (in2rAbs == 0f && in2iAbs == 0f)
-                    return new Complex((float)(in1r / in2rAbs), (float)(in1i / in2iAbs));
-                float rat = (float)(in2i / in2r);
-                float scl = (float)(1.0f / (float)(in2r + (float)(in2i * rat)));
-                return new Complex((float)((float)(in1r + (float)(in1i * rat)) * scl), (float)((float)(in1i - (float)(in1r * rat)) * scl));
-            }
-            float rat2 = (float)(in2r / in2i);
-            float scl2 = (float)(1.0f / (float)(in2i + (float)(in2r * rat2)));
-            return new Complex((float)((float)((float)(in1r * rat2) + in1i) * scl2), (float)((float)((float)(in1i * rat2) - in1r) * scl2));
-        }
+            => NumSharp.Utilities.NDComplexMath.Divide64((Complex64)a, (Complex64)b);
 
         // ---------------------------------------------------------------------------------------------
         //  complex64 ARRAY loops (polyutils.mapdomain)

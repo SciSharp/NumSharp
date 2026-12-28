@@ -77,6 +77,9 @@ namespace NumSharp
         /// <summary>A 0-d decimal array (NumSharp-only, a NumPy-scalar-like value, not a Python-literal mark).</summary>
         /// <param name="d">The value.</param>
         public static implicit operator NDArray(decimal d) => NDArray.Scalar<decimal>(d);
+        /// <summary>A 0-d array marked as a NumPy complex64 scalar.</summary>
+        /// <param name="d">The value.</param>
+        public static implicit operator NDArray(Complex64 d) => NDArray.NumPyScalarLiteral(d);
         /// <summary>A 0-d complex128 array marked as a Python complex literal (see <see cref="WasPythonLiteral"/>).</summary>
         /// <param name="d">The value.</param>
         public static implicit operator NDArray(Complex d) => NDArray.PythonLiteral<Complex>(d);

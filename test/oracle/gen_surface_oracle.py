@@ -2730,10 +2730,27 @@ def gen_complex64_storage():
                  lambda _, data=data: np.load(io.BytesIO(data)).astype("complex64"))
 
 
+def gen_complex64_arithmetic():
+    rng = np.random.default_rng(715)
+    z = np.array(rng.uniform(-1, 1, (2, 3, 5)) + 1j * rng.uniform(-1, 1, (2, 3, 5)), dtype="c8")
+    layouts = ["c", "f", "c_offset", "permuted", "strided", "strided_neg", "bcast", "empty_view"]
+    for layout, lhs in kinds_of(z, layouts):
+        for right in (z * np.complex64(.3-.2j), z.real, z.real.astype("f8"), np.array(2-1j, dtype="c8")):
+            rhs = operand(right, "c")[1]
+            for op in ("add", "subtract", "multiply", "divide"):
+                fn = getattr(np, op)
+                emit("complex64_arithmetic", op, f"{layout}:rhs:{right.dtype}:{right.ndim}", [lhs, rhs], {},
+                     "array", lambda ops, fn=fn: fn(*ops))
+    z = np.array([complex(.1, .2), complex(-.5, .8660253882408142), complex(-0., -0.), complex(np.inf, np.nan)],
+                 dtype="c8")
+    for layout, lhs in kinds_of(z, ["c", "strided", "strided_neg", "reversed"]):
+        emit("complex64_arithmetic", "abs", layout, [lhs], {}, "array", lambda ops: np.abs(ops[0]))
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
-            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage]
+            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic]
 
 
 def write_jsonl(path, cases):

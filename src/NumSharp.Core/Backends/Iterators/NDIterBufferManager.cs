@@ -910,6 +910,7 @@ namespace NumSharp.Backends.Iteration
                 case NPTypeCode.Single: StridedRun<float>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.Double: StridedRun<double>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.Decimal: StridedRun<decimal>(src, srcStride, dst, dstStride, count); break;
+                case NPTypeCode.Complex64: StridedRun<Complex64>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.Complex: StridedRun<System.Numerics.Complex>(src, srcStride, dst, dstStride, count); break;
                 default: throw new NotSupportedException($"Buffer run copy not supported for dtype {dtype}");
             }

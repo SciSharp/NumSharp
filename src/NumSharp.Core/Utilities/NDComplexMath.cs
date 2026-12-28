@@ -953,6 +953,86 @@ namespace NumSharp.Utilities
                 Math.FusedMultiplyAdd(ar, bi, ai * br));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Multiply64(Complex64 a, Complex64 b, bool crossProductFirst)
+        {
+            float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            if (float.IsNaN(ar))
+                return RepeatedNaNF(ar);
+            if (float.IsNaN(ai) || float.IsNaN(br) || float.IsNaN(bi))
+            {
+                float realNaN = float.IsNaN(br) ? br : crossProductFirst && float.IsNaN(ai) ? ai : bi;
+                float imagNaN = float.IsNaN(bi) ? bi : crossProductFirst && float.IsNaN(ai) ? ai : br;
+                return new Complex64(QuietNaNF(float.IsNaN(realNaN) ? realNaN : ai),
+                    QuietNaNF(float.IsNaN(imagNaN) ? imagNaN : ai));
+            }
+            if (Fma.IsSupported)
+            {
+                Vector128<float> real = Vector128.CreateScalarUnsafe(ar);
+                float re = Fma.MultiplySubtractScalar(real, Vector128.CreateScalarUnsafe(br),
+                    Vector128.CreateScalarUnsafe(ai * bi)).ToScalar();
+                float im = Fma.MultiplyAddScalar(real, Vector128.CreateScalarUnsafe(bi),
+                    Vector128.CreateScalarUnsafe(ai * br)).ToScalar();
+                return new Complex64(re, im);
+            }
+            return new Complex64(MathF.FusedMultiplyAdd(ar, br, -(ai * bi)),
+                MathF.FusedMultiplyAdd(ar, bi, ai * br));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Multiply64Scalar(Complex64 a, Complex64 b)
+        {
+            float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            // NumPy's MSVC AVX2 dispatch uses /fp:contract. Its scalar fallback contracts
+            // the other product in the imaginary component compared to simd_cmul_f32.
+            if (OperatingSystem.IsWindows() && Fma.IsSupported
+                && float.IsFinite(ar) && float.IsFinite(ai) && float.IsFinite(br) && float.IsFinite(bi))
+            {
+                return new Complex64(MathF.FusedMultiplyAdd(ar, br, -(ai * bi)),
+                    MathF.FusedMultiplyAdd(ai, br, ar * bi));
+            }
+            float realProduct = float.IsNaN(br) ? QuietNaNF(br) : ar * br;
+            float realCross = float.IsNaN(bi) ? QuietNaNF(bi) : ai * bi;
+            float imagProduct = float.IsNaN(bi) ? QuietNaNF(bi) : ar * bi;
+            float imagCross = float.IsNaN(br) ? QuietNaNF(br) : ai * br;
+            return new Complex64(float.IsNaN(realProduct) ? realProduct : realProduct - realCross,
+                float.IsNaN(imagCross) ? imagCross : imagProduct + imagCross);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float QuietNaNF(float value)
+            => BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(value) | 0x00400000);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Complex64 RepeatedNaNF(float value)
+        {
+            float quiet = QuietNaNF(value);
+            return new Complex64(quiet, quiet);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Divide64(Complex64 a, Complex64 b)
+        {
+            float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            if (float.IsNaN(br) || float.IsNaN(bi))
+                return RepeatedNaNF(float.IsNaN(br) ? br : bi);
+            float brAbs = MathF.Abs(br), biAbs = MathF.Abs(bi);
+            if (brAbs >= biAbs)
+            {
+                if (brAbs == 0f && biAbs == 0f)
+                    return new Complex64(ar / brAbs, ai / biAbs);
+                float ratio = bi / br;
+                float scale = 1f / (br + bi * ratio);
+                return new Complex64((ar + ai * ratio) * scale, (ai - ar * ratio) * scale);
+            }
+            else
+            {
+                float ratio = br / bi;
+                float scale = 1f / (bi + br * ratio);
+                return new Complex64((ar * ratio + ai) * scale, (ai * ratio - ar) * scale);
+            }
+        }
+
         /// <summary>
         /// Complex reciprocal matching NumPy — a verbatim port of the <c>CDOUBLE_reciprocal</c> ufunc
         /// loop (<c>numpy/_core/src/umath/loops.c.src</c>), the Smith-style branch on the larger
