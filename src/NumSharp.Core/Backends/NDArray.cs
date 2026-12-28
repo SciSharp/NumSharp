@@ -195,6 +195,12 @@ namespace NumSharp
             InitializeArc();
         }
 
+        // A view built over this array's storage keeps a memmap's file metadata. An explicit ndarray
+        // conversion supplies subok:false and takes its own reference on the very same storage.
+        [NDAnchored]
+        internal NDArray WrapStorageView(UnmanagedStorage storage, bool subok = true)
+            => subok && this is NDMemmap mapped ? mapped.WrapView(storage) : new NDArray(storage) { TensorEngine = TensorEngine };
+
         /// <summary>
         ///     Creates a new <see cref="NDArray"/> with this storage.
         /// </summary>
@@ -1174,9 +1180,12 @@ namespace NumSharp
         /// </remarks>
         [NewSubtype("this")]
         public NDArray view(DType dtype = null)
+            => ViewCore(dtype, subok: true);
+
+        private NDArray ViewCore(DType dtype, bool subok)
         {
             if (dtype is null)
-                return new NDArray(Storage.Alias()) { TensorEngine = TensorEngine };
+                return WrapStorageView(Storage.Alias(), subok);
             // numpy._core._internal._view_is_safe (NumPy 2.5): `if _is_view_safe_cast(oldtype, newtype): return`, else a dtype
             // that holds references (StringDType's hasobject) refuses the view. For StringDType the cast is a view only
             // between descriptors that SHARE AN ALLOCATOR (stringdtype_to_stringdtype_resolve_descriptors), i.e. through the
@@ -1187,7 +1196,7 @@ namespace NumSharp
             if (Storage.IsVString || dtype.Meta is VStringDTypeMeta)
             {
                 if (ReferenceEquals(dtype, this.dtype))
-                    return new NDArray(Storage.Alias()) { TensorEngine = TensorEngine };
+                    return WrapStorageView(Storage.Alias(), subok);
                 throw new TypeError(ViewOfReferencesText);
             }
             // The descriptor route also takes a NON-NATIVE numeric descriptor ('>i4' on a little-endian host): NumPy reads the
@@ -1196,7 +1205,7 @@ namespace NumSharp
             // (int32) used to give a native alias that read 258 where NumPy reads 33619968 (parity QA-38). A one-byte
             // descriptor is always native ('|').
             if (typecode == NPTypeCode.String || dtype.Meta is StringDTypeMeta || !dtype.isnative)
-                return new NDArray(Storage.AliasAsDescr(dtype)) { TensorEngine = TensorEngine };
+                return WrapStorageView(Storage.AliasAsDescr(dtype), subok);
             if (dtype.GetTypeCode() == Storage.TypeCode)
             {
                 // The same lane: the view is an alias, and it takes the requested class when that is a lane-sharing one
@@ -1205,12 +1214,12 @@ namespace NumSharp
                 var alias = Storage.Alias();
                 if (dtype.Meta is LegacyBuiltinDTypeMeta builtin && !ReferenceEquals(builtin, Storage.Descr?.Meta))
                     alias.SetLaneDescr(builtin.singleton);
-                return new NDArray(alias) { TensorEngine = TensorEngine };
+                return WrapStorageView(alias, subok);
             }
             // AliasAs reinterprets bytes without conversion (like NumPy's view)
             var reinterpreted = Storage.AliasAs(dtype.GetTypeCode());
             reinterpreted.AdoptLaneSharingDescr(dtype);
-            return new NDArray(reinterpreted) { TensorEngine = TensorEngine };
+            return WrapStorageView(reinterpreted, subok);
         }
 
         /// <summary>
@@ -1261,7 +1270,14 @@ namespace NumSharp
             if (!typeof(NDArray).IsAssignableFrom(type))
                 throw new ValueError("Type must be a sub-type of ndarray type");
             if (type == typeof(NDArray))
-                return view(dtype);
+                return this is NDMemmap ? ViewCore(dtype, subok: false).MarkExplicitZeroDimArray() : view(dtype);
+            if (type == typeof(NDMemmap))
+            {
+                if (this is NDMemmap)
+                    return ViewCore(dtype, subok: true);
+                using NDArray plain = ViewCore(dtype, subok: false);
+                return new NDMemmap(plain.Storage, null);
+            }
             if (type == typeof(NDCharArray))
             {
                 // PyArray_View builds the subclass object over the CURRENT descriptor (chararray's __array_finalize__ reads

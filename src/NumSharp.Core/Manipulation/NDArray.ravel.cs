@@ -84,11 +84,15 @@ namespace NumSharp
                 // NumPy builds the view with the input's flags: a read-only input gives a read-only view.
                 if (!s.IsWriteable)
                     vec = vec.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
-                return new NDArray(a.Storage.Alias(vec)) { TensorEngine = a.TensorEngine };
+                return a.WrapStorageView(a.Storage.Alias(vec));
             }
 
             // PyArray_Flatten: a copy, read in the resolved order.
-            return a.flatten(o);
+            NDArray copy = a.flatten(o);
+            if (a is not NDMemmap)
+                return copy;
+            using (copy)
+                return new NDMemmap(copy.Storage, null);
         }
     }
 }

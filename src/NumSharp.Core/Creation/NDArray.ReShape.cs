@@ -165,7 +165,7 @@ namespace NumSharp
                 for (int i = 0; i < reqDims.Length && same; i++)
                     same = src.dimensions[i] == reqDims[i];
                 if (same)
-                    return new NDArray(Storage.Alias()) { TensorEngine = TensorEngine };
+                    return WrapStorageView(Storage.Alias());
             }
 
             // ---- -1 resolution + size validation (NumPy's verbatim texts, already ported) ----
@@ -195,7 +195,7 @@ namespace NumSharp
             {
                 var viewShape = new Shape(resolvedDims, nocopyStrides, src.offset,
                     src.bufferSize > 0 ? src.bufferSize : src.size);
-                return new NDArray(Storage.Alias(viewShape)) { TensorEngine = TensorEngine };
+                return WrapStorageView(Storage.Alias(viewShape));
             }
 
             // ---- copy=false (NPY_COPY_NEVER): no view expresses the reshape, and a copy is not allowed ----
@@ -217,13 +217,16 @@ namespace NumSharp
         ///     is inherited, and the result reports owndata=False whether the source is the
         ///     original array or reshape's internal copy.
         /// </summary>
-        private static NDArray MakeReshapeView(NDArray source, long[] dims, char order)
+        private NDArray MakeReshapeView(NDArray source, long[] dims, char order)
         {
             var srcShape = source.Shape;
             var dimsClone = (long[])dims.Clone();
             var viewShape = new Shape(dimsClone, Shape.ContiguousStridesFor(dimsClone, order == 'F'),
                 srcShape.offset, srcShape.bufferSize > 0 ? srcShape.bufferSize : srcShape.size);
-            return new NDArray(source.Storage.Alias(viewShape)) { TensorEngine = source.TensorEngine };
+            UnmanagedStorage storage = source.Storage.Alias(viewShape);
+            if (this is NDMemmap && !ReferenceEquals(source, this))
+                return new NDMemmap(storage, null);
+            return source.WrapStorageView(storage);
         }
 
         /// <summary>

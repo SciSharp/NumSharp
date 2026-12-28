@@ -104,7 +104,7 @@ OBJECT_SURFACES = (
     # inherited ones included, are credited against it. Before generator 1.16.0 the surface had no owner, so all of
     # chararray read "missing" while NDCharArray implemented it (and the API diff gap map compared it).
     ObjectSurface("char.chararray", "String array objects", "NumSharp.NDCharArray"),
-    ObjectSurface("memmap", "Memory-mapped arrays", disposition="subsystem"),
+    ObjectSurface("memmap", "Memory-mapped arrays", "NumSharp.NDMemmap"),
     ObjectSurface("lib.npyio.DataSource", "Data sources"),
     ObjectSurface("lib.npyio.NpzFile", "Archive objects", "NumSharp.IO.NpzFile"),
     ObjectSurface("__array_namespace_info__", "Array API introspection"),
@@ -845,6 +845,7 @@ def _samples(np: Any) -> tuple[dict[str, Any], Any]:
         "ndenumerate": np.ndenumerate(np.array([0], dtype=np.int64)),
         "random.SeedSequence": np.random.SeedSequence(0),
         "lib.npyio.NpzFile": archive,
+        "memmap": np.empty(1, dtype=np.uint8).view(np.memmap),
         "vectorize": np.vectorize(lambda value: value),
         "lib.NumpyVersion": np.lib.NumpyVersion(np.__version__),
         # format_parser sets its public dtype attribute in __init__; any formats list builds it.

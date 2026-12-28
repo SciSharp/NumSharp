@@ -1,0 +1,110 @@
+using System;
+using System.IO.MemoryMappedFiles;
+using System.Threading;
+using NumSharp.Backends;
+
+namespace NumSharp
+{
+    /// <summary>A NumPy memmap backed by a file rather than an allocated array buffer.</summary>
+    public sealed class NDMemmap : NDArray
+    {
+        private readonly Mapping _mapping;
+
+        internal NDMemmap(UnmanagedStorage storage, Mapping mapping) : base(storage)
+        {
+            _mapping = mapping;
+            MarkExplicitZeroDimArray();
+        }
+
+        /// <summary>The absolute path of the mapped file.</summary>
+        public string filename => _mapping?.Filename;
+
+        /// <summary>The normalized file mode.</summary>
+        public string mode => _mapping?.Mode;
+
+        /// <summary>The byte offset of the original array in the file.</summary>
+        public long? offset => _mapping?.Offset;
+
+        internal bool HasMapping => _mapping != null;
+
+        /// <summary>Flushes shared writes to the file. Read-only and copy-on-write mappings have no shared writes.</summary>
+        [NDAnchored]
+        public void flush()
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            _mapping?.Flush();
+        }
+
+        /// <summary>Indexes the array. A nonempty view keeps its association with the same file mapping.</summary>
+        public override NDArray this[params object[] key]
+        {
+            [NDAnchored]
+            get
+            {
+                ObjectDisposedException.ThrowIf(IsDisposed, this);
+                return base[key];
+            }
+            set
+            {
+                ObjectDisposedException.ThrowIf(IsDisposed, this);
+                base[key] = value;
+            }
+        }
+
+        internal NDMemmap WrapView(UnmanagedStorage storage) => new NDMemmap(storage, storage.Shape.size == 0 ? null : _mapping);
+
+        // Both the array and the buffer's external release callback share this state. Views and the callback
+        // reference the same object, so flush and disposal need no independent reference counts.
+        internal sealed class Mapping
+        {
+            internal string Filename { get; }
+            internal string Mode { get; }
+            internal long Offset { get; }
+
+            private readonly MemoryMappedFile _file;
+            private MemoryMappedViewAccessor _view;
+            private bool _pointerAcquired;
+
+            internal Mapping(string filename, string mode, long offset, MemoryMappedFile file, MemoryMappedViewAccessor view)
+            {
+                Filename = filename;
+                Mode = mode;
+                Offset = offset;
+                _file = file;
+                _view = view;
+            }
+
+            internal unsafe byte* AcquirePointer()
+            {
+                byte* pointer = null;
+                _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+                _pointerAcquired = true;
+                return pointer + _view.PointerOffset;
+            }
+
+            internal void Flush()
+            {
+                if (Mode is "r+" or "w+")
+                    Volatile.Read(ref _view)?.Flush();
+            }
+
+            internal void Release()
+            {
+                MemoryMappedViewAccessor view = Interlocked.Exchange(ref _view, null);
+                if (view is null)
+                    return;
+
+                try
+                {
+                    if (_pointerAcquired)
+                        view.SafeMemoryMappedViewHandle.ReleasePointer();
+                    view.Dispose();
+                }
+                finally
+                {
+                    _file.Dispose();
+                }
+            }
+        }
+    }
+}

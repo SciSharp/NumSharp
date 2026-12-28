@@ -162,7 +162,7 @@ namespace NumSharp.Backends
             // `return a[...]`: a NEW view of the array, never the array object itself (NumPy's identity rule — the caller
             // may reshape or resize the result without touching the input). Null is the "no axis moves" answer.
             if (permutation == null)
-                return new NDArray(nd.Storage.Alias()) { TensorEngine = nd.TensorEngine };
+                return nd.WrapStorageView(nd.Storage.Alias());
 
             return Transpose(nd, permutation);
         }
@@ -201,7 +201,7 @@ namespace NumSharp.Backends
 
             // Return an alias (view) with the permuted shape. Alias() inherits writeability from the
             // source, so transposing a read-only array (broadcast / 'r' memmap) stays read-only.
-            return new NDArray(nd.Storage.Alias(newShape)) { TensorEngine = nd.TensorEngine };
+            return nd.WrapStorageView(nd.Storage.Alias(newShape));
         }
     }
 }

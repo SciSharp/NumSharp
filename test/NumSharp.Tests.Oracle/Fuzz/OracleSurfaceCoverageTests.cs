@@ -74,6 +74,7 @@ namespace NumSharp.Tests.Fuzz
             "vectorize",
             "finfo", "flat",
             "iinfo", "load", "load_npy", "load_npz",
+            "memmap", // file modes, mapping lifetime and contents are gated by IO/MemmapTests.cs
             "nditer_chunks", "save", "savez",
             "savez_compressed",
             // isposinf/isneginf/nan_to_num: gated by the dedicated byte-exact suites

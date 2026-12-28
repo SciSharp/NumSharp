@@ -38,10 +38,10 @@ lifts it.
   dtype, byte order kept; `'|O'` for a StringDType), `descr_to_dtype(descr)` (`np.dtype(descr)`, NumPy's statement for
   a string), `drop_metadata`, `header_data_from_array_1_0` (an `IDictionary` with a copied `long[]` shape),
   `write_array_header_1_0` / `_2_0`, `read_array_header_1_0` / `_2_0` (`(long[] shape, bool fortran_order, DType
-  dtype)`, the header's own descriptor), `write_array` / `read_array` (`np.save` / `np.load`'s bytes) and the constants
-  (`ARRAY_ALIGN`, `BUFFER_SIZE`, `MAGIC_LEN`, `MAGIC_PREFIX`, `GROWTH_AXIS_MAX_DIGITS`, `EXPECTED_KEYS`). NumPy's
-  ValueErrors are `ValueError` with NumPy's texts (`Header length 80069 too big for version=(1, 0)` included). Not
-  offered: `open_memmap` (no `np.memmap`) and `isfileobj` (a CPython file-object test).
+  dtype)`, the header's own descriptor), `write_array` / `read_array` (`np.save` / `np.load`'s bytes), `open_memmap`,
+  and the constants (`ARRAY_ALIGN`, `BUFFER_SIZE`, `MAGIC_LEN`, `MAGIC_PREFIX`, `GROWTH_AXIS_MAX_DIGITS`,
+  `EXPECTED_KEYS`). NumPy's ValueErrors are `ValueError` with NumPy's texts (`Header length 80069 too big for
+  version=(1, 0)` included). `isfileobj` is specific to CPython's file objects.
 
 | Dtype | Maps to | Notes |
 |-------|---------|-------|
@@ -83,9 +83,12 @@ lifts it.
     protocols 2–5 and an F source, `tnpz`), `IO/NpyOracleStringDTypeTests.cs`, `IO/NpyStringDTypePickleTests.cs`
     (several pickles in one stream, hostile lengths, the memo, refusals), and the reverse gate
     `test/oracle/verify_npy_interop.py` (NumPy reads `T` files and an `.npz` member NumSharp wrote).
-- `mmap_mode` (`NpyFormat.OpenMemmap`, a port of NumPy's `open_memmap` + `numpy.memmap`): `np.load(path, mmap_mode=…)`
-  returns an `NDArray` over a `MemoryMappedFile` view, zero-copy, the mapping released with the array and its views on
-  dispose/GC. As NumPy behaves through `np.load`: `r`/`readonly` → a read-only view; `r+` → read-write (flushes to disk);
+- `np.memmap` maps raw file data and normalizes the four mode aliases. `np.lib.format.open_memmap` reads a `.npy` header
+  or creates it in `w+` mode. Both return `NDMemmap`, with `flush()`, `filename`, `mode` and byte `offset`. Basic slices,
+  transposes, axis swaps, reshapes, ravels and dtype views keep `flush()` when they share mapped elements. Raw maps and
+  `.npy` maps use the same bounded accessor (`IO/NpyFormat.MemoryMapping.cs`). `np.load(path, mmap_mode=…)` returns
+  an `NDMemmap` through its array route.
+  As NumPy behaves through `np.load`: `r`/`readonly` → a read-only view; `r+` → read-write (flushes to disk);
   `c` → copy-on-write (not flushed). The other four documented spellings validate but fail downstream as in NumPy:
   `w+` → `TypeError "object of type 'NoneType' has no len()"`, `write`/`copyonwrite`/`readwrite` → `ValueError "invalid
   mode: '<mode>b'"` (they contain the letter w, so `open_memmap` misroutes them into its create branch; NumSharp does not
