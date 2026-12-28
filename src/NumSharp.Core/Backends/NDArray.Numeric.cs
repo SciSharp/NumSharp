@@ -72,6 +72,10 @@ namespace NumSharp
             {
                 if (fill_value is NDArray zeroD)
                     dtype = zeroD.dtype;
+                else if (fill_value is DateTime64Value)
+                    dtype = DTypeRegistry.DateTime64.singleton;
+                else if (fill_value is TimeDelta64Value)
+                    dtype = DTypeRegistry.TimeDelta64.singleton;
                 else if (fill_value is BigInteger)
                     dtype = DTypeRegistry.PyLong.discover_descr_from_pyobject(fill_value);
             }
@@ -84,6 +88,8 @@ namespace NumSharp
             // (np.full(2, 'abc', dtype='S') is [b'a', b'a']), and the value is truncated / converted by the copy.
             if (Backends.Strings.NDStringStorage.IsString(dtype) || (dtype == null && (fill_value is string || fill_value is byte[])))
                 return Backends.Strings.NDStringArrays.Full(shape, fill_value, dtype);
+            if (dtype?.Meta is DatetimeDTypeMeta)
+                return FullTemporalScalar(shape, fill_value, dtype);
             // None with no dtype: NumPy's `fill_value = asarray(fill_value)` makes an object array, whose dtype the result
             // takes. NumSharp has none, so the call is refused (it used to throw a NullReferenceException here).
             if (fill_value is null && dtype is null)
@@ -91,6 +97,57 @@ namespace NumSharp
             // When dtype is explicitly provided, use it; when null, infer from fill_value.
             var typeCode = dtype != null ? dtype.GetTypeCode() : fill_value.GetType().GetTypeCode();
             return WithLaneSharingDescr(UnmanagedStorage.FullCore(shape, fill_value, typeCode), dtype);
+        }
+
+        private static unsafe NDArray FullTemporalScalar(Shape shape, object fill, DType dtype)
+        {
+            NDArray result = ForOverwrite(dtype, shape);
+            try
+            {
+                if (fill is NDArray array && array.typecode != NPTypeCode.String)
+                {
+                    if (array.dtype.Meta == dtype.Meta && dtype.DatetimeMetadata.Value.IsGeneric &&
+                        !array.dtype.DatetimeMetadata.Value.IsGeneric)
+                        throw new ValueError("Cannot convert from specific units to generic units in NumPy datetimes or timedeltas");
+                    UnmanagedStorage.Copyto(result, array, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    return result;
+                }
+                // NumPy repacks a weak number through timedelta's setitem before the empty check.
+                // NaN follows the float cast and becomes NaT.
+                bool weakDuration = dtype.kind == 'm' &&
+                    fill is (bool or sbyte or byte or short or ushort or int or uint or long or ulong or BigInteger or double or Complex);
+                if (result.size == 0 && !weakDuration)
+                    return result;
+
+                object value = fill is NDArray text ? text.GetAtIndex(0) : fill;
+                if (weakDuration && value is double number && double.IsNaN(number))
+                    value = null;
+                long ticks;
+                // full uses an unsafe array cast for Python numbers and the temporal parser for literal text.
+                if (!weakDuration && value is not (null or string or byte[] or char or DateTime64Value or TimeDelta64Value))
+                {
+                    using NDArray numeric = FromPythonOperand(value);
+                    UnmanagedStorage.Copyto(result, numeric, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    return result;
+                }
+                DType descriptor = result.dtype;
+                descriptor.Meta.setitem(descriptor, value, (byte*)&ticks, result.Storage.InternalArray);
+                long* cursor = (long*)result.Storage.Address;
+                long remaining = result.size;
+                while (remaining != 0)
+                {
+                    int length = (int)Math.Min(remaining, int.MaxValue);
+                    new Span<long>(cursor, length).Fill(ticks);
+                    cursor += length;
+                    remaining -= length;
+                }
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -219,6 +276,8 @@ namespace NumSharp
                 return Backends.Strings.NDVStringMove.Full(shape, fill_value, resultDescr);
             if (Backends.Strings.NDStringStorage.IsString(resultDescr))
                 return Backends.Strings.NDStringArrays.Full(shape, fill_value, resultDescr);
+            if (resultDescr.Meta is DatetimeDTypeMeta)
+                return FullTemporalScalar(shape, fill_value, resultDescr);
 
             // Allocates from shape.size directly (not via UnmanagedStorage.Allocate), so the
             // dimension guard has to be explicit here — see np.full.

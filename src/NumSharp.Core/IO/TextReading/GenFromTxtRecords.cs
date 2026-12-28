@@ -223,6 +223,10 @@ namespace NumSharp.IO
                 case NPTypeCode.Complex when TryComplex(token, out Complex complex):
                     Unsafe.WriteUnaligned(cell, complex);
                     return true;
+                case NPTypeCode.DateTime64:
+                    long ticks = ((DatetimeDTypeMeta)type.Meta).ParseTicks(token, type.DatetimeMetadata.Value);
+                    Unsafe.WriteUnaligned(cell, ticks);
+                    return true;
                 case NPTypeCode.String when type.kind == 'U':
                     NDStringCodec.WriteUcs4(token, (uint*)cell, type.itemsize / sizeof(uint));
                     return true;

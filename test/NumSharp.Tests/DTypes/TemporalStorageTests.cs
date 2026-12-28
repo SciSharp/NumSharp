@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Numerics;
 
 namespace NumSharp.Tests.DTypes
 {
@@ -48,6 +49,55 @@ namespace NumSharp.Tests.DTypes
             Assert.AreEqual(("generic", 1), np.datetime_data(generic.dtype));
             Assert.AreEqual(("Y", 1), np.datetime_data(calendar.dtype));
             CheckCounts(calendar, 1, long.MinValue);
+        }
+
+        [TestMethod]
+        public void FullAndFullLikePackTemporalScalarsOnceAndKeepTheLayout()
+        {
+            DType days = np.dtype("M8[D]");
+            using NDArray dates = np.full((2, 3), "1970-01-06", days, order: 'F');
+            Assert.AreEqual(days, dates.dtype);
+            Assert.IsTrue(dates.flags.f_contiguous);
+            CheckCounts(dates, 5, 5, 5, 5, 5, 5);
+
+            using NDArray hours = np.array("1970-01-06T18", np.dtype("M8[h]"));
+            using NDArray converted = np.full_like(dates, hours);
+            Assert.IsTrue(converted.flags.f_contiguous);
+            CheckCounts(converted, 5, 5, 5, 5, 5, 5);
+
+            using NDArray duration = np.full(2, null, np.dtype("m8[h]"));
+            CheckCounts(duration, long.MinValue, long.MinValue);
+            using NDArray nanDuration = np.full(2, double.NaN, np.dtype("m8[h]"));
+            CheckCounts(nanDuration, long.MinValue, long.MinValue);
+            using NDArray counts = np.full(2, 1.5, days);
+            CheckCounts(counts, 1, 1);
+            using NDArray empty = np.full(0, "not a date", days);
+            Assert.AreEqual(days, empty.dtype);
+            Assert.AreEqual(0L, empty.size);
+            Assert.ThrowsExactly<ValueError>(() => np.full(0, 1.5, np.dtype("m8[h]")));
+            Assert.ThrowsExactly<ValueError>(() => np.full(0, Complex.ImaginaryOne, np.dtype("m8[h]")));
+            Assert.ThrowsExactly<OverflowError>(() => np.full(0, BigInteger.One << 63, np.dtype("m8[h]")));
+            Assert.ThrowsExactly<OverflowError>(() => np.full(0, 1UL << 63, np.dtype("m8[h]")));
+            Assert.AreEqual("Cannot convert from specific units to generic units in NumPy datetimes or timedeltas",
+                Assert.ThrowsExactly<ValueError>(() => np.full(0, hours, np.dtype("M8"))).Message);
+        }
+
+        [TestMethod]
+        public void GenFromTxtParsesDateFieldsAndRetainsTheirUnits()
+        {
+            using NDArray dates = (NDArray)np.genfromtxt(new[] { "1970-01-06", "NaT" }, dtype: "M8[D]");
+            CheckCounts(dates, 5, long.MinValue);
+            using NDArray inferred = (NDArray)np.genfromtxt(new[] { "1970-01-06", "NaT" }, dtype: "M8");
+            Assert.AreEqual(np.dtype("M8[D]"), inferred.dtype);
+            CheckCounts(inferred, 5, long.MinValue);
+            Assert.AreEqual("Cannot create a NumPy datetime other than NaT with generic units",
+                Assert.ThrowsExactly<ValueError>(() => np.genfromtxt(new[] { "bad", "NaT" }, dtype: "M8")).Message);
+            Assert.AreEqual("Error parsing datetime string \"bad\" at position 0",
+                Assert.ThrowsExactly<ValueError>(() => np.genfromtxt(new[] { "bad", "1970-01-06" }, dtype: "M8")).Message);
+            using NDArray records = (NDArray)np.genfromtxt(new[] { "2,1970-01-06", "3," },
+                dtype: "i4,>M8[D]", delimiter: ",");
+            CollectionAssert.AreEqual(Convert.FromHexString("020000000000000000000005030000008000000000000000"), records.tobytes());
+            Assert.AreEqual(">M8[D]", records.dtype.fields["f1"].Item1.str);
         }
 
         [TestMethod]

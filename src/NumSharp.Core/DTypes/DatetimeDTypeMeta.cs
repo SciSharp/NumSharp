@@ -82,7 +82,7 @@ namespace NumSharp
 
         internal override unsafe bool nonzero(DType descr, byte* item) => Unsafe.ReadUnaligned<long>(item) != 0;
 
-        private long ParseTicks(ReadOnlySpan<char> text, DatetimeMetaData units)
+        internal long ParseTicks(ReadOnlySpan<char> text, DatetimeMetaData units)
             => IsTimedelta ? TemporalText.ParseDuration(text) : TemporalText.ParseDate(text).ToTicks(units);
 
         private long IntegerTicks(long value, DatetimeMetaData units)

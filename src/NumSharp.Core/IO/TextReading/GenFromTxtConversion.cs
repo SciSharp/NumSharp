@@ -2,8 +2,11 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using NumSharp.Backends.Strings;
+using NumSharp.Backends.Temporal;
 
 namespace NumSharp.IO
 {
@@ -13,6 +16,34 @@ namespace NumSharp.IO
             int count, List<string> rows, List<Range> fields, bool loose, bool useMask, bool byteConverters)
         {
             DType dtype = ResultType(requested, columns);
+            if (dtype.Meta is DatetimeDTypeMeta { IsTimedelta: false } dates && dtype.DatetimeMetadata.Value.IsGeneric &&
+                Array.TrueForAll(columns, static column => column.Converter is null))
+            {
+                NPY_DATETIMEUNIT finest = NPY_DATETIMEUNIT.NPY_FR_GENERIC;
+                ValueError firstError = null;
+                for (int row = 0; row < count; row++)
+                    for (int col = 0; col < columns.Length; col++)
+                    {
+                        ReadOnlySpan<char> token = RecordToken(rows, fields, row, col, columns.Length);
+                        try
+                        {
+                            NPY_DATETIMEUNIT unit = TemporalText.ParseDate(token).Unit;
+                            if (unit != NPY_DATETIMEUNIT.NPY_FR_GENERIC && (finest == NPY_DATETIMEUNIT.NPY_FR_GENERIC || unit > finest))
+                                finest = unit;
+                        }
+                        catch (ValueError error)
+                        {
+                            firstError ??= error;
+                        }
+                    }
+                if (firstError is not null)
+                {
+                    if (finest == NPY_DATETIMEUNIT.NPY_FR_GENERIC)
+                        throw new ValueError("Cannot create a NumPy datetime other than NaT with generic units");
+                    ExceptionDispatchInfo.Throw(firstError);
+                }
+                dtype = dates.Descr(finest);
+            }
             bool flexible = dtype.Meta is StringDTypeMeta && dtype.itemsize == 0;
             if (count == 0 && requested is null && flexible)
                 throw new ValueError("max() iterable argument is empty");
@@ -31,6 +62,7 @@ namespace NumSharp.IO
                 {
                     Column column = columns[col];
                     DType parseType = requested ?? InferredType(column.Inferred);
+                    DatetimeDTypeMeta dateParser = column.Converter is null && dtype.kind == 'M' ? (DatetimeDTypeMeta)dtype.Meta : null;
                     for (int row = 0; row < count; row++)
                     {
                         long index = (long)row * columns.Length + col;
@@ -38,6 +70,12 @@ namespace NumSharp.IO
                         bool missing = column.IsMissing(field);
                         if (maskAddress != null)
                             maskAddress[index] = missing ? (byte)1 : (byte)0;
+                        if (dateParser is not null)
+                        {
+                            long ticks = dateParser.ParseTicks(field, dtype.DatetimeMetadata.Value);
+                            Unsafe.WriteUnaligned(address + index * sizeof(long), ticks);
+                            continue;
+                        }
                         object value = ConvertField(column, parseType, field, loose, missing, byteConverters);
                         if (flexible)
                         {
@@ -176,6 +214,11 @@ namespace NumSharp.IO
         private static bool TryParseField(ReadOnlySpan<char> text, DType descriptor, out object value)
         {
             NPTypeCode type = descriptor.GetTypeCode();
+            if (type == NPTypeCode.DateTime64)
+            {
+                value = text.ToString();
+                return true;
+            }
             value = null;
             switch (KindOf(type))
             {
