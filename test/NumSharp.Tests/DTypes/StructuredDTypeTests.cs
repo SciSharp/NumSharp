@@ -12,6 +12,7 @@ namespace NumSharp.Tests.DTypes
             DTypeField[] fields = { new("id", "i4", title: "identifier"), new("score", ">f8") };
             DType packed = np.dtype(fields);
             DType aligned = np.dtype(fields, align: true);
+            Assert.AreSame(np.dtypes.VoidDType, packed.Meta);
             Assert.AreEqual("|V12", packed.str);
             Assert.AreEqual("|V16", aligned.str);
             Assert.AreEqual(1, packed.alignment);

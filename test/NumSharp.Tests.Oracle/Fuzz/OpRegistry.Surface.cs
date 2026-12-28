@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using NumSharp;
+using NumSharp.IO;
 
 namespace NumSharp.Tests.Fuzz
 {
@@ -368,6 +369,19 @@ namespace NumSharp.Tests.Fuzz
                     using NDArray counts = normalized.view(DType.Int64);
                     return PyRepr(week.tolist()) + "/" + PyRepr(counts.tolist());
                 }
+                case "rec.fromarrays":
+                {
+                    using NDRecArray records = np.rec.fromarrays(ops, formats: SurfNullableStr(p, "formats"), names: SurfStr(p, "names"));
+                    return PackedRecordText(records);
+                }
+                case "fromregex":
+                {
+                    string text = SurfStr(p, "text");
+                    using TextReader reader = new StringReader(text);
+                    using Stream stream = p["binary"].GetBoolean() ? new MemoryStream(Encoding.Latin1.GetBytes(text)) : null;
+                    using NDArray records = np.fromregex((object)stream ?? reader, SurfStr(p, "regexp"), np.dtype(SurfStr(p, "dtype")));
+                    return PackedRecordText(records);
+                }
                 case "geterr":
                 {
                     using IDisposable scope = np.errstate(all: "warn", under: "ignore");
@@ -474,6 +488,10 @@ namespace NumSharp.Tests.Fuzz
                 return objectText;
             throw new NotSupportedException($"text op '{op}' is not registered in OpRegistry");
         }
+
+        private static string PackedRecordText(NDArray records)
+            => PyLiteral.Repr(np.lib.format.dtype_to_descr(records.dtype)) + ":" + PyRepr(records.shape)
+                + ":" + Convert.ToHexString(records.tobytes()).ToLowerInvariant();
 
         private static string ScalarNumericMember(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray operand)
         {

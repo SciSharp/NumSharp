@@ -2806,11 +2806,43 @@ def gen_business_days():
                                                                           weekmask=week, holidays=ops[2].view("M8[D]")).view("i8"))
 
 
+def gen_record_io():
+    from numpy.lib.format import dtype_to_descr
+
+    def record_text(result):
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    integers = np.array([[1, -5, 3], [9, -2, 0]], dtype="int16")
+    decimals = np.array([[1.25, -3.5, 0], [-0., 1.5, np.inf]], dtype="float64")
+    for layout, left in kinds_of(integers, ["c", "f", "reversed", "strided_neg", "bcast", "empty"]):
+        right = operand(decimals, layout)[1]
+        for formats in (None, "i4,f4", "i2,>f8", "f8,f8"):
+            emit("records", "rec.fromarrays", f"{layout}:{formats}", [left, right],
+                 {"formats": formats, "names": "quantity, rate"}, "text",
+                 lambda ops, f=formats: record_text(np.rec.fromarrays(ops, formats=f, names="quantity, rate")))
+
+    for name, text, regexp, dtype, binary in (
+        ("mixed", "bad\n10 2.25\n-5 -1.5\n", r"(-?\d+)\s+(-?\d+\.\d+)", "i4,>f8", False),
+        ("one capture", "abc 18def 42", r"(\d+)", ">i4,", False),
+        ("whole match", "abc -8def 42", r"-?\d+", "i4,", False),
+        ("regroup bytes", "a b c d", r"(\w)", "S1,S1", False),
+        ("binary", "9 é", r"(\d+) (.)", "i2,S1", True),
+        ("empty", "not a row", r"(\d+) (\d+)", "i4,", False),
+        ("field mismatch", "1 2", r"(\d+) (\d+)", "i4,", False),
+        ("scalar dtype", "1 2", r"(\d+) (\d+)", "i4", False),
+    ):
+        def fromregex(_, text=text, regexp=regexp, dtype=dtype, binary=binary):
+            file = io.BytesIO(text.encode("latin-1")) if binary else io.StringIO(text)
+            return record_text(np.fromregex(file, regexp, dtype))
+
+        emit("records", "fromregex", name, [], {"text": text, "regexp": regexp, "dtype": dtype, "binary": binary}, "text", fromregex)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
             gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs,
-            gen_business_days]
+            gen_business_days, gen_record_io]
 
 
 def main():
