@@ -233,6 +233,23 @@ public abstract partial class NDExpr
             E Taken(E x, E other) => E.Where((op == BinaryOp.FMax ? E.Greater(x, other) : E.Less(x, other)) | E.IsNaN(other), g, E.Where(E.Equal(x, other), Over(g, 2), 0));
         }
 
+        // A definition alone does not turn a Python number into an array. Keep an
+        // explicit rule for a captured variable, and a requested intermediate, as nodes.
+        private ConstNode Literal(E value)
+        {
+            while (value.HasDefinition)
+            {
+                if (Reaches(value) || !Derivatives.TryGetValue(value, out var rules))
+                    return null;
+                var definition = value.Definition;
+                foreach (var rule in rules)
+                    if (!ReferenceEquals(rule.Input, definition))
+                        return null;
+                value = definition;
+            }
+            return value as ConstNode;
+        }
+
         /// <summary>The gradients of a power, with PyTorch's answers where the logarithm or the division has none: an exponent of 0 is a constant,
         ///     and so is a base of 0 under an exponent that is not negative.</summary>
         /// <param name="y">The node.</param>
@@ -243,7 +260,7 @@ public abstract partial class NDExpr
         {
             if (Reaches(a))
             {
-                if (b is not ConstNode { FloatValue: var n })
+                if (Literal(b) is not { FloatValue: var n })
                     Give(y, a, E.Where(E.Equal(b, 0), 0, Times(g, b * E.Power(a, b - 1))));
                 else if (n == 1)
                     Give(y, a, g);
@@ -256,7 +273,7 @@ public abstract partial class NDExpr
             if (!Reaches(b))
                 return;
             // The logarithm of a C# number is taken in C#: as a node it would be a NumPy float64, which widens a float32 gradient.
-            if (a is ConstNode { FloatValue: not 0 and var c })
+            if (Literal(a) is { FloatValue: not 0 and var c })
                 Give(y, b, Times(g, y * Math.Log(c)));
             else
                 Give(y, b, Times(g, E.Where(E.Equal(a, 0) & E.GreaterEqual(b, 0), 0, y * E.Log(a))));
@@ -282,7 +299,7 @@ public abstract partial class NDExpr
         /// <param name="g">The gradient of the result.</param>
         /// <returns>The gradient where the operand was taken, else 0. A NaN passes it on, as it passes itself on.</returns>
         private E ToTheExtreme(bool isMin, E x, E other, E g)
-            => other is ConstNode ? E.Where(isMin ? E.GreaterEqual(x, other) : E.LessEqual(x, other), 0, g)
+            => Literal(other) is not null ? E.Where(isMin ? E.GreaterEqual(x, other) : E.LessEqual(x, other), 0, g)
                 : E.Where(isMin ? E.Greater(x, other) : E.Less(x, other), 0, E.Where(E.Equal(x, other), Over(g, 2), g));
 
         /// <summary>The gradients of <c>np.select</c>: to each choice where it was the one taken.</summary>
@@ -304,7 +321,7 @@ public abstract partial class NDExpr
         private void OfClip(E y, E g)
         {
             E x = y.OperandAt(0), low = ((ClipNode)y).Lower, high = ((ClipNode)y).Upper;
-            if (low is (null or ConstNode) && high is (null or ConstNode))
+            if ((low is null || Literal(low) is not null) && (high is null || Literal(high) is not null))
             {
                 // Between two numbers: one test of the element instead of two selections after each other.
                 var isInside = low is null ? E.Less(x, high) : high is null ? E.Greater(x, low) : E.Greater(x, low) & E.Less(x, high);

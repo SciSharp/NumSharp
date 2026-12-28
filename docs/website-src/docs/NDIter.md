@@ -1732,6 +1732,8 @@ CompiledExpression axpy = (NDExpr.Input(0) * NDExpr.Input(1) + NDExpr.Input(2)).
 NDArray y = axpy.Evaluate(new[] { a, x, b }, dtype: np.float32);
 ```
 
+When a graph contains an `NDExpr.Call` delegate, both `np.evaluate` and the compiled handle save the positional array references before invoking it. Reusing the operand list inside the callback leaves the outer evaluation's weights and masks in place. The arrays still share their data, so keep their contents stable and the arrays alive during evaluation.
+
 An expression prints as the NumPy statement it stands for. That is the quickest way to see what was built, and to compare it with NumPy:
 
 ```csharp
@@ -1889,6 +1891,8 @@ var dSamples = NDExpr.Sum(NDExpr.Scan(NDExpr.Tanh(clipped), init: 0)).Backward(s
 ```
 
 Such a rule can clip or scale the gradient of its step and cannot reduce it. Around a value that does not read `Prev` the rule gets the gradient of all steps.
+
+To differentiate a scan again, keep the symbolic result of `Gradient` or `Vjp`. A rule that returns `StopGradient(g)` passes the value of `g` to the previous step and blocks later derivatives along that edge. If it returns an `NDExpr` subclass around `g`, the next backward pass calls the subclass's `PropagateGradient`. A nested custom rule on the carried gradient must target its own definition for that pass.
 
 | Graph operation | Contract |
 |---|---|

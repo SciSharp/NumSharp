@@ -93,7 +93,9 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   An empty sum is zero even when the value repeated zero times is a NaN.
 - A delegate can reenter the same compiled expression. Keep the active integer mean buffer out of the thread
   cache through the last block. Snapshot positional and output lists that later statements, deferred copies or
-  exception cleanup will read after a delegate runs. See `NDExprNestedCallbackTests`.
+  exception cleanup will read after a delegate runs. A single reduction can also fetch a mask or weights after
+  a callback. Snapshot the operand list before validating it in both positional entry points. See
+  `NDExprNestedCallbackTests` and `NDExprNestedScanGradientTests`.
 
 ### The gradient of a scan
 
@@ -106,6 +108,13 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
 - With a rule of the caller's in the step the slope is not enough. `OfRuledRecurrence` differentiates the step for a
   symbolic gradient. Where the outcome is a multiple of it, the plain route goes on; otherwise the step's rules run inside
   the scan the other way, with the gradient that really arrives (clipping it, taking its sign).
+- A narrowing cast must round the arriving gradient at each step. A wrapper such as `StopGradient(g)` can
+  change a later derivative even when its value is exactly `g`. Keep both in the reverse loop. Skip the shift
+  of a constant slope only when the literal stays finite in the scan dtype.
+- `ReversedStep` preserves a nested rule on its definition. Evaluate independent expressions such as
+  `CumSum(x)` in the original order and reverse the result. Keep the incoming gradient in its current
+  order and check uses of `Prev` before substituting an array. Each callback invocation needs its own
+  bindings and shape walk so two callers can differentiate the same derivative concurrently.
 - What a rule reads is one step's (`WithinOneStep`): it cannot reduce, shift or reshape the gradient, and a value that the
   step reads whole, `Sum(w)`, has no gradient that one step knows. Both are refused, and the message names the way out: a
   `CustomGradient` of its own around that value, outside of the step.

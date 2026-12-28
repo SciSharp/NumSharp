@@ -325,8 +325,17 @@ public abstract partial class NDExpr
         /// <returns>An expression of the scan's shape.</returns>
         private E FromTheEnd(E y, NDExprRecurrence scan, E g, E step, int axis)
         {
-            // In that order the factor of the step that comes after is one place earlier; behind the last step there is none.
-            E later = ShapeOf(step).NDim == 0 ? step : E.Shift(E.Flip(InFull(step, y), axis), 1, axis, fill: 0.0);
+            // A non-finite slope times the initial zero would poison even the last step,
+            // which has no successor. A scalar array can change on the next evaluation,
+            // and a literal has to remain finite after conversion to the step's dtype.
+            bool finite = IsNumber(step, out double slope) && ((step is CastNode cast ? cast.Target : TypeOf(y)) switch
+            {
+                NPTypeCode.Half => Half.IsFinite((Half)slope),
+                NPTypeCode.Single => float.IsFinite((float)slope),
+                _ => double.IsFinite(slope),
+            });
+            E later = finite
+                ? step : E.Shift(E.Flip(InFull(step, y), axis), 1, axis, fill: 0.0);
             return E.Flip(E.Scan(E.Flip(g, axis) + later * E.Prev, 0.0, scan.Axis), axis);
         }
 

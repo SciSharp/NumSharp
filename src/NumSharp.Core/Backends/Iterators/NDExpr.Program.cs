@@ -1613,6 +1613,10 @@ namespace NumSharp.Backends.Iteration
             if (!IsPositional)
                 throw new InvalidOperationException(
                     "this expression was compiled over embedded arrays — evaluate it with Evaluate(out).");
+            // A callback can let a concurrent evaluation reuse this list. Match the
+            // signature against the very same bindings the reduction will read.
+            if (_root.Holds(NDExprContent.Call))
+                operands = (NDArray[])operands.Clone();
             foreach (var op in operands)
                 if (op is null)
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");
