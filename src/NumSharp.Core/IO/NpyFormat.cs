@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -1168,12 +1169,15 @@ namespace NumSharp.IO
                     return empty;
                 }
 
-                // capacity 0 maps the whole file from 0 — CreateViewAccessor(0,0) then gives PointerOffset==0,
-                // and we index past the 64-byte-aligned header ourselves (see MapAndWrap).
-                mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, mapAccess, HandleInheritability.None, leaveOpen: false);
-                view = mmf.CreateViewAccessor(0, 0, mapAccess);
+                long byteCount = count * header.Dtype.FileItemSize;
+                EnsureMappedLength(fs, dataOffset, byteCount, fileMode == "r+");
 
-                NDArray nd = MapAndWrap(header, view, mmf, dataOffset, count, writeable);
+                // The accessor aligns the offset down to the system allocation granularity and reports that bias
+                // in PointerOffset. Map only the array's range, including when the file has trailing data.
+                mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, mapAccess, HandleInheritability.None, leaveOpen: false);
+                view = mmf.CreateViewAccessor(dataOffset, byteCount, mapAccess);
+
+                NDArray nd = MapAndWrap(header, view, mmf, count, writeable);
                 transferred = true; // the NDArray's block now owns view + mmf (+ fs, via leaveOpen:false)
                 return nd;
             }
@@ -1186,6 +1190,28 @@ namespace NumSharp.IO
                     else fs?.Dispose();
                 }
             }
+        }
+
+        private static void EnsureMappedLength(FileStream file, long offset, long byteCount, bool extend)
+        {
+            if (byteCount <= file.Length - offset)
+                return;
+
+            if (!extend)
+            {
+                // CPython checks the length before mmap on Unix; Windows reports this mapping error itself.
+                if (OperatingSystem.IsWindows())
+                {
+                    const int errorNotEnoughMemory = 8;
+                    throw new OSError(null, new Win32Exception(errorNotEnoughMemory).Message, null, errorNotEnoughMemory);
+                }
+                throw new ValueError("mmap length is greater than file size");
+            }
+
+            // NumPy extends the file by seeking to the final byte and writing a zero.
+            file.Position = checked(offset + byteCount - 1);
+            file.WriteByte(0);
+            file.Flush();
         }
 
         // Resolve NumPy's eight mmap spellings to a numpy.memmap file mode ("r"/"r+"/"c"), reproducing the
@@ -1231,12 +1257,12 @@ namespace NumSharp.IO
 
         // NumPy passes the file's order to ndarray.__new__ over the mapped buffer.
         private static unsafe NDArray MapAndWrap(HeaderData header, MemoryMappedViewAccessor view,
-                                                 MemoryMappedFile mmf, long dataOffset, long count, bool writeable)
+                                                 MemoryMappedFile mmf, long count, bool writeable)
         {
             Shape shape = new Shape(header.Shape, header.FortranOrder ? 'F' : 'C', copy: false);
             byte* basePtr = null;
             view.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
-            byte* dataPtr = basePtr + view.PointerOffset + dataOffset;
+            byte* dataPtr = basePtr + view.PointerOffset;
 
             // The External-allocation block calls this back exactly once — when the last reference to the
             // array is released (NDArray.Dispose or the finalizer) — the same point a normal owned block is

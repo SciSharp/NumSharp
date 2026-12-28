@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using NumSharp.IO;
@@ -209,6 +210,93 @@ namespace NumSharp.Tests.IO
             Assert.AreEqual("array is too big; `arr.size * arr.dtype.itemsize` is larger than the maximum possible size.",
                 error.Message);
             Assert.IsTrue(CanOpenExclusively(path));
+        }
+
+        [TestMethod]
+        [DataRow("r")]
+        [DataRow("c")]
+        public void Mmap_ShortPayload_ReadAndCopyModesRefuse(string mode)
+        {
+            using NDArray source = np.array(new[] { 12, 34, 56 });
+            string path = Write("short.npy", source);
+            long length;
+            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Write))
+            {
+                length = file.Length - sizeof(int);
+                file.SetLength(length);
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                OSError error = Assert.ThrowsException<OSError>(() => np.load(path, mmap_mode: mode));
+                Assert.AreEqual(8, error.winerror);
+            }
+            else
+            {
+                ValueError error = Assert.ThrowsException<ValueError>(() => np.load(path, mmap_mode: mode));
+                Assert.AreEqual("mmap length is greater than file size", error.Message);
+            }
+            Assert.AreEqual(length, new FileInfo(path).Length);
+            Assert.IsTrue(CanOpenExclusively(path));
+        }
+
+        [TestMethod]
+        public void Mmap_ShortPayload_ReadWriteExtendsWithZeros()
+        {
+            using NDArray source = np.array(new[] { 12, 34, 56 });
+            string path = Write("short.npy", source);
+            long originalLength;
+            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Write))
+            {
+                originalLength = file.Length;
+                file.SetLength(originalLength - sizeof(int));
+            }
+
+            using (NDArray mapped = (NDArray)np.load(path, mmap_mode: "r+"))
+            {
+                Assert.AreEqual(34, mapped.GetInt32(1));
+                Assert.AreEqual(0, mapped.GetInt32(2));
+                mapped[2] = 99;
+            }
+
+            Assert.AreEqual(originalLength, new FileInfo(path).Length);
+            using NDArray saved = np.load_npy(path);
+            Assert.AreEqual(99, saved.GetInt32(2));
+            Assert.IsTrue(CanOpenExclusively(path));
+        }
+
+        [TestMethod]
+        public void Mmap_HeaderPastMappingGranularity_UsesTheRequestedDataOffset()
+        {
+            const int dataOffset = 128 * 1024 + 64;
+            const int versionTwoPrefixLength = 12;
+            string path = Path.Combine(_dir, "large_header.npy");
+            using MemoryStream original = new MemoryStream();
+            np.lib.format.write_array_header_2_0(original, new Dictionary<string, object>
+            {
+                ["descr"] = "<i4",
+                ["fortran_order"] = false,
+                ["shape"] = new long[] { 2 },
+            });
+
+            byte[] header = new byte[dataOffset];
+            header.AsSpan().Fill((byte)' ');
+            original.GetBuffer().AsSpan(0, (int)original.Length - 1).CopyTo(header);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), dataOffset - versionTwoPrefixLength);
+            header[^1] = (byte)'\n';
+            using (FileStream file = File.Create(path))
+            using (BinaryWriter writer = new BinaryWriter(file))
+            {
+                writer.Write(header);
+                writer.Write(123);
+                writer.Write(456);
+                writer.Write(789); // trailing data outside the array
+            }
+
+            using NDArray mapped = (NDArray)np.load(path, mmap_mode: "r", max_header_size: dataOffset);
+            Assert.AreEqual(2L, mapped.size);
+            Assert.AreEqual(123, mapped.GetInt32(0));
+            Assert.AreEqual(456, mapped.GetInt32(1));
         }
 
         [TestMethod]
