@@ -46,6 +46,8 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "genfromtxt":
+                    return (NDArray)SurfaceGenFromTxt(p, false);
                 case "errstate":
                 {
                     using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
@@ -263,6 +265,11 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "genfromtxt":
+                {
+                    NDMaskedArray masked = (NDMaskedArray)SurfaceGenFromTxt(p, true);
+                    return new[] { masked._data, masked._mask };
+                }
                 case "histogram":
                 {
                     var r = Histogram(p, ops);
@@ -1007,6 +1014,48 @@ namespace NumSharp.Tests.Fuzz
             => p.TryGetValue(key, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() : null;
 
         /// <summary>Decodes an index passed to a ufunc's in-place method.</summary>
+        private static object SurfaceGenFromTxt(IReadOnlyDictionary<string, JsonElement> p, bool useMask)
+        {
+            object delimiter = p.TryGetValue("delimiter", out JsonElement sep) && sep.ValueKind == JsonValueKind.Array
+                ? ParseIntArray(sep) : Value("delimiter");
+            object usecols = p.TryGetValue("usecols", out JsonElement cols) && cols.ValueKind == JsonValueKind.Array
+                ? ParseIntArray(cols) : Value("usecols");
+            Dictionary<int, Func<string, object>> converters = new Dictionary<int, Func<string, object>>();
+            foreach (JsonElement column in p["converter_cols"].EnumerateArray())
+            {
+                converters.Add(column.GetInt32(), text =>
+                {
+                    if (double.TryParse(text.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                        return parsed / 100;
+                    throw new ValueError("invalid percentage");
+                });
+            }
+            string[] lines = p["lines"].EnumerateArray().Select(line => line.GetString()).ToArray();
+            return np.genfromtxt(lines, dtype: p.ContainsKey("dtype") ? Value("dtype") : "float64",
+                comments: p.ContainsKey("comments") ? (string)Value("comments") : "#",
+                delimiter: delimiter, skip_header: (int?)Value("skip_header") ?? 0,
+                skip_footer: (int?)Value("skip_footer") ?? 0, converters: converters, missing_values: Value("missing_values"),
+                filling_values: Value("filling_values"), usecols: usecols, autostrip: (bool?)Value("autostrip") ?? false,
+                unpack: (bool?)Value("unpack") ?? false, usemask: useMask, loose: (bool?)Value("loose") ?? true,
+                invalid_raise: (bool?)Value("invalid_raise") ?? true, max_rows: (int?)Value("max_rows"),
+                ndmin: (int?)Value("ndmin") ?? 0);
+
+            object Value(string key) => p.TryGetValue(key, out JsonElement value) ? ConvertValue(value) : null;
+
+            static object ConvertValue(JsonElement value) => value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.False => false,
+                JsonValueKind.True => true,
+                JsonValueKind.Number => value.TryGetInt32(out int whole) ? (object)whole : value.GetDouble(),
+                JsonValueKind.Array => value.EnumerateArray().Select(ConvertValue).ToArray(),
+                JsonValueKind.Object => value.EnumerateObject().ToDictionary(
+                    pair => int.Parse(pair.Name, CultureInfo.InvariantCulture), pair => ConvertValue(pair.Value)),
+                _ => throw new NotSupportedException("Unknown genfromtxt oracle argument.")
+            };
+        }
+
         private static object SurfaceAtIndex(JsonElement spec, NDArray[] ops)
         {
             if (spec.ValueKind == JsonValueKind.Object && spec.TryGetProperty("op", out JsonElement op))

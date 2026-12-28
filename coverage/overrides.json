@@ -3,6 +3,10 @@
   "aliases": {
   },
   "support": {
+    "numpy.genfromtxt": {
+      "status": "partial",
+      "notes": "Reads homogeneous data with missing values, fills, column converters and masks. Structured results, named columns and heterogeneous inference are pending."
+    },
     "numpy.errstate": {
       "status": "partial",
       "notes": "Returns an IDisposable C# scope. Reports loop arithmetic status for real add, subtract, multiply, divide, sqrt and exp during configured scopes. Other loops and dtype transfer flags are pending."

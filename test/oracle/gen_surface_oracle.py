@@ -2639,10 +2639,72 @@ def gen_floating_point_errors():
          {}, "text", set_handler)
 
 
+def gen_genfromtxt():
+    def call(name, lines, converter_cols=(), **kwargs):
+        def read(_):
+            options = dict(kwargs)
+            if isinstance(options.get("missing_values"), dict):
+                options["missing_values"] = {int(k): v for k, v in options["missing_values"].items()}
+            if isinstance(options.get("filling_values"), dict):
+                options["filling_values"] = {int(k): v for k, v in options["filling_values"].items()}
+            if converter_cols:
+                options["converters"] = {i: lambda s: float(s.removesuffix("%")) / 100 for i in converter_cols}
+            result = np.genfromtxt(lines, **options)
+            return (result.data, result.mask) if options.get("usemask") else result
+
+        params = dict(kwargs, lines=lines, converter_cols=converter_cols)
+        emit("genfromtxt", "genfromtxt", name, [], params, "tuple" if kwargs.get("usemask") else "array", read)
+
+    floats = ["# header", "1.5,,-0.0", "inf,NA,-inf", "0x20,1_000,2.5", "١.٥, 7,8"]
+    for dtype in ["float16", "float32", "float64"]:
+        for mask in (False, True):
+            for minrank in (0, 1, 2):
+                call(f"{dtype}:mask={mask}:ndmin={minrank}", floats, delimiter=",", dtype=dtype, ndmin=minrank,
+                     usemask=mask, missing_values="NA,1.5")
+                call(f"{dtype}:fill:mask={mask}:ndmin={minrank}", floats, delimiter=",", dtype=dtype, ndmin=minrank,
+                     usemask=mask, missing_values={"1": ["NA", "7"]}, filling_values={"0": -3, "1": 12})
+    for dtype in ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]:
+        call(dtype, ["12.7,,3", "4,?,9_0", "7,2,3"], delimiter=",", dtype=dtype, filling_values=0, usemask=True)
+        call(f"{dtype}:strict", ["1.7,,3"], delimiter=",", dtype=dtype, loose=False, filling_values=0)
+    call("boolean", ["True,false,", "fAlSe, true,1"], delimiter=",", dtype="bool", usemask=True)
+    call("boolean:strict", ["True,false,", "fAlSe, true,1"], delimiter=",", dtype="bool", loose=False)
+    call("boolean:strip", ["True,false,", "fAlSe, true,True"], delimiter=",", dtype="bool", autostrip=True, usemask=True)
+    call("complex", ["(1+2j),-j", "1E-3+3J,?", "inf,1_1j"], delimiter=",", dtype="complex128", usemask=True, missing_values="?")
+    for name, lines in [("bool", ["true,","false,"]), ("int", [",1",",2"]),
+                        ("floating", ["1.2,","2.4,"]), ("float-promotion", ["1,-1","2.5,3.4"]),
+                        ("complex", ["1j,2j","3j,4j"])]:
+        call(f"infer:{name}", lines, dtype=None, delimiter=",", usemask=True)
+    for lines in ([], ["1"], ["1,2"], ["1", "2"]):
+        for minrank in (0, 1, 2):
+            for unpack in (False, True):
+                call(f"shape:{len(lines)}:{max(map(len, lines), default=0)}:{minrank}:{unpack}",
+                     lines, delimiter=",", ndmin=minrank, usemask=True, unpack=unpack)
+    call("select", ["1,2,3", "4,5,6", "7,8,9"], delimiter=",", usecols=[-1, 0, 0], usemask=True, unpack=True)
+    call("select:int", ["1,2,3", "4,5,6", "7,8,9"], delimiter=",", usecols=-2)
+    call("select:error", ["1,2,3", "4", "7,8,9"], delimiter=",", usecols=[1])
+    call("select:skip", ["1,2,3", "4", "7,8,9"], delimiter=",", usecols=[1], invalid_raise=False)
+    call("fixed", ["001002003", "010020030"], delimiter=3)
+    call("variable", ["123456", "987654", "133"], delimiter=[1, 2, 3], usemask=True)
+    call("tokens", [" # ignored", "1::2::3 %% comment", "4::  ::6"], delimiter="::", comments="%%",
+         usemask=True, skip_header=1)
+    call("whitespace", ["\t1\u001c2 3\n", "4 \t5 6"], usemask=True)
+    call("footer", ["ignore", "1,2", "# line", "3,4", "5"], delimiter=",", skip_header=1, skip_footer=1)
+    call("header", ["ignore", "ignore", "# line", "1,2", "3", "4,5"], delimiter=",", skip_header=2)
+    call("limits", ["1,2", "# line", "3,4", "5"], delimiter=",", max_rows=2)
+    call("limits:conflict", ["1,2"], delimiter=",", max_rows=2, skip_footer=1)
+    call("limits:zero", ["1,2"], delimiter=",", max_rows=0)
+    call("strict-order", ["1,unknown", "unknown,2"], delimiter=",", loose=False)
+    call("shape-before-strict", ["1,?", "2,3,4"], delimiter=",", loose=False)
+    call("converted", ["25%,1,75%", "50%,2,--"], converter_cols=(2, 0), delimiter=",",
+         filling_values={2: 0.25}, missing_values="--", usemask=True)
+    call("converted:footer", ["25%,1,75%", "50%,2,--", "200%,3,--"], converter_cols=(2, 0),
+         delimiter=",", missing_values="--", usemask=True, skip_footer=1)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
-            gen_floating_point_errors]
+            gen_floating_point_errors, gen_genfromtxt]
 
 
 def write_jsonl(path, cases):

@@ -1,7 +1,9 @@
 using System;
+using System.Buffers;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using NumSharp.Backends.Printing;
 using NumSharp.Utilities;
@@ -267,6 +269,27 @@ namespace NumSharp.Backends.Strings
             }
         }
 
+        /// <summary>Parses a Python text field without allocating a string or throwing on a bad token.</summary>
+        internal static TextParseStatus TryParseText(ReadOnlySpan<char> text, NPTypeCode target, byte* canon)
+        {
+            int unitsBytes = checked(text.Length * sizeof(uint));
+            int needed = checked(unitsBytes + ScratchBytes(text.Length));
+            byte[] rent = null;
+            Span<byte> memory = needed <= 1024 ? stackalloc byte[needed] : (rent = ArrayPool<byte>.Shared.Rent(needed)).AsSpan(0, needed);
+            try
+            {
+                Span<uint> units = MemoryMarshal.Cast<byte, uint>(memory[..unitsBytes]);
+                int count = WriteCodePoints(text, units);
+                Detail detail = default;
+                return ParseUnitsCore(units[..count], target, canon, memory[unitsBytes..], ref detail);
+            }
+            finally
+            {
+                if (rent is not null)
+                    ArrayPool<byte>.Shared.Return(rent);
+            }
+        }
+
         /// <summary>
         ///     Parses a C# <c>byte[]</c> (a Python <c>bytes</c>) into <paramref name="target"/>'s canonical value — the scalar
         ///     store <c>a[0] = b'12'</c>.
@@ -395,7 +418,13 @@ namespace NumSharp.Backends.Strings
         private static uint[] ToCodePoints(string s)
         {
             int n = NDStringCodec.CodePointCount(s);
-            var cps = new uint[n];
+            uint[] cps = new uint[n];
+            WriteCodePoints(s.AsSpan(), cps);
+            return cps;
+        }
+
+        private static int WriteCodePoints(ReadOnlySpan<char> s, Span<uint> cps)
+        {
             int k = 0;
             for (int i = 0; i < s.Length; i++)
             {
@@ -408,7 +437,7 @@ namespace NumSharp.Backends.Strings
                 else
                     cps[k++] = c;
             }
-            return cps;
+            return k;
         }
 
         /// <summary>Runs the target family's grammar over the rewritten ASCII text and packs the value.</summary>
