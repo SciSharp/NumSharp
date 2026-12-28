@@ -2774,10 +2774,43 @@ def gen_temporal_ufuncs():
                      {"dtype": dtype, "unit": unit, "tz": tz}, "text", format_dates)
 
 
+def gen_business_days():
+    dates = np.array([-1202, -31, 0, 31, 60, 19782, 19812, 19814, 20064, 20119, 23943, 65530],
+                     dtype="int64").reshape(3, 4)
+    ends = np.array([[-18461, 19620, 19813, 31]], dtype="int64")
+    offsets = np.array([-100000, -27, 0, 5, 72, 547, -2, 100000, 1, -7, 6, 8], dtype="int32").reshape(3, 4)
+    holidays = np.array([-(1 << 63), -12, 10, 31, 19788, 19812, 19813, 19815, 19813, 30001], dtype="int64")
+    boundaries = operand(ends, "c")[1]
+    offsets = operand(offsets, "strided_neg")[1]
+    for mask in ("1111100", "Sun Mon Tue Thu Sat", "0000010", "1111111", "0000000"):
+        for holiday_values in (holidays, np.empty(0, dtype="int64")):
+            hols = operand(holiday_values, "c")[1]
+            params = {"weekmask": mask}
+
+            def calendar(ops, week=mask):
+                cal = np.busdaycalendar(week, ops[0].view("M8[D]"))
+                return repr(cal.weekmask.tolist()) + "/" + repr(cal.holidays.view("i8").tolist())
+
+            emit("business_days", "busdaycalendar", f"{mask}:holidays={holiday_values.size}", [hols], params, "text", calendar)
+            if mask == "0000000":
+                continue
+            for layout, data in kinds_of(dates, ["c", "f", "reversed", "strided_neg", "bcast"]):
+                key = f"{layout}:{mask}:holidays={holiday_values.size}"
+                emit("business_days", "busday_count", key, [data, boundaries, hols], params, "array",
+                     lambda ops, week=mask: np.busday_count(ops[0].view("M8[D]"), ops[1].view("M8[D]"),
+                                                          weekmask=week, holidays=ops[2].view("M8[D]")))
+                for roll in ("following", "preceding", "modifiedfollowing", "modifiedpreceding", "nat", "raise"):
+                    emit("business_days", "busday_offset", f"{key}:{roll}", [data, offsets, hols],
+                         dict(params, roll=roll), "array",
+                         lambda ops, week=mask, roll=roll: np.busday_offset(ops[0].view("M8[D]"), ops[1], roll=roll,
+                                                                          weekmask=week, holidays=ops[2].view("M8[D]")).view("i8"))
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
-            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs]
+            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs,
+            gen_business_days]
 
 
 def main():

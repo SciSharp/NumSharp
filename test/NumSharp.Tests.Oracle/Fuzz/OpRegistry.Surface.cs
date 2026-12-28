@@ -58,6 +58,23 @@ namespace NumSharp.Tests.Fuzz
                     using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
                     return np.isnat(temporal);
                 }
+                case "busday_count":
+                case "busday_offset":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray dates = ops[0].view(day);
+                    using NDArray holidays = ops[2].view(day);
+                    string week = SurfStr(p, "weekmask");
+                    if (op == "busday_count")
+                    {
+                        using NDArray ends = ops[1].view(day);
+                        return np.busday_count(dates, ends, weekmask: week, holidays: holidays);
+                    }
+                    using NDArray shifted = np.busday_offset(dates, ops[1], SurfStr(p, "roll"), weekmask: week, holidays: holidays);
+                    if (shifted.dtype != day)
+                        throw new InvalidOperationException($"busday_offset produced {shifted.dtype}, expected {day}.");
+                    return shifted.view(DType.Int64);
+                }
                 case "errstate":
                 {
                     using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
@@ -340,6 +357,16 @@ namespace NumSharp.Tests.Fuzz
                         text.Append((string)formatted.GetAtIndex(i));
                     }
                     return text.ToString();
+                }
+                case "busdaycalendar":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray holidays = ops[0].view(day);
+                    NDBusinessDayCalendar calendar = np.busdaycalendar(SurfStr(p, "weekmask"), holidays);
+                    using NDArray week = calendar.weekmask;
+                    using NDArray normalized = calendar.holidays;
+                    using NDArray counts = normalized.view(DType.Int64);
+                    return PyRepr(week.tolist()) + "/" + PyRepr(counts.tolist());
                 }
                 case "geterr":
                 {

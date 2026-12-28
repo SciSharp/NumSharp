@@ -532,9 +532,9 @@ namespace NumSharp.Backends.Iteration
                     // A NEP 55 StringDType request is allocated with that descriptor instance (na_object, coerce): a fresh
                     // buffer of empty strings with its own allocator, as NumPy allocates it — its type code (the String lane)
                     // names no string class, so np.zeros(shape, NPTypeCode.String) would refuse it.
-                    DType? stringAllocDescr = NDStringStorage.IsString(resolvedDescr)
+                    DType? allocDescr = NDStringStorage.IsString(resolvedDescr)
                         ? NDStringStorage.AllocationDescr(resolvedDescr)
-                        : resolvedDescr?.Meta is VStringDTypeMeta ? resolvedDescr : null;
+                        : resolvedDescr?.Meta is VStringDTypeMeta or DatetimeDTypeMeta ? resolvedDescr : null;
 
                     NPTypeCode allocDtype;
                     bool isArrayMaskOp = (opFlags[opIdx] & NDIterPerOpFlags.ARRAYMASK) != 0;
@@ -606,8 +606,8 @@ namespace NumSharp.Backends.Iteration
                     }
 
                     // Allocate the NDArray with the resolved dtype and shape
-                    var shape = outputShape.Length == 0 ? new Shape() : new NumSharp.Shape(outputShape, copy: false);
-                    op[opIdx] = stringAllocDescr is not null ? new NDArray(stringAllocDescr, shape, true) : new NDArray(allocDtype, shape, true);
+                    Shape shape = outputShape.Length == 0 ? new Shape() : new Shape(outputShape, copy: false);
+                    op[opIdx] = allocDescr is not null ? new NDArray(allocDescr, shape, true) : new NDArray(allocDtype, shape, true);
                     if (allocatedOps is not null)
                         allocatedOps[opIdx] = true;
                     // Remembered so that a construction failing after this point releases the array (see _allocatedSlots).
