@@ -12,7 +12,7 @@
 	url = https://github.com/microsoft/onnxruntime.git
 [submodule "refs/onnxruntime-inference-examples"]
 	path = refs/onnxruntime-inference-examples
-	url = https://github.com/microsoft/onnxruntime-inference-examples.git
+	url = https://github.com/HoussemDellai/onnxruntime-inference-examples.git
 [submodule "refs/data"]
 	path = refs/data
 	url = https://github.com/SciSharp/NumSharp.git
@@ -20,7 +20,7 @@
 	shallow = true
 [submodule "refs/parquet-dotnet"]
 	path = refs/parquet-dotnet
-	url = https://github.com/aloneguid/parquet-dotnet.git
+	url = https://github.com/AlexandreArpin/parquet-dotnet.git
 [submodule "refs/TensorSharp2"]
 	path = refs/TensorSharp2
 	url = https://github.com/SciSharp/TensorSharp2.git
