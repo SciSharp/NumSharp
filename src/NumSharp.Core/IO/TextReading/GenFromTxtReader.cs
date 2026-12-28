@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using NumSharp.Backends;
 using NumSharp.Backends.Strings;
@@ -12,6 +13,7 @@ namespace NumSharp.IO
     {
         internal static object Read(LoadTxtLineReader source, object dtype, GenFromTxtLineSplitter splitter,
             int skipHeader, int skipFooter, object converters, object missing, object filling, object usecols,
+            object names, object exclude, string delete, string replaceSpace, object nameCase, string defaultFormat,
             bool unpack, bool useMask, bool loose, bool invalidRaise, int? maxRows, bool byteConverters, int ndmin)
         {
             if (converters is not (null or IDictionary))
@@ -21,22 +23,63 @@ namespace NumSharp.IO
             while (skipped < skipHeader && source.TryReadLine(out _))
                 skipped++;
             List<Range> fields = new List<Range>();
+            ReadOnlyMemory<char> rawLine = default;
             ReadOnlySpan<char> first = default;
+            bool readHeader = names is true;
+            string[] header = null;
+            long lineNumber = (long)skipHeader + 1;
             while (source.TryReadLine(out ReadOnlyMemory<char> candidate))
             {
+                if (readHeader && header is null)
+                {
+                    ReadOnlySpan<char> headerLine = splitter.SplitHeader(candidate.Span, fields);
+                    if (fields.Count != 0)
+                    {
+                        header = new string[fields.Count];
+                        for (int i = 0; i < header.Length; i++)
+                            header[i] = headerLine[fields[i]].ToString();
+                    }
+                    lineNumber++;
+                    fields.Clear();
+                    continue;
+                }
                 first = splitter.Split(candidate.Span, fields);
                 if (fields.Count != 0)
+                {
+                    rawLine = candidate;
                     break;
+                }
+                if (readHeader)
+                    lineNumber++;
             }
 
-            int[] selection = SelectColumns(usecols, fields.Count);
-            int count = selection?.Length ?? fields.Count;
+            if (readHeader && header is null)
+                throw new IndexError("list index out of range");
+
             DType descr = ResolveDType(dtype);
-            Column[] columns = MakeColumns(count, missing, filling, selection);
-            SetConverters(columns, converters as IDictionary, selection, first, fields, byteConverters);
+            string[] fileNames = PrepareColumnNames(header, names, descr, exclude, delete, replaceSpace, nameCase, "f%i");
+            int fileWidth = header?.Length ?? fields.Count;
+            if (fileWidth == 0 && descr is { RecordLayout: null } && fileNames is not null)
+                fileWidth = fileNames.Length;
+            int[] selection = SelectColumns(usecols, fileWidth, fileNames);
+            int count = selection?.Length ?? fileWidth;
+            string[] descriptorNames = fileNames;
+            if (descr is not null && fileNames is not null)
+            {
+                string[] toValidate = names is null && defaultFormat != "f%i" && HasDefaultColumnNames(fileNames)
+                    ? new string[fileNames.Length] : fileNames;
+                descriptorNames = PrepareColumnNames(null, toValidate, descr, exclude, delete, replaceSpace, nameCase, defaultFormat);
+            }
+            if (descr is { RecordLayout: null } && names is not null)
+                descr = RepeatNamedDType(descr, descriptorNames);
+            bool rename = names is not null || !fileNames.AsSpan().SequenceEqual(descriptorNames);
+            DType records = PrepareRecordDescriptor(descr, descriptorNames, selection, count, rename, defaultFormat);
+            string[] outputNames = records?.names ?? RequestedColumnNames(descriptorNames, selection, count, names is not null);
+            Column[] columns = MakeColumns(count, missing, filling, selection, outputNames ?? records?.names);
+            SetConverters(columns, converters as IDictionary, selection, first, readHeader ? null : fields, byteConverters, fileNames);
 
             using NDScope scope = NDScope.Open();
-            bool stream = descr?.Meta == DType.Double.Meta && (converters is null or IDictionary { Count: 0 }) &&
+            bool stream = records is null && outputNames is null && descr?.Meta == DType.Double.Meta && (converters is null or IDictionary { Count: 0 }) &&
                 loose && skipFooter <= 0 && PrepareFloatFills(columns);
             using LoadTxtReader.LoadTxtNumericSink numbers = stream ? new LoadTxtReader.LoadTxtNumericSink(descr, false) : null;
             using LoadTxtReader.LoadTxtNumericSink masks = stream && useMask ? new LoadTxtReader.LoadTxtNumericSink(DType.Boolean, false) : null;
@@ -44,13 +87,19 @@ namespace NumSharp.IO
             List<Range> retainedFields = stream ? null : new List<Range>();
             List<(long Line, int Fields)> invalid = null;
             int rows = 0;
-            long lineNumber = (long)skipHeader + 1;
             long lines = source.RemainingLines;
             if (lines >= 0)
             {
                 long reserve = Math.Min(lines + 1, maxRows ?? int.MaxValue);
                 numbers?.Reserve(reserve, count);
                 masks?.Reserve(reserve, count);
+                // Avoid repeatedly growing the lists on large sources with a known row count.
+                // Cap the initial reservation because comments and invalid rows may leave most of it unused.
+                if (!stream && fields.Count != 0)
+                {
+                    retainedRows.EnsureCapacity((int)Math.Min(reserve, 1_048_576));
+                    retainedFields.EnsureCapacity((int)Math.Min(reserve * count, 1_048_576));
+                }
             }
 
             // StringConverter probes the first row before this loop. Actual callbacks run after
@@ -69,7 +118,7 @@ namespace NumSharp.IO
                         if (stream)
                             AppendFloatRow(numbers, masks, columns, line, fields, selection);
                         else
-                            RetainRow(retainedRows, retainedFields, line, fields, selection, count);
+                            RetainRow(retainedRows, retainedFields, rawLine, line, fields, selection, count);
                         rows++;
                         if (rows == maxRows)
                             break;
@@ -77,6 +126,7 @@ namespace NumSharp.IO
                 }
                 if (!source.TryReadLine(out ReadOnlyMemory<char> next))
                     break;
+                rawLine = next;
                 line = splitter.Split(next.Span, fields);
                 lineNumber++;
             }
@@ -96,6 +146,9 @@ namespace NumSharp.IO
             }
             else
             {
+                if (records is not null || RequiresRecordResult(descr, columns, outputNames))
+                    return ConvertRecordRows(scope, records, descr, outputNames, columns, rows, retainedRows,
+                        retainedFields, loose, useMask, byteConverters, unpack, ndmin, defaultFormat);
                 (data, mask) = ConvertRows(descr, columns, rows, retainedRows, retainedFields, loose, useMask, byteConverters);
             }
 
@@ -118,17 +171,18 @@ namespace NumSharp.IO
                 NDScalarType scalar => np.dtype(scalar),
                 _ => throw new TypeError(string.Create(CultureInfo.InvariantCulture, $"Cannot interpret '{dtype}' as a data type"))
             };
-            return descr is null || descr.isnative ? descr : descr.Meta.ensure_canonical(descr);
+            return descr is null || descr.isnative || descr.RecordLayout is not null ? descr : descr.Meta.ensure_canonical(descr);
         }
 
-        private static int[] SelectColumns(object usecols, int length)
+        private static int[] SelectColumns(object usecols, int length, string[] names)
         {
             int[] selected = usecols switch
             {
                 null => null,
                 int index => new[] { index },
                 IEnumerable<int> indices => new List<int>(indices).ToArray(),
-                string => throw new NotSupportedException("genfromtxt named columns require structured dtypes."),
+                string namesList => DecodeColumns(namesList.Split(','), names),
+                IEnumerable<object> sequence => DecodeColumns(sequence, names),
                 _ => throw new TypeError("usecols must be an integer or a sequence of integers.")
             };
             if (selected is null || selected.Length == 0)
@@ -136,6 +190,26 @@ namespace NumSharp.IO
             for (int i = 0; i < selected.Length; i++)
                 selected[i] = Normalize(selected[i], length);
             return selected;
+        }
+
+        private static int[] DecodeColumns(IEnumerable<object> request, string[] names)
+        {
+            List<int> columns = new();
+            foreach (object value in request)
+            {
+                if (value is int index)
+                    columns.Add(index);
+                else if (value is string name && names is not null)
+                {
+                    int match = Array.IndexOf(names, name.Trim());
+                    if (match < 0)
+                        throw new ValueError($"'{name.Trim()}' is not in list");
+                    columns.Add(match);
+                }
+                else
+                    throw new TypeError("usecols names require named columns");
+            }
+            return columns.ToArray();
         }
 
         private static int Normalize(int index, int length) => index < 0 ? index + length : index;
@@ -188,12 +262,31 @@ namespace NumSharp.IO
             return true;
         }
 
-        private static void RetainRow(List<string> rows, List<Range> ranges, ReadOnlySpan<char> line,
+        private static void RetainRow(List<string> rows, List<Range> ranges, ReadOnlyMemory<char> raw, ReadOnlySpan<char> line,
             List<Range> fields, int[] selection, int count)
         {
-            rows.Add(line.ToString());
+            // A string-backed source can be retained as-is. Readers over pooled or reusable char buffers need a copy.
+            int start = 0;
+            if (MemoryMarshal.TryGetString(raw, out string original, out int origin, out _) &&
+                raw.Span.Overlaps(line, out int slice))
+            {
+                rows.Add(original);
+                start = origin + slice;
+            }
+            else
+            {
+                rows.Add(line.ToString());
+            }
             for (int col = 0; col < count; col++)
-                ranges.Add(GetField(fields, selection, col));
+            {
+                Range field = GetField(fields, selection, col);
+                if (start != 0)
+                {
+                    (int offset, int length) = field.GetOffsetAndLength(line.Length);
+                    field = new Range(start + offset, start + offset + length);
+                }
+                ranges.Add(field);
+            }
         }
 
         private static int ValidateRows(List<(long Line, int Fields)> invalid, int rows, int count,

@@ -2202,7 +2202,9 @@ namespace NumSharp
         {
             if (dim == shape.Length) // scalar leaf: null when masked, else the boxed element
             {
-                object v = (mask is not null && mask.GetAtIndex<bool>(flat)) ? null : data.GetAtIndex(flat);
+                object v = mask?.dtype.RecordLayout is not null
+                    ? ApplyFieldMask(data.GetAtIndex(flat), mask.GetAtIndex(flat))
+                    : (mask is not null && mask.GetAtIndex<bool>(flat)) ? null : data.GetAtIndex(flat);
                 flat++;
                 return v;
             }
@@ -2210,6 +2212,17 @@ namespace NumSharp
             for (long i = 0; i < shape[dim]; i++)
                 arr[i] = BuildNestedRec(data, mask, shape, dim + 1, ref flat);
             return arr;
+        }
+
+        private static object ApplyFieldMask(object value, object mask)
+        {
+            if (mask is bool hidden)
+                return hidden ? null : value;
+            object[] fields = (object[])value;
+            object[] flags = (object[])mask;
+            for (int i = 0; i < fields.Length; i++)
+                fields[i] = ApplyFieldMask(fields[i], flags[i]);
+            return fields;
         }
 
         /// <summary>

@@ -2838,11 +2838,59 @@ def gen_record_io():
         emit("records", "fromregex", name, [], {"text": text, "regexp": regexp, "dtype": dtype, "binary": binary}, "text", fromregex)
 
 
+def gen_genfromtxt_records():
+    from numpy.lib.format import dtype_to_descr
+    from numpy.ma import MaskedArray
+
+    def describe(result):
+        if isinstance(result, list):
+            return ";".join(describe(column) for column in result)
+        if isinstance(result, MaskedArray):
+            return describe(result.data) + "/" + describe(result.mask)
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    def call(name, lines, **kwargs):
+        params = dict(kwargs, lines=lines, converter_cols=(), delimiter=",")
+        emit("records", "genfromtxt.records", name, [], params, "text",
+             lambda _: describe(np.genfromtxt(lines, delimiter=",", **kwargs)))
+
+    lines = ["# A Name,Values,flag", "12,1.5,True", "9,,False"]
+    for ndmin in (0, 1, 2):
+        for usemask in (False, True):
+            call(f"header:{ndmin}:mask={usemask}", lines, dtype=None, names=True, ndmin=ndmin, usemask=usemask)
+            call(f"packed:{ndmin}:mask={usemask}", ["1,2.5", "3,4.0"], dtype="i1,>f8", ndmin=ndmin, usemask=usemask)
+            call(f"unpack:{ndmin}:mask={usemask}", lines, dtype=None, names=True, ndmin=ndmin, usemask=usemask, unpack=True)
+            call(f"single:{ndmin}:mask={usemask}", ["value", "12"], dtype=None, names=True, ndmin=ndmin, usemask=usemask, unpack=True)
+
+    call("fill:selected", ["id,cost,name", "12,1.5,abc", "9,,aa"], dtype=None, names=True,
+         usecols=["name", "cost"], usemask=True, filling_values={"cost": -1})
+    call("names:cleanup", ["1,2.5,9,abc", "2,3.5,8,de"], dtype=None, names=["i d", "co!st", "file", "FiLe"],
+         case_sensitive="lower", excludelist=["cost"], replace_space="_")
+    call("inferred", ["3,4.3,a", "-2,-0.2,abc"], dtype=None)
+    call("header-only", ["id,score"], dtype=None, names=True, usemask=True)
+    call("no-header", [], dtype=None, names=True)
+    call("short-names", ["1,2", "3,4"], dtype=None, names=["one"])
+    call("partial-dtype-names", ["1,x", "2,y"], dtype="i4,f8", names=["one"])
+    call("keep-descriptor-order", ["1,2", "3,4"], dtype="i4,f8", names=["a", "b"], usecols=["b", "a"])
+    call("legacy-bytes", ["1,é,a", "2,a,b"], dtype=None, encoding="bytes")
+    call("legacy-unicode", ["1,é,μ", "2,a,b"], dtype=None, encoding="bytes")
+    call("empty-typed", [], dtype="f8", names=["a", "b"], usemask=True)
+    call("reserved-name", ["1,2,3"], dtype=None, names=["", "f0", "c"])
+    call("duplicate-name", ["1,2,3"], dtype=None, names=["x", "x", "x_1"])
+    call("typed-duplicate-name", ["1,2,3"], dtype="f8", names=["x", "x", "x_1"])
+    call("opaque-field", ["abc,1", "é,2"], dtype="V4,i1")
+    call("header-multiple-comments", ["prefix # heading,value # tail,end", "1,2,3"], dtype=None, names=True)
+    call("default-format-existing", ["1,2"], dtype="i4,f8", defaultfmt="col_%02d")
+    call("default-format-explicit", ["1,abc"], dtype=None, names=["", "word"], defaultfmt="col_%02d")
+    call("typed-short-names", ["1,2,3"], dtype="f8", names=["a", "b"])
+    call("typed-long-names", ["1,2,3"], dtype="f8", names=["a", "b", "c", "d"])
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
             gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs,
-            gen_business_days, gen_record_io]
+            gen_business_days, gen_record_io, gen_genfromtxt_records]
 
 
 def main():

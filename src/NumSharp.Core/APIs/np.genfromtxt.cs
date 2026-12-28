@@ -17,9 +17,12 @@ namespace NumSharp
         /// <param name="converters">A dictionary mapping file columns to <see cref="Func{String,Object}"/>.</param>
         /// <param name="missing_values">Additional markers for the mask, specified globally or by column.</param>
         /// <param name="filling_values">Fallback values for fields the converter cannot parse, globally or by column.</param>
-        /// <param name="usecols">A column or sequence of columns to read. Negative indices count from the end.</param>
+        /// <param name="usecols">A column or sequence of columns to read by index or name. Negative indices count from the end.</param>
+        /// <param name="names">True reads the first relevant line as the header. A string or sequence supplies field names.</param>
+        /// <param name="unpack">Returns separate field arrays for structured data. Native fields can share their record buffer
+        /// when the byte strides fit the field width. Other fields are copied using the native scalar byte order.</param>
         /// <param name="usemask">Return an <see cref="NDMaskedArray"/> carrying a mask for missing fields.</param>
-        /// <returns>An <see cref="NDArray"/> or <see cref="NDMaskedArray"/>, according to <paramref name="usemask"/>.</returns>
+        /// <returns>An <see cref="NDArray"/> or <see cref="NDMaskedArray"/>, or an array of fields when unpacking multiple fields.</returns>
         public static object genfromtxt(object fname,
             [Optional, DefaultParameterValue("float64")] object dtype,
             [Optional, DefaultParameterValue("#")] string comments,
@@ -36,9 +39,6 @@ namespace NumSharp
                 throw new ValueError("The keywords 'skip_footer' and 'max_rows' can not be specified at the same time.");
             if (max_rows is < 1)
                 throw new ValueError("'max_rows' must be at least 1.");
-            if (names is not null && names is not false)
-                throw new NotSupportedException("genfromtxt column names require structured dtypes.");
-
             string codec = encoding == "bytes" ? null : encoding;
             using LoadTxtLineReader source = fname switch
             {
@@ -51,7 +51,8 @@ namespace NumSharp
                     $"or an iterator of strings. Got <class '{Backends.Strings.NDPyObject.TypeName(fname)}'> instead.")
             };
             return GenFromTxtReader.Read(source, dtype, new GenFromTxtLineSplitter(delimiter, comments, autostrip),
-                skip_header, skip_footer, converters, missing_values, filling_values, usecols, unpack, usemask,
+                skip_header, skip_footer, converters, missing_values, filling_values, usecols,
+                names, excludelist, deletechars, replace_space, case_sensitive, defaultfmt, unpack, usemask,
                 loose, invalid_raise, max_rows, encoding == "bytes", ndmin);
         }
 

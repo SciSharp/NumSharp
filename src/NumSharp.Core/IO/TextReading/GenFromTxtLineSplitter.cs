@@ -73,6 +73,21 @@ namespace NumSharp.IO
             return line;
         }
 
+        internal ReadOnlySpan<char> SplitHeader(ReadOnlySpan<char> line, List<Range> fields)
+        {
+            if (!string.IsNullOrEmpty(_comments))
+            {
+                int marker = line.IndexOf(_comments.AsSpan(), StringComparison.Ordinal);
+                if (marker >= 0)
+                {
+                    line = line[(marker + _comments.Length)..];
+                    if (line.IndexOf(_comments.AsSpan(), StringComparison.Ordinal) >= 0)
+                        line = line.ToString().Replace(_comments, "", StringComparison.Ordinal).AsSpan();
+                }
+            }
+            return Split(line, fields);
+        }
+
         private void SplitDelimited(ReadOnlySpan<char> line, List<Range> fields)
         {
             int start = 0;

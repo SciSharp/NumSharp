@@ -40,7 +40,7 @@ namespace NumSharp.IO
             Boolean, Integer, Float, Complex, Unicode
         }
 
-        private static Column[] MakeColumns(int count, object missing, object filling, int[] selection)
+        private static Column[] MakeColumns(int count, object missing, object filling, int[] selection, string[] names)
         {
             Column[] columns = new Column[count];
             for (int i = 0; i < count; i++)
@@ -48,12 +48,12 @@ namespace NumSharp.IO
 
             if (missing is byte[] bytes)
                 missing = Encoding.Latin1.GetString(bytes);
-            ApplyColumnOption(columns, missing, selection, true);
-            ApplyColumnOption(columns, filling, selection, false);
+            ApplyColumnOption(columns, missing, selection, names, true);
+            ApplyColumnOption(columns, filling, selection, names, false);
             return columns;
         }
 
-        private static void ApplyColumnOption(Column[] columns, object option, int[] selection, bool missing)
+        private static void ApplyColumnOption(Column[] columns, object option, int[] selection, string[] names, bool missing)
         {
             if (option is null)
                 return;
@@ -67,7 +67,9 @@ namespace NumSharp.IO
                             AddMissing(col, entry.Value);
                         continue;
                     }
-                    int column = OptionColumn(entry.Key, columns.Length, selection, converter: false, assignment: !missing);
+                    int column = OptionColumn(entry.Key, columns.Length, selection, names, converter: false, assignment: !missing);
+                    if (column < 0)
+                        continue;
                     if (missing)
                         AddMissing(columns[column], entry.Value);
                     else
@@ -108,10 +110,15 @@ namespace NumSharp.IO
                 markers.Add(NDPyObject.Str(values));
         }
 
-        private static int OptionColumn(object key, int count, int[] selection, bool converter, bool assignment = false)
+        private static int OptionColumn(object key, int count, int[] selection, string[] names, bool converter, bool assignment = false)
         {
-            if (key is string)
-                throw new NotSupportedException("genfromtxt named columns require structured dtypes.");
+            if (key is string name)
+            {
+                if (names is null)
+                    throw new TypeError("column names are required for a named column option");
+                int named = Array.IndexOf(names, name);
+                return named >= 0 && converter && selection is not null ? Array.IndexOf(selection, named) : named;
+            }
             if (key is not int index)
                 throw new TypeError($"list indices must be integers or slices, not {NDPyObject.TypeName(key)}");
             if (selection is not null)
@@ -127,13 +134,13 @@ namespace NumSharp.IO
         }
 
         private static void SetConverters(Column[] columns, IDictionary converters, int[] selection,
-            ReadOnlySpan<char> first, List<Range> fields, bool byteConverters)
+            ReadOnlySpan<char> first, List<Range> fields, bool byteConverters, string[] names)
         {
             if (converters is null)
                 return;
             foreach (DictionaryEntry entry in converters)
             {
-                int index = OptionColumn(entry.Key, columns.Length, selection, true);
+                int index = OptionColumn(entry.Key, columns.Length, selection, names, true);
                 if (index < 0)
                     continue;
                 if (entry.Value is not Func<string, object> converter)
@@ -144,9 +151,9 @@ namespace NumSharp.IO
                 if (sample is null)
                 {
                     ReadOnlySpan<char> test = default;
-                    if (fields.Count != 0)
+                    if (fields is { Count: > 0 })
                     {
-                        int fileColumn = Normalize((int)entry.Key, fields.Count);
+                        int fileColumn = selection is null ? index : selection[index];
                         if ((uint)fileColumn >= (uint)fields.Count)
                             throw new IndexError("list index out of range");
                         test = first[fields[fileColumn]];
@@ -189,20 +196,28 @@ namespace NumSharp.IO
 
         private static unsafe bool TryInteger(ReadOnlySpan<char> text, NPTypeCode type, out object result)
         {
-            ulong bits;
-            TextParseStatus status = NDTextParse.TryParseText(text, type, (byte*)&bits);
-            result = null;
-            if (status == TextParseStatus.Ok)
+            if (TryIntegerBits(text, type, out ulong bits))
             {
                 result = type == NPTypeCode.Int64 ? (object)unchecked((long)bits) : bits;
                 return true;
             }
+            result = null;
+            return false;
+        }
+
+        private static unsafe bool TryIntegerBits(ReadOnlySpan<char> text, NPTypeCode type, out ulong bits)
+        {
+            ulong parsed;
+            TextParseStatus status = NDTextParse.TryParseText(text, type, (byte*)&parsed);
+            bits = status == TextParseStatus.Ok ? parsed : default;
+            if (status == TextParseStatus.Ok)
+                return true;
             if (status == TextParseStatus.TooLargeForCLong)
                 throw new OverflowError("int too big to convert");
             if (status == TextParseStatus.OutOfBounds)
             {
                 // Re-run only to obtain NumPy's value-dependent error message.
-                NDTextParse.ParseObject(text.ToString(), type, (byte*)&bits);
+                NDTextParse.ParseObject(text.ToString(), type, (byte*)&parsed);
             }
             return false;
         }

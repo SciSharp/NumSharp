@@ -34,6 +34,7 @@
     },
     "keys": {
       "rec.fromarrays": {"ids": ["numpy.rec.fromarrays"], "note": "Structured descriptors and bytes built from columns with different dtypes and layouts."},
+      "genfromtxt.records": {"ids": ["numpy.genfromtxt"], "note": "Structured text inference, field options, descriptors, raw storage and masks."},
       "busdaycalendar": {"ids": ["numpy.busdaycalendar", "numpy.busdaycalendar.weekmask", "numpy.busdaycalendar.holidays"], "note": "The calendar replay checks both the normalized weekday mask and the sorted, filtered holiday array."},
       "errstate": {"ids": ["numpy.errstate"], "note": "Scoped modes over selected float16, float32 and float64 ufuncs, including masks and exact subnormal division."},
       "add": {"ids": ["numpy.add"], "operator_ids": ["numpy.ndarray.__add__"], "function_params": ["dtype"], "note": "OpRegistry.cs replays add as ops[0] + ops[1] (NDArray's operator +, which runs TensorEngine.Add as np.add does), so those contracts also prove ndarray.__add__. A case with params.dtype (the nan_order tier) calls np.add(a, b, dtype=), and case with a numpy.matrix operand calls np.add (OpRegistry.MatrixOperand.cs): those prove numpy.add only."},

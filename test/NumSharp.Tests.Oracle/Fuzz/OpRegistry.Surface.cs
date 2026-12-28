@@ -382,6 +382,12 @@ namespace NumSharp.Tests.Fuzz
                     using NDArray records = np.fromregex((object)stream ?? reader, SurfStr(p, "regexp"), np.dtype(SurfStr(p, "dtype")));
                     return PackedRecordText(records);
                 }
+                case "genfromtxt.records":
+                {
+                    bool mask = p.TryGetValue("usemask", out JsonElement option) && option.GetBoolean();
+                    object result = SurfaceGenFromTxt(p, mask);
+                    return LoadedRecordText(result);
+                }
                 case "geterr":
                 {
                     using IDisposable scope = np.errstate(all: "warn", under: "ignore");
@@ -492,6 +498,27 @@ namespace NumSharp.Tests.Fuzz
         private static string PackedRecordText(NDArray records)
             => PyLiteral.Repr(np.lib.format.dtype_to_descr(records.dtype)) + ":" + PyRepr(records.shape)
                 + ":" + Convert.ToHexString(records.tobytes()).ToLowerInvariant();
+
+        private static string LoadedRecordText(object result)
+        {
+            switch (result)
+            {
+                case NDMaskedArray masked:
+                    using (NDArray values = masked._data)
+                    using (NDArray mask = masked._mask)
+                        return PackedRecordText(values) + "/" + PackedRecordText(mask);
+                case NDArray data:
+                    using (data)
+                        return PackedRecordText(data);
+                case Array columns:
+                    List<string> rendered = new(columns.Length);
+                    foreach (object column in columns)
+                        rendered.Add(LoadedRecordText(column));
+                    return string.Join(";", rendered);
+                default:
+                    throw new InvalidOperationException("Unexpected result from genfromtxt.");
+            }
+        }
 
         private static string ScalarNumericMember(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray operand)
         {
@@ -1087,8 +1114,7 @@ namespace NumSharp.Tests.Fuzz
         {
             object delimiter = p.TryGetValue("delimiter", out JsonElement sep) && sep.ValueKind == JsonValueKind.Array
                 ? ParseIntArray(sep) : Value("delimiter");
-            object usecols = p.TryGetValue("usecols", out JsonElement cols) && cols.ValueKind == JsonValueKind.Array
-                ? ParseIntArray(cols) : Value("usecols");
+            object usecols = Value("usecols");
             Dictionary<int, Func<string, object>> converters = new Dictionary<int, Func<string, object>>();
             foreach (JsonElement column in p["converter_cols"].EnumerateArray())
             {
@@ -1104,12 +1130,17 @@ namespace NumSharp.Tests.Fuzz
                 comments: p.ContainsKey("comments") ? (string)Value("comments") : "#",
                 delimiter: delimiter, skip_header: (int?)Value("skip_header") ?? 0,
                 skip_footer: (int?)Value("skip_footer") ?? 0, converters: converters, missing_values: Value("missing_values"),
-                filling_values: Value("filling_values"), usecols: usecols, autostrip: (bool?)Value("autostrip") ?? false,
+                filling_values: Value("filling_values"), usecols: usecols, names: StringList("names"),
+                excludelist: StringList("excludelist"), deletechars: (string)Value("deletechars"),
+                replace_space: (string)Value("replace_space") ?? "_", defaultfmt: (string)Value("defaultfmt") ?? "f%i",
+                case_sensitive: Value("case_sensitive"), autostrip: (bool?)Value("autostrip") ?? false,
                 unpack: (bool?)Value("unpack") ?? false, usemask: useMask, loose: (bool?)Value("loose") ?? true,
                 invalid_raise: (bool?)Value("invalid_raise") ?? true, max_rows: (int?)Value("max_rows"),
-                ndmin: (int?)Value("ndmin") ?? 0);
+                encoding: (string)Value("encoding"), ndmin: (int?)Value("ndmin") ?? 0);
 
             object Value(string key) => p.TryGetValue(key, out JsonElement value) ? ConvertValue(value) : null;
+            object StringList(string key) => p.TryGetValue(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
+                ? value.EnumerateArray().Select(item => item.GetString()).ToArray() : Value(key);
 
             static object ConvertValue(JsonElement value) => value.ValueKind switch
             {
@@ -1120,7 +1151,8 @@ namespace NumSharp.Tests.Fuzz
                 JsonValueKind.Number => value.TryGetInt32(out int whole) ? (object)whole : value.GetDouble(),
                 JsonValueKind.Array => value.EnumerateArray().Select(ConvertValue).ToArray(),
                 JsonValueKind.Object => value.EnumerateObject().ToDictionary(
-                    pair => int.Parse(pair.Name, CultureInfo.InvariantCulture), pair => ConvertValue(pair.Value)),
+                    pair => int.TryParse(pair.Name, CultureInfo.InvariantCulture, out int index)
+                        ? (object)index : pair.Name, pair => ConvertValue(pair.Value)),
                 _ => throw new NotSupportedException("Unknown genfromtxt oracle argument.")
             };
         }
