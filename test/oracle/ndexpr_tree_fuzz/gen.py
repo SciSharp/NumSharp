@@ -9,7 +9,7 @@ on several internal routes; triage.py sorts the differences.
 Usage:
     python gen.py <seed> <count> <out.jsonl> [std|big]
 
-A fixed seed gives an identical file. One JSON object per line:
+A fixed seed on the same host gives an identical file. One JSON object per line:
     id, expr, operands[...]                       the tree and its operands (layout_catalog.describe descriptors)
     reduce {kind, axis, keepdims, ddof?, weights?} a root reduction over the tree ("average": a second tree, weights)
     out {descriptor, aliasOf?}, where, dtype, order, casting   the call's keywords
@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import numpy as np  # noqa: E402
 from layout_catalog import describe, _FLOAT_POOL, _INT_POOL  # noqa: E402
 import gen_oracle as G  # noqa: E402
+import numpy_pin  # noqa: E402
 
 warnings.simplefilter("ignore")
 np.seterr(all="ignore")
@@ -341,6 +342,19 @@ def finite_in_range(a, target):
     return bool(np.all(re_ > float(info.min) + 1) and np.all(re_ < float(info.max) - 1025))
 
 
+def round_in_range(a, decimals):
+    """Return NumPy's rounded array, or None if the final integer cast is host-dependent."""
+    if decimals < 0 and a.dtype.kind in "iu":
+        # PyArray_Round divides, rounds and multiplies in float64, then casts back.
+        # Check the range before that last conversion, which can vary even by SIMD width.
+        rounded = np.round(a.astype(np.float64), decimals)
+        info = np.iinfo(a.dtype)
+        # The exclusive upper bound, unlike uint64.max, is exact in float64.
+        if np.any(rounded < float(info.min)) or np.any(rounded >= float(int(info.max) + 1)):
+            return None
+    return np.round(a, decimals)
+
+
 class TreeGen:
     """Builds random trees bottom-up over one case's operands, asking NumPy for every node's value as it goes."""
 
@@ -439,7 +453,8 @@ class TreeGen:
             c = self.gen(depth - 1)
             d = rng.choice([1, 2, -1, -2, 3, 0])
             tok = f"round_m{-d}" if d < 0 else f"round_{d}"
-            return Sub(f"{tok}({c.s})", np.round(np.asarray(c.v), d), c.lit)
+            result = round_in_range(np.asarray(c.v), d)
+            return None if result is None else Sub(f"{tok}({c.s})", result, c.lit)
         if kind == "clip":
             x = self.gen(depth - 1, allow_lit=False)
             lo = self.gen(depth - 1)
@@ -493,6 +508,18 @@ def exc(e):
         {type, text}: the Python class name and str(e).
     """
     return {"type": type(e).__name__, "text": str(e)}
+
+
+def reduce_into(values, reduction, natural, out):
+    """Repeat the reduction with out. Only functions without that keyword copy their natural result."""
+    kind = reduction["kind"]
+    if kind in ("average", "count_nonzero"):
+        np.copyto(out, natural, casting="same_kind")
+        return
+    # In particular, _mean sums into out before dividing in place. With float16 out
+    # this rounds the sum before the division.
+    kwargs = {"ddof": reduction["ddof"]} if "ddof" in reduction else {}
+    getattr(np, kind)(values, axis=reduction["axis"], keepdims=reduction["keepdims"], out=out, **kwargs)
 
 
 def gen_case(rng, cid, profile):
@@ -602,7 +629,7 @@ def gen_case(rng, cid, profile):
             if rng.random() < 0.15:
                 ob, ov, _ = mk_view(rng, np.shape(r), np.asarray(r).dtype.name, "small", writeable=True)
                 case["out"] = describe(ob, ov)
-                np.copyto(ov, r, casting="same_kind")
+                reduce_into(root.v, red, rr, ov)
                 case["out_base"] = ob.tobytes().hex()
                 r = ov
         elif feature < 0.52:
@@ -687,6 +714,7 @@ def gen_case(rng, cid, profile):
 
 def main():
     """Write <count> cases for <seed> to <out.jsonl>; a generator failure on one draw is reported and skipped."""
+    numpy_pin.require(np, "ndexpr_tree_fuzz/gen.py")
     seed = int(sys.argv[1])
     count = int(sys.argv[2])
     out = sys.argv[3]
