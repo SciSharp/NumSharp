@@ -46,6 +46,13 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "from_dlpack":
+                    return np.from_dlpack(ops[0], copy: p["copy"].ValueKind == JsonValueKind.Null ? null : p["copy"].GetBoolean());
+                case "ndarray.__dlpack__":
+                {
+                    using NumSharp.Interop.DLPackCapsule capsule = ops[0].__dlpack__();
+                    return np.from_dlpack(capsule);
+                }
                 case "ufunc.add.reduceat":
                 case "ufunc.maximum.accumulate":
                 case "ufunc.minimum.accumulate":
@@ -343,6 +350,7 @@ namespace NumSharp.Tests.Fuzz
                     return Encoding.Latin1.GetString(stream.ToArray());
                 }
                 case "ndarray.device": return ops[0].device;
+                case "ndarray.__dlpack_device__": return ops[0].__dlpack_device__().ToString();
                 case "iinfo.kind": return np.iinfo(SurfStr(p, "dtype")).kind.ToString();
                 case "poly1d.variable":
                 {

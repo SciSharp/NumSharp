@@ -632,6 +632,7 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.load", "npy bytes", f => np.load(f.NpyBytes));
             E(l, "np.load", "npz bytes", f => np.load(f.NpzBytes));
             E(l, "np.load", "npy path", f => np.load(f.NpyPath));
+            E(l, "np.from_dlpack", "CPU view", f => np.from_dlpack(f.M));
             E(l, "np.memmap", "raw read-only mapping", f => np.memmap(f.NpyPath, mode: "r"));
             E(l, "np.load_npy", "bytes", f => np.load_npy(f.NpyBytes));
             E(l, "np.load_npy", "stream", f =>

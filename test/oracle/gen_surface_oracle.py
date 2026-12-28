@@ -2504,9 +2504,30 @@ def gen_ufunc_add_reduceat():
     scan("scalar", [scalar], [0], 0)
 
 
+def gen_dlpack():
+    class CapsuleProducer:
+        def __init__(self, array):
+            self.array = array
+
+        def __dlpack__(self, **kwargs):
+            return self.array.__dlpack__()
+
+    for dt in ALL13:
+        data = values((3, 4), dt, seed=2)
+        for layout, desc in kinds_of(data, ["c", "f", "reversed", "strided_neg", "bcast_offset", "readonly"]):
+            for copy in (None, False, True):
+                emit("dlpack", "from_dlpack", f"{dt}:{layout}:{copy}", [desc], {"copy": copy}, "array",
+                     lambda ops: np.from_dlpack(ops[0], copy=copy))
+            emit("dlpack", "ndarray.__dlpack__", f"{dt}:{layout}", [desc], {}, "array",
+                 lambda ops: np.from_dlpack(CapsuleProducer(ops[0])))
+    _, desc = operand(np.array(1, dtype=np.int64), "c")
+    emit("dlpack", "ndarray.__dlpack_device__", "cpu", [desc], {}, "text",
+         lambda ops: repr(ops[0].__dlpack_device__()))
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat]
+            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack]
 
 
 def write_jsonl(path, cases):
