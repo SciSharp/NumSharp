@@ -60,6 +60,20 @@ namespace NumSharp.Tests.Math
         }
 
         [TestMethod]
+        public void ChecksAllNoncontiguousIndexSlotsBeforeUpdating()
+        {
+            using NDArray data = np.arange(4L);
+            using NDArray baseIndices = np.array(new int[,] { { 0, 0, 2, 0 }, { 1, 0, 9, 0 } });
+            using NDArray indices = baseIndices[":, ::2"];
+            Assert.AreEqual("index 9 is out of bounds for axis 0 with size 4", Assert.ThrowsExactly<IndexError>(
+                () => np.ufunc.add.at(data, indices, 5L)).Message);
+            CollectionAssert.AreEqual(new long[] { 0, 1, 2, 3 }, data.ToArray<long>());
+            baseIndices[1, 2] = 3;
+            np.ufunc.add.at(data, indices, 5L);
+            CollectionAssert.AreEqual(new long[] { 5, 6, 7, 8 }, data.ToArray<long>());
+        }
+
+        [TestMethod]
         public void ASequenceInsideTheIndexTupleSelectsAnAdvancedAxis()
         {
             using NDArray data = np.arange(4L);

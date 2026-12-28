@@ -205,16 +205,13 @@ namespace NumSharp.Backends.Iteration
 
             // MapIter's bounds check uses KEEPORDER before the C-order update pass.
             using NDIterRef iter = NDIterRef.New(indices, NDIterGlobalFlags.EXTERNAL_LOOP);
-            void** data = iter.GetDataPtrArray();
-            long* stridePtr = iter.GetInnerStrideArray();
-            long* count = iter.GetInnerLoopSizePtr();
             NPTypeCode code = indices.typecode;
-            do
+            iter.ForEach((void** data, long* byteStrides, long count, void* _) =>
             {
                 byte* start = (byte*)data[0];
-                for (long i = 0; i < *count; i++)
-                    CheckIndexBounds(ReadIndex(start + i * stridePtr[0], code), length, axis);
-            } while (iter.Iternext());
+                for (long i = 0; i < count; i++)
+                    CheckIndexBounds(ReadIndex(start + i * byteStrides[0], code), length, axis);
+            });
         }
 
         private static void ValidateIndexBoundsLinear<T>(NDArray indices, long stride, long length, int axis)
