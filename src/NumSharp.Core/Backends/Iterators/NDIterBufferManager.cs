@@ -904,6 +904,8 @@ namespace NumSharp.Backends.Iteration
                 case NPTypeCode.Int32: StridedRun<int>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.UInt32: StridedRun<uint>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.Int64: StridedRun<long>(src, srcStride, dst, dstStride, count); break;
+                case NPTypeCode.DateTime64:
+                case NPTypeCode.TimeDelta64: StridedRun<long>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.UInt64: StridedRun<ulong>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.Char: StridedRun<char>(src, srcStride, dst, dstStride, count); break;
                 case NPTypeCode.Half: StridedRun<Half>(src, srcStride, dst, dstStride, count); break;

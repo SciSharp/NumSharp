@@ -282,8 +282,8 @@ namespace NumSharp.Tests.Documentation
             np.dtype("U32").itemsize.Should().Be(128);
             np.dtype("10S").itemsize.Should().Be(10);
             np.dtype("32U").itemsize.Should().Be(128);
-            Action datetime = () => np.zeros(new Shape(3), np.dtype("M8[s]"));
-            datetime.Should().Throw<NotSupportedException>();
+            using NDArray datetime = np.zeros(new Shape(3), np.dtype("M8[s]"));
+            datetime.dtype.Should().Be(np.dtype("M8[s]"));
         }
 
         /// <summary>The "Common Patterns" snippets: a text template's full descriptor keeps its width through

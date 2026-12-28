@@ -136,6 +136,8 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: return *((float*)Address + off);
                 case NPTypeCode.Decimal: return *((decimal*)Address + off);
                 case NPTypeCode.Complex64: return *((Complex64*)Address + off);
+                case NPTypeCode.DateTime64: return *((DateTime64Value*)Address + off);
+                case NPTypeCode.TimeDelta64: return *((TimeDelta64Value*)Address + off);
                 case NPTypeCode.Complex: return *((System.Numerics.Complex*)Address + off);
                 // A string element decodes to its C# value through its slice: string for U, byte[] for S, string or the NA
                 // object for StringDType (the slice of either layout implements IArraySlice.GetIndex(long)).

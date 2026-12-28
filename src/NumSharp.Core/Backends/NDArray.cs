@@ -939,8 +939,8 @@ namespace NumSharp
         ///     (and the order) requirement is already satisfied, the input array itself is returned instead of a copy; when a
         ///     conversion is needed a new array is still allocated and the input is never modified (NumPy semantics).</param>
         /// <returns>An <see cref="NDArray"/> of given <paramref name="dtype"/> with the requested layout.</returns>
-        /// <exception cref="NotSupportedException">The descriptor's class has no storage lane yet (a datetime64/timedelta64
-        ///     descriptor before Stage C), or <paramref name="casting"/> is 'same_value' for a numeric cast between two storage
+        /// <exception cref="NotSupportedException">The descriptor's class has no storage lane, or
+        ///     <paramref name="casting"/> is 'same_value' for a numeric cast between two storage
         ///     types (NumSharp has no value-checking cast loop yet; a cast within one storage type changes no value and runs).</exception>
         /// <exception cref="ValueError">An unknown <paramref name="order"/> (<c>order must be one of 'C', 'F', 'A', or 'K' (got
         ///     '…')</c>), then an unknown <paramref name="casting"/> name (<c>casting must be one of 'no', 'equiv', 'safe',
@@ -958,6 +958,8 @@ namespace NumSharp
             // NumPy's astype(None): PyArray_DescrConverter reads None as the default descriptor, float64 (the same rule
             // np.dtype(None) follows), so a null dtype is a cast to float64, not an error.
             dtype ??= np.DefaultTypeDescr;
+            if (this.dtype.Meta is DatetimeDTypeMeta || dtype.Meta is DatetimeDTypeMeta)
+                return Backends.Temporal.TemporalCasting.AsType(this, dtype, order, casting, copy);
             // A fixed-width string carries its width on the DESCRIPTOR (<U5), which the type-code cast below cannot
             // express: a string array or a string target takes NumPy's array_astype over descriptors (adapt an unsized
             // 'U' / 'S' to the array, the copy=False view shortcut, the casting rule, then the string copy route).
@@ -1212,7 +1214,9 @@ namespace NumSharp
                 // (a.view(np.longdouble) of a float64 array is 'g', and the 'g' array's view(np.float64) is float64). The
                 // alias is a new storage object, so labelling it leaves this array's dtype alone.
                 var alias = Storage.Alias();
-                if (dtype.Meta is LegacyBuiltinDTypeMeta builtin && !ReferenceEquals(builtin, Storage.Descr?.Meta))
+                if (dtype.Meta is DatetimeDTypeMeta)
+                    alias.SetLaneDescr(dtype);
+                else if (dtype.Meta is LegacyBuiltinDTypeMeta builtin && !ReferenceEquals(builtin, Storage.Descr?.Meta))
                     alias.SetLaneDescr(builtin.singleton);
                 return WrapStorageView(alias, subok);
             }

@@ -987,18 +987,22 @@ namespace NumSharp
             if (HoldsPythonObjects(array))
                 return ArrayFromPythonList(array, dtype, ndmin, order);
             Type arrType = array.ResolveElementType();
-            // Typed arrays use the ndarray cast for strings and for conversions involving complex64.
+            // Typed arrays use the ndarray cast when the descriptor controls the conversion.
             bool complex64Cast = dtype is not null && !dtype.Equals(arrType)
                 && (arrType == typeof(Complex64) || dtype.typecode == NPTypeCode.Complex64);
-            if (Backends.Strings.NDStringStorage.IsString(dtype) || complex64Cast)
+            bool temporalCast = dtype is not null && (dtype.Meta is DatetimeDTypeMeta
+                || arrType == typeof(DateTime64Value) || arrType == typeof(TimeDelta64Value));
+            if (Backends.Strings.NDStringStorage.IsString(dtype) || complex64Cast || temporalCast)
             {
-                using NDArray source = np.array(array, null, 0, copy: !complex64Cast, order);
+                using NDArray source = np.array(array, null, 0, copy: !(complex64Cast || temporalCast), order);
+                if (temporalCast && dtype.Meta is DatetimeDTypeMeta && dtype.typecode == source.typecode)
+                {
+                    source.Storage.AdoptLaneSharingDescr(dtype);
+                    NDArray raw = NDIter.CopyAs(dtype, source, 'K');
+                    return RaiseArrayMinimumRank(raw, ndmin);
+                }
                 NDArray cast = source.astype(dtype, copy: true, order: 'K', casting: "unsafe");
-                if (ndmin <= cast.ndim)
-                    return cast;
-                NDArray raised = AtLeastNdView(cast, ndmin);
-                cast.Dispose();
-                return raised;
+                return RaiseArrayMinimumRank(cast, ndmin);
             }
 
             // A jagged array is NumPy's nested lists: its shape is NumPy's discovery, every child checked (a ragged one is
@@ -1422,6 +1426,7 @@ namespace NumSharp
                 using (arr)
                     return arr.astype(dtype);
             }
+            arr.Storage.AdoptLaneSharingDescr(dtype);
             return arr;
         }
 
@@ -1443,7 +1448,16 @@ namespace NumSharp
                 using (arr)
                     return arr.astype(dtype);
             }
+            arr.Storage.AdoptLaneSharingDescr(dtype);
             return arr;
+        }
+
+        private static NDArray RaiseArrayMinimumRank(NDArray value, int ndmin)
+        {
+            if (ndmin <= value.ndim)
+                return value;
+            using (value)
+                return AtLeastNdView(value, ndmin);
         }
 
         /// <summary>

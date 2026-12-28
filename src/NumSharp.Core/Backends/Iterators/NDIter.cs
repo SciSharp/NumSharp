@@ -5046,6 +5046,13 @@ namespace NumSharp.Backends.Iteration
             if (dst is null) throw new ArgumentNullException(nameof(dst));
             if (src is null) throw new ArgumentNullException(nameof(src));
 
+            if (dst.Descr?.Meta is DatetimeDTypeMeta && dst.TypeCode == src.TypeCode
+                && dst.Descr.DatetimeMetadata != src.Descr.DatetimeMetadata)
+            {
+                Temporal.TemporalCasting.CopyUnits(dst, src, null);
+                return;
+            }
+
             // Fixed-width strings have no element kernel: the string route copies their bytes through uint8 / uint32
             // UNIT VIEWS (one extra trailing axis of characters) by calling back into this method, so broadcasting,
             // layouts, the overlap guard and the SIMD kernels below are the numeric ones.

@@ -81,7 +81,7 @@ namespace NumSharp.Tests.Backends.Unmanaged
         {
             var union = typeof(UnmanagedStorage).GetNestedType("TypedSlices", BindingFlags.NonPublic);
             union.Should().NotBeNull("UnmanagedStorage must carry the typed-slice union");
-            union!.GetFields(BindingFlags.Public | BindingFlags.Instance).Length.Should().Be(16, "one lane per supported dtype");
+            union!.GetFields(BindingFlags.Public | BindingFlags.Instance).Length.Should().Be(18, "one lane per supported dtype");
 
             // Every lane overlaps at offset 0, so the union is exactly one ArraySlice wide.
             if (IntPtr.Size == 8)

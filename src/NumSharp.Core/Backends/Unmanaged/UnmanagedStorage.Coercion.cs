@@ -54,7 +54,7 @@ namespace NumSharp.Backends
             // The text lane (a fixed-width string class or StringDType) stores the value through its class's setitem: NumPy's
             // PyArray_Pack (its str() or its encoding, the NA object, coerce=False's refusal), never IConvertible. The numeric
             // lanes keep NDArray.Scalar's documented C# conversion below.
-            if (dtype.typecode == NPTypeCode.String)
+            if (dtype.typecode == NPTypeCode.String || dtype.Meta is DatetimeDTypeMeta)
                 return FromAnyScalar(value, dtype);
             return new NDArray(UnmanagedStorage.Scalar(value, dtype.GetTypeCode()));
         }
@@ -71,7 +71,7 @@ namespace NumSharp.Backends
         internal static NDArray ScalarFromObject(object value)
         {
             // Text values are 0-d fixed-width strings: a string is U (np.array('ab')), a byte[] is S (np.array(b'ab')).
-            if (value is string || value is byte[])
+            if (value is string or byte[] or DateTime64Value or TimeDelta64Value)
                 return FromAnyScalar(value, null);
             return new NDArray(UnmanagedStorage.Scalar(value));
         }
@@ -134,6 +134,8 @@ namespace NumSharp.Backends
                 sbyte or byte or short or ushort or int or uint or long or ulong or BigInteger => DTypeRegistry.PyLong,
                 float or double => DTypeRegistry.PyFloat,
                 Complex64 => DTypeRegistry.Complex64,
+                DateTime64Value => DTypeRegistry.DateTime64,
+                TimeDelta64Value => DTypeRegistry.TimeDelta64,
                 Complex => DTypeRegistry.PyComplex,
                 Half => DTypeRegistry.FromTypeCode(NPTypeCode.Half),
                 decimal => DTypeRegistry.FromTypeCode(NPTypeCode.Decimal),
@@ -239,6 +241,8 @@ namespace NumSharp.Backends
 	                case NPTypeCode.Single: return NDArray.FromJaggedArray<float>(array);
 	                case NPTypeCode.Decimal: return NDArray.FromJaggedArray<decimal>(array);
 	                case NPTypeCode.Complex64: return NDArray.FromJaggedArray<Complex64>(array);
+	                case NPTypeCode.DateTime64: return NDArray.FromJaggedArray<DateTime64Value>(array);
+	                case NPTypeCode.TimeDelta64: return NDArray.FromJaggedArray<TimeDelta64Value>(array);
 	                case NPTypeCode.Complex: return NDArray.FromJaggedArray<System.Numerics.Complex>(array);
 	                default:
 		                throw new NotSupportedException();
@@ -270,6 +274,8 @@ namespace NumSharp.Backends
 	                case NPTypeCode.Single: return NDArray.FromMultiDimArray<float>(array);
 	                case NPTypeCode.Decimal: return NDArray.FromMultiDimArray<decimal>(array);
 	                case NPTypeCode.Complex64: return NDArray.FromMultiDimArray<Complex64>(array);
+	                case NPTypeCode.DateTime64: return NDArray.FromMultiDimArray<DateTime64Value>(array);
+	                case NPTypeCode.TimeDelta64: return NDArray.FromMultiDimArray<TimeDelta64Value>(array);
 	                case NPTypeCode.Complex: return NDArray.FromMultiDimArray<System.Numerics.Complex>(array);
 	                default:
 		                throw new NotSupportedException();

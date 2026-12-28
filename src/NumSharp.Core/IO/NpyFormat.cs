@@ -275,7 +275,7 @@ namespace NumSharp.IO
         {
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
-            if (dtype.Meta is StringDTypeMeta)
+            if (dtype.Meta is StringDTypeMeta or DatetimeDTypeMeta)
                 return dtype.isnative ? dtype.str : dtype.newbyteorder("=").str;
             if (dtype.Meta is VStringDTypeMeta)
                 return "|O";
@@ -348,12 +348,13 @@ namespace NumSharp.IO
                 return new DtypeInfo(NPTypeCode.Empty, 0, 1, littleEndian, hasObject: true);
 
             // datetime64/timedelta64 carry a unit suffix, e.g. '<M8[ns]'.
-            if (kind == 'M' || kind == 'm')
+            if (kind is 'M' or 'm')
             {
-                string full = kind == 'M' ? "datetime64" : "timedelta64";
-                throw new NotSupportedException(
-                    $"{full} ('{s}') is not supported by NumSharp — it has no .NET analog yet. " +
-                    "Convert to an integer count of units in NumPy before saving.");
+                if (rest.Length == 0 || rest[0] != '8' || (rest.Length > 1 && rest[1] != '['))
+                    throw new FormatException($"descr is not a valid dtype descriptor: {PyLiteral.Repr(descr)}");
+                DatetimeDTypeMeta time = kind == 'M' ? DTypeRegistry.DateTime64 : DTypeRegistry.TimeDelta64;
+                DType native = time.Descr(DatetimeMetaData.Parse(rest.Substring(1)));
+                return new DtypeInfo(time.TypeCode, sizeof(long), sizeof(long), littleEndian, descr: native);
             }
 
             // A fixed-width string: '|S5' holds 5 bytes per element, '<U3' 3 UCS-4 code points (12 bytes) whose byte

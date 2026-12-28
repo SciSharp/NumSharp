@@ -236,6 +236,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Single: return new ArraySlice<float>(UnmanagedMemoryBlock<float>.FromArray(copy ? (float[])arr.Clone() : (float[])arr));
                 case NPTypeCode.Decimal: return new ArraySlice<decimal>(UnmanagedMemoryBlock<decimal>.FromArray(copy ? (decimal[])arr.Clone() : (decimal[])arr));
                 case NPTypeCode.Complex64: return FromArray((Complex64[])arr, copy);
+                case NPTypeCode.DateTime64: return FromArray((DateTime64Value[])arr, copy);
+                case NPTypeCode.TimeDelta64: return FromArray((TimeDelta64Value[])arr, copy);
                 case NPTypeCode.Complex: return new ArraySlice<Complex>(UnmanagedMemoryBlock<Complex>.FromArray(copy ? (Complex[])arr.Clone() : (Complex[])arr));
                 default:
                     throw new NotSupportedException();
@@ -275,6 +277,8 @@ namespace NumSharp.Backends.Unmanaged
                     case NPTypeCode.Single: return new ArraySlice<float>(copy ? ((UnmanagedMemoryBlock<float>)block).Clone() : (UnmanagedMemoryBlock<float>)block);
                     case NPTypeCode.Decimal: return new ArraySlice<decimal>(copy ? ((UnmanagedMemoryBlock<decimal>)block).Clone() : (UnmanagedMemoryBlock<decimal>)block);
                     case NPTypeCode.Complex64: return new ArraySlice<Complex64>(copy ? ((UnmanagedMemoryBlock<Complex64>)block).Clone() : (UnmanagedMemoryBlock<Complex64>)block);
+                    case NPTypeCode.DateTime64: return new ArraySlice<DateTime64Value>(copy ? ((UnmanagedMemoryBlock<DateTime64Value>)block).Clone() : (UnmanagedMemoryBlock<DateTime64Value>)block);
+                    case NPTypeCode.TimeDelta64: return new ArraySlice<TimeDelta64Value>(copy ? ((UnmanagedMemoryBlock<TimeDelta64Value>)block).Clone() : (UnmanagedMemoryBlock<TimeDelta64Value>)block);
                     case NPTypeCode.Complex: return new ArraySlice<Complex>(copy ? ((UnmanagedMemoryBlock<Complex>)block).Clone() : (UnmanagedMemoryBlock<Complex>)block);
                     default:
                         throw new NotSupportedException();
@@ -358,6 +362,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Single: return new ArraySlice<float>(new UnmanagedMemoryBlock<float>(count));
                 case NPTypeCode.Decimal: return new ArraySlice<decimal>(new UnmanagedMemoryBlock<decimal>(count));
                 case NPTypeCode.Complex64: return new ArraySlice<Complex64>(new UnmanagedMemoryBlock<Complex64>(count));
+                case NPTypeCode.DateTime64: return new ArraySlice<DateTime64Value>(new UnmanagedMemoryBlock<DateTime64Value>(count));
+                case NPTypeCode.TimeDelta64: return new ArraySlice<TimeDelta64Value>(new UnmanagedMemoryBlock<TimeDelta64Value>(count));
                 case NPTypeCode.Complex: return new ArraySlice<Complex>(new UnmanagedMemoryBlock<Complex>(count));
                 default:
                     throw new NotSupportedException();
@@ -389,6 +395,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Single: return new ArraySlice<float>(UnmanagedMemoryBlock<float>.AllocateZeroed(count));
                 case NPTypeCode.Decimal: return new ArraySlice<decimal>(UnmanagedMemoryBlock<decimal>.AllocateZeroed(count));
                 case NPTypeCode.Complex64: return new ArraySlice<Complex64>(UnmanagedMemoryBlock<Complex64>.AllocateZeroed(count));
+                case NPTypeCode.DateTime64: return new ArraySlice<DateTime64Value>(UnmanagedMemoryBlock<DateTime64Value>.AllocateZeroed(count));
+                case NPTypeCode.TimeDelta64: return new ArraySlice<TimeDelta64Value>(UnmanagedMemoryBlock<TimeDelta64Value>.AllocateZeroed(count));
                 case NPTypeCode.Complex: return new ArraySlice<Complex>(UnmanagedMemoryBlock<Complex>.AllocateZeroed(count));
                 default:
                     throw new NotSupportedException();
@@ -441,6 +449,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Single: return new ArraySlice<float>(new UnmanagedMemoryBlock<float>(count));
                 case NPTypeCode.Decimal: return new ArraySlice<decimal>(new UnmanagedMemoryBlock<decimal>(count));
                 case NPTypeCode.Complex64: return new ArraySlice<Complex64>(new UnmanagedMemoryBlock<Complex64>(count));
+                case NPTypeCode.DateTime64: return new ArraySlice<DateTime64Value>(new UnmanagedMemoryBlock<DateTime64Value>(count));
+                case NPTypeCode.TimeDelta64: return new ArraySlice<TimeDelta64Value>(new UnmanagedMemoryBlock<TimeDelta64Value>(count));
                 case NPTypeCode.Complex: return new ArraySlice<Complex>(new UnmanagedMemoryBlock<Complex>(count));
                 default:
                     throw new NotSupportedException();
@@ -472,6 +482,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Single: return new ArraySlice<float>(UnmanagedMemoryBlock<float>.AllocateZeroed(count));
                 case NPTypeCode.Decimal: return new ArraySlice<decimal>(UnmanagedMemoryBlock<decimal>.AllocateZeroed(count));
                 case NPTypeCode.Complex64: return new ArraySlice<Complex64>(UnmanagedMemoryBlock<Complex64>.AllocateZeroed(count));
+                case NPTypeCode.DateTime64: return new ArraySlice<DateTime64Value>(UnmanagedMemoryBlock<DateTime64Value>.AllocateZeroed(count));
+                case NPTypeCode.TimeDelta64: return new ArraySlice<TimeDelta64Value>(UnmanagedMemoryBlock<TimeDelta64Value>.AllocateZeroed(count));
                 case NPTypeCode.Complex: return new ArraySlice<Complex>(UnmanagedMemoryBlock<Complex>.AllocateZeroed(count));
                 default:
                     throw new NotSupportedException();
@@ -600,6 +612,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Double: return new ArraySlice<double>(new UnmanagedMemoryBlock<double>((double*)address, count, release));
                 case NPTypeCode.Decimal: return new ArraySlice<decimal>(new UnmanagedMemoryBlock<decimal>((decimal*)address, count, release));
                 case NPTypeCode.Complex64: return new ArraySlice<Complex64>(new UnmanagedMemoryBlock<Complex64>((Complex64*)address, count, release));
+                case NPTypeCode.DateTime64: return new ArraySlice<DateTime64Value>(new UnmanagedMemoryBlock<DateTime64Value>((DateTime64Value*)address, count, release));
+                case NPTypeCode.TimeDelta64: return new ArraySlice<TimeDelta64Value>(new UnmanagedMemoryBlock<TimeDelta64Value>((TimeDelta64Value*)address, count, release));
                 case NPTypeCode.Complex: return new ArraySlice<Complex>(new UnmanagedMemoryBlock<Complex>((Complex*)address, count, release));
                 default:
                     throw new NotSupportedException($"{typeCode} is not a storage type.");
@@ -641,6 +655,8 @@ namespace NumSharp.Backends.Unmanaged
                 case NPTypeCode.Double: return WrapShared<double>(address, count, arcOwner);
                 case NPTypeCode.Decimal: return WrapShared<decimal>(address, count, arcOwner);
                 case NPTypeCode.Complex64: return WrapShared<Complex64>(address, count, arcOwner);
+                case NPTypeCode.DateTime64: return WrapShared<DateTime64Value>(address, count, arcOwner);
+                case NPTypeCode.TimeDelta64: return WrapShared<TimeDelta64Value>(address, count, arcOwner);
                 case NPTypeCode.Complex: return WrapShared<Complex>(address, count, arcOwner);
                 default:
                     throw new NotSupportedException($"{typeCode} is not a storage type.");

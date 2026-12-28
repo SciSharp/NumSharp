@@ -127,32 +127,11 @@ namespace NumSharp
 
         // ---- Group 1: dtypes that need a storage lane of their own ----
 
-        // /// <summary>
-        // ///     NumPy's <c>datetime64</c> (<c>NPY_DATETIME</c> = 21, character <c>'M'</c>): an int64 count of ticks since
-        // ///     1970-01-01T00:00, the tick unit and its multiple held by the descriptor (<c>M8[ns]</c>, <c>M8[5s]</c>);
-        // ///     <see cref="long.MinValue"/> is NaT.
-        // /// </summary>
-        // /// <remarks>
-        // ///     Stage C of docs/plans/dtype-system.md (NumPy's semantics: docs/plans/datetime64.md). Until then the
-        // ///     <c>DateTime64DType</c> class has no storage (its TypeCode is <see cref="NPTypeCode.Empty"/>): its
-        // ///     descriptors parse, print, promote and cast-check, and no array holds one. The value is not
-        // ///     <see cref="TypeCode.DateTime"/> (16, taken by <see cref="NPTypeCode.Half"/>): <see cref="System.DateTime"/>
-        // ///     keeps mapping to <see cref="NPTypeCode.Empty"/>, and <see cref="NumSharp.DateTime64"/> counts .NET's
-        // ///     100 ns ticks since 0001-01-01, not NumPy's units.
-        // /// </remarks>
-        // DateTime64 = 19, // 0x00000013
+        /// <summary>NumPy datetime64, with the unit attached to the dtype.</summary>
+        DateTime64 = 19,
 
-        // /// <summary>
-        // ///     NumPy's <c>timedelta64</c> (<c>NPY_TIMEDELTA</c> = 22, character <c>'m'</c>): an int64 count of ticks of
-        // ///     the descriptor's unit (<c>m8[ms]</c>); <see cref="long.MinValue"/> is NaT.
-        // /// </summary>
-        // /// <remarks>
-        // ///     Stage C, with DateTime64: one family for dispatch (NumPy's <c>PyTypeNum_ISDATETIME</c>), two dtypes for
-        // ///     arithmetic (a datetime minus a datetime is a timedelta). NumPy's scalar hierarchy puts
-        // ///     <c>timedelta64</c> under <c>signedinteger</c>, so it is an <c>np.number</c>, and <c>datetime64</c>
-        // ///     directly under <c>generic</c>: <see cref="NPTypeCodeExtensions.IsNumerical"/> has to answer for each.
-        // /// </remarks>
-        // TimeDelta64 = 20, // 0x00000014
+        /// <summary>NumPy timedelta64, with the unit attached to the dtype.</summary>
+        TimeDelta64 = 20,
 
         // /// <summary>
         // ///     NumPy's <c>object_</c> (<c>NPY_OBJECT</c> = 17, character <c>'O'</c>): each element is a reference to an
@@ -263,6 +242,10 @@ namespace NumSharp
                     return NPTypeCode.Complex;
                 if (type == typeof(Complex64))
                     return NPTypeCode.Complex64;
+                if (type == typeof(DateTime64Value))
+                    return NPTypeCode.DateTime64;
+                if (type == typeof(TimeDelta64Value))
+                    return NPTypeCode.TimeDelta64;
                 if (type == typeof(Half))
                     return NPTypeCode.Half;
 
@@ -313,6 +296,8 @@ namespace NumSharp
 		            // throw new NotSupportedException();
                 case NPTypeCode.Complex: return typeof(Complex);
                 case NPTypeCode.Complex64: return typeof(Complex64);
+                case NPTypeCode.DateTime64: return typeof(DateTime64Value);
+                case NPTypeCode.TimeDelta64: return typeof(TimeDelta64Value);
                 case NPTypeCode.Boolean: return typeof(bool);
                 case NPTypeCode.SByte: return typeof(sbyte);
                 case NPTypeCode.Byte: return typeof(byte);
@@ -373,6 +358,8 @@ namespace NumSharp
 	            // default:
 		            // throw new NotSupportedException();
                 case NPTypeCode.Complex: return InfoOf<Complex>.Size;
+                case NPTypeCode.DateTime64:
+                case NPTypeCode.TimeDelta64:
                 case NPTypeCode.Complex64: return 8;
                 case NPTypeCode.Boolean: return 1;
                 case NPTypeCode.SByte: return 1;
@@ -761,6 +748,10 @@ namespace NumSharp
                     return "str";
                 case NPTypeCode.Complex64:
                     return "complex64";
+                case NPTypeCode.DateTime64:
+                    return "datetime64";
+                case NPTypeCode.TimeDelta64:
+                    return "timedelta64";
                 case NPTypeCode.Complex:
                     return "complex128";
                 default:

@@ -27,8 +27,7 @@ namespace NumSharp
         /// cannot store <c>object_</c>, so every descriptor with a storage lane answers True.
         /// </para>
         /// <para>
-        /// The answer is the descriptor's STORAGE code, so a datetime64 / timedelta64 descriptor (no storage lane yet)
-        /// answers false where NumPy 1.x answered true. <see cref="NDScalarType"/> classes are not accepted (NumPy 1.x
+        /// The answer comes from the descriptor's storage code. <see cref="NDScalarType"/> classes are not accepted (NumPy 1.x
         /// answered true for every subclass of <c>np.generic</c>, abstract ones included): ask
         /// <c>np.generic.__subclasscheck__</c> for those.
         /// </para>
@@ -55,7 +54,7 @@ namespace NumSharp
                 Type t => t.GetTypeCode() is var tc && tc != NPTypeCode.Empty,
                 // np.int32 has been a DType since Stage B (it was typeof(int)); without this arm the NumPy 1.x spelling
                 // np.issctype(np.int32) fell through to false. A descriptor answers by its class's storage code, like the
-                // arms above; Meta.TypeCode is Empty for the storage-less datetime classes, where GetTypeCode() throws.
+                // arms above.
                 DType d => d.Meta.TypeCode is var tc && tc != NPTypeCode.Empty,
                 _ => false
             };

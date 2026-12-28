@@ -182,6 +182,9 @@ namespace NumSharp.Backends.Kernels
         {
             if (!Enabled) return null;
             if (srcType == NPTypeCode.Complex64 || dstType == NPTypeCode.Complex64) return null;
+            if (srcType is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64
+                || dstType is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64)
+                return srcType == dstType ? TryGetWordCopyStridedKernel(NPTypeCode.Int64, NPTypeCode.Int64) : null;
             // Boolean SOURCE: normalize via the scalar ConvertValue path (see TryGetCastKernel). The
             // subword/widen strided kernels below reinterpret the raw byte and would corrupt non-0/1
             // bool buffers. bool->bool same-type strided copy is handled by TryCopySameType first.

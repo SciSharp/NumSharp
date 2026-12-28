@@ -149,6 +149,12 @@ namespace NumSharp.Backends
                 case NPTypeCode.Complex64:
                     *((Complex64*)Address + off) = (Complex64)value;
                     return;
+                case NPTypeCode.DateTime64:
+                    *((DateTime64Value*)Address + off) = (DateTime64Value)value;
+                    return;
+                case NPTypeCode.TimeDelta64:
+                    *((TimeDelta64Value*)Address + off) = (TimeDelta64Value)value;
+                    return;
                 case NPTypeCode.Complex:
                     *((System.Numerics.Complex*)Address + off) = (System.Numerics.Complex)value;
                     return;

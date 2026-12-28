@@ -267,14 +267,16 @@ namespace NumSharp.IO
 
         private static unsafe UnmanagedStorage WrapStorage(DtypeInfo dtype, byte* data, Shape shape, Action release)
         {
-            if (dtype.Descr != null)
+            if (dtype.Descr?.Meta is StringDTypeMeta)
             {
                 UnmanagedMemoryBlock<byte> block = new UnmanagedMemoryBlock<byte>(data,
                     shape.size * dtype.Descr.itemsize, release);
                 return new UnmanagedStorage(new StringArraySlice(new ArraySlice<byte>(block), dtype.Descr), shape);
             }
 
-            return new UnmanagedStorage(ArraySlice.WrapOwned(dtype.TypeCode, data, shape.size, release), shape);
+            UnmanagedStorage storage = new(ArraySlice.WrapOwned(dtype.TypeCode, data, shape.size, release), shape);
+            storage.AdoptLaneSharingDescr(dtype.Descr);
+            return storage;
         }
     }
 }

@@ -640,8 +640,6 @@ namespace NumSharp.Tests.DTypes
                 foreach (var attr in rec.GetProperty("attrs").EnumerateObject())
                 {
                     string expected = attr.Value.ValueKind == JsonValueKind.Null ? null : attr.Value.GetString();
-                    if (attr.Name == "type" && d.type == null && (expected == "datetime64" || expected == "timedelta64"))
-                        continue; // No CLR scalar type for datetime64 / timedelta64 before Stage C (surface gap SU24).
                     string actual = AttrText(d, attr.Name);
                     if (!string.Equals(actual, expected, StringComparison.Ordinal))
                         problems.Add($"{id}: .{attr.Name} = {Show(actual)}, NumPy {Show(expected)}");
@@ -1238,6 +1236,8 @@ namespace NumSharp.Tests.DTypes
             if (t == typeof(double)) return "float64";
             if (t == typeof(Complex64)) return "complex64";
             if (t == typeof(Complex)) return "complex128";
+            if (t == typeof(DateTime64Value)) return "datetime64";
+            if (t == typeof(TimeDelta64Value)) return "timedelta64";
             return t.Name;
         }
 

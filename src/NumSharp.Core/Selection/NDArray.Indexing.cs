@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 using NumSharp.Generic;
 using NumSharp.Utilities;
 
@@ -340,6 +341,15 @@ namespace NumSharp
                     byte* item = (byte*)view.Address + view.Shape.offset * view.Descr.itemsize;
                     view.Descr.Meta.setitem(view.Descr, value, item, view.InternalArray);
                 }
+                return;
+            }
+            if (target.dtype.Meta is DatetimeDTypeMeta || value?.dtype.Meta is DatetimeDTypeMeta)
+            {
+                NDArray temporalValue = target.dtype.Meta is DatetimeDTypeMeta
+                    ? PackForStore(value, target.dtype, pyArrayPackRoute: true)
+                    : value;
+                using NDArray temporary = ReferenceEquals(temporalValue, value) ? null : temporalValue;
+                UnmanagedStorage.Copyto(target, temporalValue, NPY_CASTING.NPY_UNSAFE_CASTING);
                 return;
             }
             // PyArray_AssignArray: an array with more dimensions than the view loses its leading unit dimensions first (a
