@@ -2747,12 +2747,6 @@ def gen_complex64_arithmetic():
         emit("complex64_arithmetic", "abs", layout, [lhs], {}, "array", lambda ops: np.abs(ops[0]))
 
 
-SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
-            gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
-            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic]
-
-
 def write_jsonl(path, cases):
     """Write cases as JSONL (LF line ends, compact separators) and report the count."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2761,6 +2755,29 @@ def write_jsonl(path, cases):
             # allow_nan=False: the C# reader is strict JSON, so a NaN / inf that slipped into a param must fail here.
             f.write(json.dumps(c, separators=(",", ":"), allow_nan=False) + "\n")
     print(f"wrote {len(cases)} cases -> {path}")
+
+
+def gen_temporal_ufuncs():
+    ticks = np.array([0, -(1 << 63), -17, 29, 60001, -86399999], dtype="int64").reshape(2, 3)
+    for layout, data in kinds_of(ticks, ["c", "f", "reversed", "strided", "strided_neg", "bcast", "empty"]):
+        for dtype in ("M8[2Y]", "M8[D]", "M8[ms]", "M8[as]", "m8[5s]"):
+            emit("temporal", "isnat", f"{layout}:{dtype}", [data], {"dtype": dtype}, "array",
+                 lambda ops, d=dtype: np.isnat(ops[0].view(d)))
+            if dtype[0] == "m":
+                continue
+            for unit, tz in ((None, "naive"), ("auto", "UTC"), ("s", "UTC"), ("D", "naive")):
+                def format_dates(ops, d=dtype, u=unit, z=tz):
+                    result = np.datetime_as_string(ops[0].view(d), unit=u, timezone=z)
+                    return result.dtype.str + ":" + "|".join(result.ravel(order="C").tolist())
+
+                emit("temporal", "datetime_as_string", f"{layout}:{dtype}:{unit}:{tz}", [data],
+                     {"dtype": dtype, "unit": unit, "tz": tz}, "text", format_dates)
+
+
+SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
+            gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
+            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
+            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs]
 
 
 def main():

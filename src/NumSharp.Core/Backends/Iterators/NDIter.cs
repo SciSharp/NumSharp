@@ -1293,7 +1293,10 @@ namespace NumSharp.Backends.Iteration
             // final (an allocated output, a copy-route temporary or a COPY_IF_OVERLAP copy already in its slot) and before the
             // first buffer allocation, which gives a StringDType buffer an allocator of its own.
             if (plan != null)
+            {
                 NDIterVStringContext.AttachIfNeeded(ref *_state, _operands ?? op, plan.IterDescrs);
+                NDIterTemporalContext.AttachIfNeeded(ref *_state, _operands ?? op, plan.IterDescrs);
+            }
 
             // NumPy's NPY_ITER_CONTIG rule for the callers without descriptors (np.nditer applies it at the copy-route seam,
             // MaterializeDescriptorRoutes, before the coalescing, as NumPy does): a contiguous-requested operand whose
@@ -4546,6 +4549,7 @@ namespace NumSharp.Backends.Iteration
                 // The copy's StringDType context: the same descriptors and array allocators, and its own (zeroed) allocator
                 // per StringDType buffer — the refill below duplicates every string it reads into it.
                 vstrings?.CloneForCopy(ref *_state, ref *newStatePtr, duplicateBufferStrings: false);
+                NDIterTemporalContext.Copy(ref *_state, ref *newStatePtr);
 
                 // NumPy's NpyIter_Copy re-buffers the copy at the current position rather than copying the buffers: the
                 // array positions of IterIndex (the core offset included) and a fresh fill from the arrays.

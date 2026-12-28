@@ -53,6 +53,11 @@ namespace NumSharp.Tests.Fuzz
                 }
                 case "genfromtxt":
                     return (NDArray)SurfaceGenFromTxt(p, false);
+                case "isnat":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    return np.isnat(temporal);
+                }
                 case "errstate":
                 {
                     using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
@@ -322,6 +327,20 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "datetime_as_string":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    using NDArray formatted = np.datetime_as_string(temporal, SurfNullableStr(p, "unit"), SurfStr(p, "tz"));
+                    StringBuilder text = new(formatted.dtype.str);
+                    text.Append(':');
+                    for (long i = 0; i < formatted.size; i++)
+                    {
+                        if (i != 0)
+                            text.Append('|');
+                        text.Append((string)formatted.GetAtIndex(i));
+                    }
+                    return text.ToString();
+                }
                 case "geterr":
                 {
                     using IDisposable scope = np.errstate(all: "warn", under: "ignore");

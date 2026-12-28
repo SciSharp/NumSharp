@@ -66,14 +66,65 @@ namespace NumSharp.Backends.Temporal
             }
         }
 
-        private struct UnitConversion
+        internal readonly struct UnitConversion
         {
-            public DatetimeMetaData Source;
-            public DatetimeMetaData Target;
-            public long Numerator;
-            public long Denominator;
-            public long PositiveLimit;
-            public long NegativeLimit;
+            private readonly DatetimeMetaData _from;
+            private readonly DatetimeMetaData _to;
+            private readonly long _numerator;
+            private readonly long _denominator;
+            private readonly long _positiveLimit;
+            private readonly long _negativeLimit;
+            private readonly long _calendarLimit;
+
+            internal UnitConversion(DType from, DType to)
+            {
+                _from = from.DatetimeMetadata.Value;
+                _to = to.DatetimeMetadata.Value;
+                (_numerator, _denominator) = DatetimeMetaData.ConversionFactor(_from, _to);
+                if (_numerator <= 0 || _denominator <= 0 || _from.num <= 0 || _to.num <= 0)
+                    throw Overflow();
+                _positiveLimit = long.MaxValue / _numerator;
+                _negativeLimit = -(long.MaxValue - _denominator + 1) / _numerator;
+                IsCalendar = to.kind == 'M'
+                    && (TemporalCalendar.IsCalendarUnit(_from.@base) || TemporalCalendar.IsCalendarUnit(_to.@base));
+                _calendarLimit = IsCalendar ? long.MaxValue / _from.num : 0;
+            }
+
+            internal bool IsCalendar { get; }
+            internal bool IsIdentity => _denominator == 0;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal long Convert(long ticks)
+            {
+                if (_denominator == 0)
+                    return ticks; // Identity when no units change.
+                return IsCalendar ? Calendar(ticks) : Linear(ticks);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal long Linear(long ticks)
+            {
+                if (ticks == TemporalCalendar.NaT)
+                    return ticks;
+                if (ticks < _negativeLimit || ticks > _positiveLimit)
+                    throw Overflow();
+                return (ticks * _numerator - (ticks < 0 ? _denominator - 1 : 0)) / _denominator;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal long Calendar(long ticks)
+            {
+                if (ticks == TemporalCalendar.NaT)
+                    return ticks;
+                if (_from.IsGeneric)
+                    throw new ValueError("Cannot convert a NumPy datetime value other than NaT with generic units");
+                if (ticks < -_calendarLimit || ticks > _calendarLimit)
+                    throw Overflow();
+                Int128 days = TemporalCalendar.ToDays(ticks * _from.num, _from.@base);
+                return TemporalCalendar.FloorDivide(TemporalCalendar.FromDays(days, _to.@base), _to.num);
+            }
+
+            private static OverflowError Overflow() => new("Overflow when converting between datetime64 units");
         }
 
         private static unsafe NDArray ConvertUnits(NDArray source, DType destination, char order)
@@ -101,24 +152,8 @@ namespace NumSharp.Backends.Temporal
                 Shape.AssignmentBroadcastStrides(destination.Shape.dimensions, mask.Shape.dimensions, mask.Shape.strides,
                     "where mask", stripLeadingUnitAxes: false);
 
-            DatetimeMetaData from = source.Descr.DatetimeMetadata.Value;
-            DatetimeMetaData to = destination.Descr.DatetimeMetadata.Value;
-            (long numerator, long denominator) = DatetimeMetaData.ConversionFactor(from, to);
-            if (numerator <= 0 || denominator <= 0)
-                throw new OverflowError("Overflow when converting between datetime64 units");
-
-            bool calendar = destination.Descr.kind == 'M'
-                && (TemporalCalendar.IsCalendarUnit(from.@base) || TemporalCalendar.IsCalendarUnit(to.@base));
-            UnitConversion conversion = new()
-            {
-                Source = from,
-                Target = to,
-                Numerator = numerator,
-                Denominator = denominator,
-                PositiveLimit = long.MaxValue / numerator,
-                NegativeLimit = -(long.MaxValue - denominator + 1) / numerator,
-            };
-            NDInnerLoopFunc kernel = calendar ? CalendarLoop : LinearLoop;
+            UnitConversion conversion = new(source.Descr, destination.Descr);
+            NDInnerLoopFunc kernel = conversion.IsCalendar ? CalendarLoop : LinearLoop;
             using NDArray temporary = NDMemOverlap.StoragesMayShareMemory(source, destination) ? new NDArray(source.Clone()) : null;
             UnmanagedStorage.RawArrayAssignArray(destination, temporary?.Storage ?? source, mask, kernel, &conversion);
         }
@@ -129,14 +164,7 @@ namespace NumSharp.Backends.Temporal
             byte* source = (byte*)pointers[0], target = (byte*)pointers[1];
             for (long i = 0; i < count; i++)
             {
-                long ticks = Unsafe.ReadUnaligned<long>(source);
-                if (ticks != TemporalCalendar.NaT)
-                {
-                    if (ticks < state->NegativeLimit || ticks > state->PositiveLimit)
-                        throw new OverflowError("Overflow when converting between datetime64 units");
-                    ticks = (ticks * state->Numerator - (ticks < 0 ? state->Denominator - 1 : 0)) / state->Denominator;
-                }
-                Unsafe.WriteUnaligned(target, ticks);
+                Unsafe.WriteUnaligned(target, state->Linear(Unsafe.ReadUnaligned<long>(source)));
                 source += strides[0];
                 target += strides[1];
             }
@@ -145,22 +173,10 @@ namespace NumSharp.Backends.Temporal
         private static unsafe void CalendarLoop(void** pointers, long* strides, long count, void* context)
         {
             UnitConversion* state = (UnitConversion*)context;
-            DatetimeMetaData from = state->Source, to = state->Target;
-            long limit = long.MaxValue / from.num;
             byte* source = (byte*)pointers[0], target = (byte*)pointers[1];
             for (long i = 0; i < count; i++)
             {
-                long ticks = Unsafe.ReadUnaligned<long>(source);
-                if (ticks != TemporalCalendar.NaT)
-                {
-                    if (from.IsGeneric)
-                        throw new ValueError("Cannot convert a NumPy datetime value other than NaT with generic units");
-                    if (ticks < -limit || ticks > limit)
-                        throw new OverflowError("Overflow when converting between datetime64 units");
-                    Int128 days = TemporalCalendar.ToDays(ticks * from.num, from.@base);
-                    ticks = TemporalCalendar.FloorDivide(TemporalCalendar.FromDays(days, to.@base), to.num);
-                }
-                Unsafe.WriteUnaligned(target, ticks);
+                Unsafe.WriteUnaligned(target, state->Calendar(Unsafe.ReadUnaligned<long>(source)));
                 source += strides[0];
                 target += strides[1];
             }
