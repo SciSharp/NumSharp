@@ -541,11 +541,9 @@ namespace NumSharp.Backends.Kernels
                 BinaryOp.Multiply => fa * fb,
                 _ => fa / fb,
             };
-            // Input NaNs already returned above. Only an invalid operation
-            // can still yield a NaN. SSE already produces the pinned sign.
-            if (!Sse.IsSupported && float.IsNaN(r))
-                return 0xfe00;
-            return SingleToHalfBits(r);
+            // Input NaNs already returned above. Only invalid operations
+            // can yield a NaN here, including on scalar tails.
+            return NarrowSingleToHalfBits(r, preserveNaNPayload: false);
         }
 
         /// <summary>

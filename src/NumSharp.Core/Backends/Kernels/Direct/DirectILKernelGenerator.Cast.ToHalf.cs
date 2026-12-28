@@ -79,6 +79,12 @@ namespace NumSharp.Backends.Kernels
         // MUST match the vector path bit-for-bit (and therefore NumPy); NOT the BCL (Half) cast.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static ushort SingleToHalfBits(float fval)
+            => NarrowSingleToHalfBits(fval, preserveNaNPayload: true);
+
+        // Casts preserve the float payload. Half arithmetic already handles
+        // operand NaNs, so the same exponent test can supply its invalid NaN.
+        [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        private static ushort NarrowSingleToHalfBits(float fval, bool preserveNaNPayload)
         {
             int x0 = BitConverter.SingleToInt32Bits(fval);
             int sign = x0 & unchecked((int)0x80000000);
@@ -88,9 +94,13 @@ namespace NumSharp.Backends.Kernels
             int mantOdd = (int)((uint)x >> 13) & 1;
             int xn = x + (((15 - 127) << 23) + 0xfff) + mantOdd;
             int normal = xn >> 13;
-            int payload = (int)((uint)(x & 0x7fffff) >> 13);
-            int pz = payload == 0 ? 1 : 0;
-            int nanRes = 0x7c00 | payload | pz;
+            int nanRes = 0xfe00;
+            if (preserveNaNPayload)
+            {
+                int payload = (int)((uint)(x & 0x7fffff) >> 13);
+                int pz = payload == 0 ? 1 : 0;
+                nanRes = 0x7c00 | payload | pz;
+            }
             int f32inf = 255 << 23, f16max = (127 + 16) << 23;
             int infnan = x > f32inf ? nanRes : 0x7c00;
             int res = ((113 << 23) > x) ? sub : normal;
