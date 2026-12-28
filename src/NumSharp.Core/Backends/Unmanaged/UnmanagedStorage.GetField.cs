@@ -214,7 +214,9 @@ namespace NumSharp.Backends
                 IArraySlice emptySlice = voidField ? VoidArraySlice.Allocate(descr, emptyShape.size, false)
                     : stringField ? StringArraySlice.Allocate(descr, emptyShape.size, false)
                         : ArraySlice.Allocate(fieldCode, emptyShape.size, false);
-                return EmptyFieldView(emptySlice, emptyShape);
+                UnmanagedStorage empty = EmptyFieldView(emptySlice, emptyShape);
+                empty.SetLaneDescr(descr);
+                return empty;
             }
 
             // Element strides (old dtype) -> field strides with the BYTE stride kept. An axis longer than 1 whose byte
@@ -242,6 +244,8 @@ namespace NumSharp.Backends
             long newBufferCount = (InternalArray.BytesLength - r) / newSize;
 
             var newShape = new Shape(dims, newStrides, newOffset, newBufferCount);
+            if ((nuint)(wrapBase + newOffset * newSize) % (uint)descr.alignment != 0)
+                newShape = newShape.WithFlags(flagsToClear: ArrayFlags.ALIGNED);
             if (!_shape.IsWriteable && newShape.IsWriteable)
                 newShape = newShape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
 

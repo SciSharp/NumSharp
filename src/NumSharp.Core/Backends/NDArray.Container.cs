@@ -239,6 +239,14 @@ namespace NumSharp
         ///     parse into its dtype.</exception>
         public void __setitem__(object key, object value)
         {
+            if (key is string name && typecode == NPTypeCode.Void && dtype.RecordLayout is { } record &&
+                record.Fields.TryGetValue(name, out (DType DType, int Offset) field))
+            {
+                ThrowIfNotWriteable();
+                using NDArray target = WrapStorageView(Storage.GetFieldAliasDescr(field.DType, field.Offset), subok: false);
+                target.__setitem__(Slice.Ellipsis, value);
+                return;
+            }
             // None, a Python int past every C# integer and a Python list have no literal array of their own here (NumPy's
             // coercion would discover an object array for them): NumPy converts them with THIS array's descriptor, after
             // the index, which SetItemConverted reproduces.
@@ -364,7 +372,10 @@ namespace NumSharp
                 this[key] = null;
                 return;
             }
-            var prepared = PrepareIndex(Shape, StoreIndexEntries(key), scanFancyBounds: false);
+            object[] entries = typecode == NPTypeCode.Void && dtype.RecordLayout is not null &&
+                key.Length == 1 && key[0] is string && TryIndexSlices(key, out Slice[] slices)
+                ? StoreIndexEntries(slices) : StoreIndexEntries(key);
+            var prepared = PrepareIndex(Shape, entries, scanFancyBounds: false);
             if (prepared.Flags == IndexType.Integer || value is null || value is BigInteger)
             {
                 // PyArray_Pack into a 0-d array of this array's own descriptor (the scope reclaims it after the store).

@@ -126,12 +126,19 @@ namespace NumSharp
         internal StructuredDTypeLayout Select(IReadOnlyList<string> selection)
         {
             DTypeField[] selected = new DTypeField[selection.Count];
+            HashSet<string> names = new(selection.Count, StringComparer.Ordinal);
             for (int i = 0; i < selected.Length; i++)
             {
                 string name = selection[i];
                 int source = Array.IndexOf(_names, name);
                 if (source < 0)
+                {
+                    if (name is not null && _fields.ContainsKey(name))
+                        throw new KeyError("'cannot use field titles in multi-field index'");
                     throw new KeyError(PyLiteral.Repr(name));
+                }
+                if (!names.Add(name))
+                    throw new ValueError($"duplicate field of name {PyLiteral.Repr(name)}");
                 Field field = _ordered[source];
                 selected[i] = new DTypeField(field.Name, field.DType, field.Offset, field.Title);
             }

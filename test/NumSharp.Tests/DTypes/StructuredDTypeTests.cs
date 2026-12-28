@@ -63,6 +63,112 @@ namespace NumSharp.Tests.DTypes
         }
 
         [TestMethod]
+        public void NamedIndexingSharesThePackedRecordBufferAndKeepsProjectedOffsets()
+        {
+            DType dtype = np.dtype(new DTypeField[] { new("id", "i4", title: "identifier"), new("weight", ">f8") });
+            using NDArray data = np.zeros(3, dtype);
+            data.SetAtIndex((12, 2.5), 1);
+            using NDArray ids = data["identifier"];
+            CollectionAssert.AreEqual(new[] { 0, 12, 0 }, ids.ToArray<int>());
+            using NDArray values = np.array(new[] { 2, 3, 8 });
+            data["id"] = values;
+            CollectionAssert.AreEqual(new[] { 2, 3, 8 }, ids.ToArray<int>());
+            data.__setitem__("identifier", new[] { 9, 3, 8 });
+            CollectionAssert.AreEqual(new[] { 9, 3, 8 }, ids.ToArray<int>());
+            using NDArray reversed = data["::-1"];
+            using NDArray projection = reversed.__getitem__(new[] { "weight", "id" });
+            Assert.IsFalse(projection.flags.owndata);
+            Assert.AreEqual(12, projection.dtype.itemsize);
+            Assert.AreEqual(4, projection.dtype.fields["weight"].Item2);
+            CollectionAssert.AreEqual(new[] { "weight", "id" }, projection.dtype.names);
+            projection.SetAtIndex((7.5, 4), 0);
+            CollectionAssert.AreEqual(new object[] { 4, 7.5 }, (object[])data.GetAtIndex(2));
+
+            using NDArray record = data[0];
+            using NDArray field = record["id"];
+            Assert.IsFalse(field.flags.writeable);
+            Assert.AreEqual(9, field.GetInt32());
+            using NDArray scalarWeight = record["weight"];
+            Assert.AreEqual(np.float64, scalarWeight.dtype);
+            Assert.IsFalse(scalarWeight.flags.writeable);
+            using NDArray projectedRecord = record.__getitem__(new[] { "weight" });
+            using NDArray projectedScalar = projectedRecord["weight"];
+            Assert.IsFalse(projectedScalar.flags.writeable);
+            Assert.AreEqual("no field of name missing",
+                Assert.ThrowsExactly<ValueError>(() => _ = data["missing"]).Message);
+            Assert.AreEqual("no field of name missing",
+                Assert.ThrowsExactly<ValueError>(() => data.__setitem__("missing", null)).Message);
+            Assert.AreEqual("'cannot use field titles in multi-field index'",
+                Assert.ThrowsExactly<KeyError>(() => _ = data.__getitem__(new[] { "identifier" })).Message);
+            Assert.AreEqual("duplicate field of name 'id'",
+                Assert.ThrowsExactly<ValueError>(() => _ = data.__getitem__(new[] { "id", "id" })).Message);
+            using NDArray noRows = data.__getitem__(Array.Empty<string>());
+            Assert.AreEqual(0L, noRows.size);
+            Assert.AreEqual(dtype, noRows.dtype);
+            Assert.AreEqual("too many indices for array: array is 0-dimensional, but 1 were indexed",
+                Assert.ThrowsExactly<IndexError>(() => _ = record.__getitem__(Array.Empty<string>())).Message);
+
+            using NDArray zeroDimensional = np.zeros(Shape.Scalar, dtype);
+            using NDArray alias = zeroDimensional["id"];
+            alias.SetAtIndex(19, 0);
+            CollectionAssert.AreEqual(new object[] { 19, 0.0 }, (object[])zeroDimensional.GetAtIndex(0));
+        }
+
+        [TestMethod]
+        public void NamedScalarFieldsKeepOpaqueWidthAndDiscoverTheActualTextWidth()
+        {
+            DType dtype = np.dtype(new DTypeField[] { new("text", "U5"), new("bytes", "V5") });
+            using NDArray records = np.zeros(1, dtype);
+            records.SetAtIndex(("a", new byte[] { 1, 2 }), 0);
+            using NDArray scalar = records[0];
+            using NDArray text = scalar["text"];
+            using NDArray bytes = scalar["bytes"];
+            Assert.AreEqual(np.dtype("U1"), text.dtype);
+            Assert.AreEqual(np.dtype("V5"), bytes.dtype);
+            CollectionAssert.AreEqual(new byte[] { 1, 2, 0, 0, 0 }, bytes.tobytes());
+        }
+
+        [TestMethod]
+        public void NamedFieldWritesKeepScalarRangeChecksAndBooleanScalarNormalization()
+        {
+            using NDArray records = np.zeros(1, np.dtype(new DTypeField[] { new("n", "u1") }));
+            Assert.AreEqual("Python integer -1 out of bounds for uint8",
+                Assert.ThrowsExactly<OverflowError>(() => records.__setitem__("n", -1)).Message);
+            Assert.AreEqual("Python integer -1 out of bounds for uint8",
+                Assert.ThrowsExactly<OverflowError>(() => records.__setitem__("n", new object[] { -1 })).Message);
+            using NDArray strong = np.array(new[] { -1 });
+            records.__setitem__("n", strong);
+            CollectionAssert.AreEqual(new byte[] { 255 }, records.tobytes());
+
+            using NDArray raw = np.array(new byte[] { 2 });
+            using NDArray flags = raw.view(np.dtype(new DTypeField[] { new("flag", "?") }));
+            using NDArray record = flags[0];
+            using NDArray flag = record["flag"];
+            CollectionAssert.AreEqual(new byte[] { 1 }, flag.tobytes());
+        }
+
+        [TestMethod]
+        public void NamedFieldViewsPreserveWriteabilityAlignmentAndEmptyTemporalMetadata()
+        {
+            DType padded = np.dtype(new DTypeField[] { new("stamp", "M8[D]", 1) }, itemsize: 16);
+            using NDArray records = np.zeros(3, padded);
+            records.setflags(write: false);
+            using NDArray stamps = records["stamp"];
+            Assert.IsFalse(stamps.flags.aligned);
+            Assert.IsFalse(stamps.flags.writeable);
+            Assert.AreEqual(np.dtype("M8[D]"), stamps.dtype);
+            using NDArray empty = np.empty(0, padded);
+            using NDArray emptyStamps = empty["stamp"];
+            Assert.AreEqual(np.dtype("M8[D]"), emptyStamps.dtype);
+            Assert.IsFalse(emptyStamps.flags.owndata);
+
+            using NDArray record = records[0];
+            using NDArray scalar = record["stamp"];
+            Assert.AreEqual(np.dtype("M8[D]"), scalar.dtype);
+            Assert.IsFalse(scalar.flags.writeable);
+        }
+
+        [TestMethod]
         public void IntegerIndexingKeepsRecordAndOpaqueWidths()
         {
             DType dtype = np.dtype(new DTypeField[] { new("n", "i4"), new("x", ">f8") });

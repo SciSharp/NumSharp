@@ -85,6 +85,22 @@ namespace NumSharp
             {
                 if (key is null)
                     throw new ArgumentNullException(nameof(key));
+                if (typecode == NPTypeCode.Void && TryRecordIndex(key, out DType field, out int offset, out bool projection))
+                {
+                    if (projection)
+                    {
+                        NDArray projected = ViewCore(field, subok: size != 0);
+                        projected.IsStructuredScalar = IsStructuredScalar;
+                        return projected;
+                    }
+                    if (IsStructuredScalar && field.RecordLayout is null)
+                        return ReadStructuredScalarField(field, offset);
+                    NDArray fieldView = WrapStorageView(Storage.GetFieldAliasDescr(field, offset), subok: size != 0);
+                    fieldView.IsStructuredScalar = IsStructuredScalar;
+                    return fieldView;
+                }
+                if (typecode == NPTypeCode.Void && IsEmptyFieldList(key))
+                    return EmptyRecordIndex();
                 // gentype_subscript: a NumPy scalar is indexed as the 0-d ARRAY of its value (PyArray_FromScalar), for
                 // every key, basic or advanced: a view of it (s[...], s[None]) is a writeable ndarray over a copy, never a
                 // view of the immutable scalar, and a key the 0-d array rejects raises NumPy's scalar text. Read-only is
@@ -94,7 +110,7 @@ namespace NumSharp
                 if (IsScalarSubscript)
                     return ScalarSubscript(key);
                 // The old this[string] / this[params Slice[]] body: one view of the storage, no index normalization.
-                if (TryBasicIndex(key, out Slice[] slices))
+                if (TryIndexSlices(key, out Slice[] slices))
                 {
                     // NumPy's array_subscript: an integer for every dimension (and () of a 0-d array) is an ITEM -
                     // array_item / PyArray_Scalar, NumPy's scalar: a read-only copy of the element, never a view that
@@ -121,7 +137,26 @@ namespace NumSharp
                 ThrowIfNotWriteable();
                 if (key is null)
                     throw new ArgumentNullException(nameof(key));
-                if (TryBasicIndex(key, out Slice[] slices))
+                if (typecode == NPTypeCode.Void && TryRecordIndex(key, out DType field, out int offset, out bool projection))
+                {
+                    if (projection)
+                    {
+                        using NDArray selection = view(field);
+                        np.copyto(selection, value, casting: "unsafe");
+                    }
+                    else
+                    {
+                        AssignThroughView(Storage.GetFieldAliasDescr(field, offset), value);
+                    }
+                    return;
+                }
+                if (typecode == NPTypeCode.Void && IsEmptyFieldList(key))
+                {
+                    using NDArray empty = EmptyRecordIndex();
+                    np.copyto(empty, value, casting: "unsafe");
+                    return;
+                }
+                if (TryIndexSlices(key, out Slice[] slices))
                 {
                     AssignThroughView(Storage.GetView(slices), value, IsItemIndex(slices));
                     return;
@@ -142,6 +177,76 @@ namespace NumSharp
                 }
                 SetAdvanced(key, value);
             }
+        }
+
+        private bool TryRecordIndex(object[] key, out DType field, out int offset, out bool projection)
+        {
+            DType descriptor = dtype;
+            if (descriptor.RecordLayout is { } layout)
+            {
+                if ((key as string[] ?? (key.Length == 1 ? key[0] as string[] : null)) is { Length: > 0 } fields)
+                {
+                    field = descriptor.__getitem__(fields);
+                    offset = 0;
+                    projection = true;
+                    return true;
+                }
+                if (key.Length == 1 && key[0] is string name &&
+                    layout.Fields.TryGetValue(name, out (DType DType, int Offset) selected))
+                {
+                    (field, offset) = selected;
+                    projection = false;
+                    return true;
+                }
+            }
+            field = null;
+            offset = 0;
+            projection = false;
+            return false;
+        }
+
+        private bool TryIndexSlices(object[] key, out Slice[] slices)
+        {
+            if (typecode == NPTypeCode.Void && dtype.RecordLayout is not null && key.Length == 1 && key[0] is string name)
+            {
+                try
+                {
+                    slices = Slice.ParseSlices(name);
+                    if (slices.Length != 0)
+                        return true;
+                }
+                catch (ArgumentException) { }
+                throw new ValueError($"no field of name {name}");
+            }
+            return TryBasicIndex(key, out slices);
+        }
+
+        private bool IsEmptyFieldList(object[] key)
+            => dtype.RecordLayout is not null &&
+                (key is string[] { Length: 0 } || key.Length == 1 && key[0] is string[] { Length: 0 });
+
+        private NDArray EmptyRecordIndex()
+        {
+            if (ndim == 0)
+                throw new IndexError("too many indices for array: array is 0-dimensional, but 1 were indexed");
+            long[] dims = (long[])Shape.dimensions.Clone();
+            dims[0] = 0;
+            return ForOverwrite(dtype, new Shape(dims, copy: false));
+        }
+
+        [NDAnchored]
+        private unsafe NDArray ReadStructuredScalarField(DType field, int offset)
+        {
+            byte* item = Storage.Address + Shape.offset * dtype.itemsize + offset;
+            if (field.Meta is StringDTypeMeta)
+                return Scalar(field.Meta.getitem(field, item, Storage.InternalArray));
+            DType descriptor = field.Meta is DatetimeDTypeMeta ? field : ScalarDescr(field);
+            NDArray scalar = ForOverwrite(descriptor, Shape.Scalar);
+            if (field.typecode == NPTypeCode.Boolean)
+                *scalar.Storage.Address = *item == 0 ? (byte)0 : (byte)1;
+            else if (field.itemsize != 0)
+                field.Meta.copyswapn(field, scalar.Storage.Address, field.itemsize, item, field.itemsize, 1, swap: !field.isnative);
+            return scalar.PyArray_Return();
         }
 
         /// <summary>

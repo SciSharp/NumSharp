@@ -19,6 +19,8 @@ namespace NumSharp
     // ---------------------------------------------------------------------------------------------------------------------
     public partial class NDArray
     {
+        private bool IsStructuredScalar { get; set; }
+
         /// <summary>
         ///     True when this array stands for a NumPy SCALAR (<c>numpy.generic</c>): a 0-d array that was not built as an
         ///     explicit 0-d ARRAY by <c>np.array(x)</c> / <c>np.asarray(x)</c> (<see cref="IsExplicitZeroDimArray"/>). It is
@@ -130,7 +132,7 @@ namespace NumSharp
             if (item is null)
                 throw new ArgumentNullException(nameof(item));
             if (item.TypeCode == NPTypeCode.Void && item.Descr.RecordLayout is not null)
-                return new NDArray(item);
+                return new NDArray(item) { IsStructuredScalar = true };
 
             // Text: the element read back (S / U without its trailing NULs, NumPy's itemsize trim) and its width discovered
             // again; StringDType's element (NumPy's NPY_USE_GETITEM: the Python str or the NA object) keeps its descriptor.
