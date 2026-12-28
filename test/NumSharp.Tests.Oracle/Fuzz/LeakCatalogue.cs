@@ -920,6 +920,19 @@ namespace NumSharp.Tests.Fuzz
         private static void AddObjects(List<LeakCase> l)
         {
             E(l, "np.ufunc.add.reduceat", "sum indexed ranges in each row", f => np.ufunc.add.reduceat(f.M, new[] { 0, 2 }, 1));
+            E(l, "np.ufunc.add.at", "repeated indices of an owned copy", f =>
+            {
+                NDArray copy = f.V.copy();
+                np.ufunc.add.at(copy, new[] { 0, 0, 2 }, 3L);
+                return copy;
+            });
+            E(l, "np.ufunc.maximum.at", "writeback over an overlapping input", f =>
+            {
+                NDArray copy = f.V.copy();
+                using NDArray values = copy["1:4"];
+                np.ufunc.maximum.at(copy, new[] { 0, 0, 2 }, values);
+                return copy;
+            });
             E(l, "np.ufunc.maximum.accumulate", "column scan", f => np.ufunc.maximum.accumulate(f.M, 0));
             E(l, "np.ufunc.minimum.accumulate", "row scan in a cast dtype", f => np.ufunc.minimum.accumulate(f.M, 1, np.float32));
             E(l, "NDMemmap.flush", "flush a writable mapping", f =>

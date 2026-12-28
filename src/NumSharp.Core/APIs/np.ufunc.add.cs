@@ -9,6 +9,9 @@ namespace NumSharp
             /// <summary>Method forms of <see cref="np.add"/>.</summary>
             public static class add
             {
+                /// <summary>Adds <paramref name="b"/> at each selection in order, updating repeated indices in place.</summary>
+                public static void at(NDArray a, object indices, object b) => UpdateAt(a, indices, b, maximum: false);
+
                 /// <summary>Sums the slices beginning at each index along an axis.</summary>
                 /// <remarks>A repeated or decreasing index selects that one element. The last slice runs to the end.</remarks>
                 public static NDArray reduceat(NDArray array, object indices, int axis = 0, DType dtype = null, NDArray @out = null)

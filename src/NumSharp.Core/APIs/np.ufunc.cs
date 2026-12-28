@@ -11,6 +11,9 @@ namespace NumSharp
             /// <summary>Method forms of <see cref="np.maximum"/>.</summary>
             public static class maximum
             {
+                /// <summary>Stores the maximum of each selected value and <paramref name="b"/>, including repeated visits.</summary>
+                public static void at(NDArray a, object indices, object b) => UpdateAt(a, indices, b, maximum: true);
+
                 /// <summary>Computes the running maximum along one axis, starting with the first element.</summary>
                 public static NDArray accumulate(NDArray array, int axis = 0, DType dtype = null, NDArray @out = null)
                     => accumulate(array, (NDAxis?)new NDAxis(axis), dtype, @out);
@@ -45,6 +48,12 @@ namespace NumSharp
             {
                 ArgumentNullException.ThrowIfNull(array);
                 return array.TensorEngine.AccumulateExtremum(array, axis, dtype, @out, maximum);
+            }
+
+            private static void UpdateAt(NDArray a, object indices, object b, bool maximum)
+            {
+                ArgumentNullException.ThrowIfNull(a);
+                a.TensorEngine.UpdateAt(a, indices, b, maximum);
             }
         }
     }

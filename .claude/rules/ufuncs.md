@@ -68,6 +68,12 @@ paths:
 - `np.ufunc.add.reduceat` seeds each segment with its first indexed element, then runs one add reduction over the
   rest of that segment. Decreasing and repeated starts select one element. Its iterator remaps the segment-index
   axis independently of the source axis and handles casts, output aliases and writeback.
+- `np.ufunc.add.at(a, indices, b)` and `np.ufunc.maximum.at(a, indices, b)` iterate the advanced index block before
+  its basic subspace and broadcast `b` in the indexing result's axis order. Each visit casts the result back to `a`
+  before revisiting an index. Overlapping indices or values trigger a destination copy with writeback after success.
+  Read-only targets are refused on every route, including the single-index integer loop.
+  Fixed-width add writes within the original field. `StringDType` uses the existing cell operations and casts with
+  reusable scalar buffers where the descriptors differ.
 
 ## The result layout: NumPy's trivial loop, else K order
 

@@ -120,6 +120,8 @@
       "matmul_ata": {"ids": ["numpy.matmul"], "note": "a.T @ a - NumPy's syrk shortcut."},
       "maximum_out": {"ids": ["numpy.maximum"], "note": "Aliasing tier: np.maximum with out= aliasing an input."},
       "ufunc.add.reduceat": {"ids": ["numpy.add.reduceat"], "note": "Indexed slice sums, including repeated and decreasing starts, axes, loop dtypes and remapped outputs."},
+      "ufunc.add.at": {"ids": ["numpy.add.at"], "note": "In-place ordered addition through basic, boolean and integer indexing, broadcasting and per-visit dtype casts."},
+      "ufunc.maximum.at": {"ids": ["numpy.maximum.at"], "note": "In-place ordered maxima through basic, boolean and integer indexing, broadcasting and per-visit dtype casts."},
       "ufunc.maximum.accumulate": {"ids": ["numpy.maximum.accumulate"], "note": "Running maximum over numeric dtypes, layouts, axis arguments, loop casts and output arrays."},
       "ufunc.minimum.accumulate": {"ids": ["numpy.minimum.accumulate"], "note": "Running minimum over numeric dtypes, layouts, axis arguments, loop casts and output arrays."},
       "minimum_out": {"ids": ["numpy.minimum"], "note": "Aliasing tier: np.minimum with out= aliasing an input."},
