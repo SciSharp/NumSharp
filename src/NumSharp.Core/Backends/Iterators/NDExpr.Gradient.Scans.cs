@@ -44,7 +44,7 @@ public abstract partial class NDExpr
         /// <param name="g">What its readers give each element, in full.</param>
         /// <param name="axis">The axis, not negative.</param>
         /// <param name="before">The element before each one, as an array.</param>
-        /// <param name="operandOf">The operand behind each input of the step, less the element before.</param>
+        /// <param name="source">The inputs of the step in their original and scan layouts.</param>
         /// <param name="types">The dtypes of the step's inputs.</param>
         /// <returns>What each step hands to the element before it, or null for nothing.</returns>
         /// <remarks>
@@ -62,7 +62,7 @@ public abstract partial class NDExpr
         /// </remarks>
         /// <exception cref="NotSupportedException">A rule takes a step's values whole, or gives a gradient to what its value has read whole, or a
         ///     node on the way has no derivative.</exception>
-        private E OfRuledRecurrence(E y, NDExprRecurrence scan, E g, int axis, E before, Func<int, E> operandOf, NPTypeCode[] types)
+        private E OfRuledRecurrence(E y, NDExprRecurrence scan, E g, int axis, E before, ScanInputs source, NPTypeCode[] types)
         {
             int inputs = scan.StepInputs.Length;
             var arriving = new InputNode(inputs, isCarried: false);
@@ -70,7 +70,7 @@ public abstract partial class NDExpr
             // The element before, the operands that a variable reaches, and what only a rule names.
             var wanted = new List<E> { scan.StepInputs[scan.Carried] };
             for (int i = 0; i < inputs; i++)
-                if (i != scan.Carried && Reaches(operandOf(i)))
+                if (i != scan.Carried && Reaches(source.Original(i)))
                     wanted.Add(scan.StepInputs[i]);
             int own = wanted.Count;
             foreach (var (input, whole) in BesidesTheStep(y, scan))
@@ -105,13 +105,13 @@ public abstract partial class NDExpr
             var context = OverArrays(back);
             for (int i = 1; i < own; i++)
                 if (given[i] is { } share)
-                    Give(y, operandOf(((InputNode)wanted[i]).Index), Bound(share, context));
+                    source.GiveTo(this, ((InputNode)wanted[i]).Index, Bound(share, context));
             for (int i = own; i < given.Length; i++)
                 if (given[i] is { } share)
                     Accumulate(wanted[i], Bound(share, context));
             return passed;
 
-            NDExprBindContext OverArrays(E gradient) => StepsAsArrays(y, scan, before, operandOf, arriving, gradient);
+            NDExprBindContext OverArrays(E gradient) => StepsAsArrays(y, scan, before, source, arriving, gradient);
 
             // The step as the body of a scan from the last element to the first. What does not wait for the gradient is an array there, computed
             // before the loop and turned round.
@@ -165,11 +165,11 @@ public abstract partial class NDExpr
         /// <param name="y">The scan's node.</param>
         /// <param name="scan">The scan.</param>
         /// <param name="before">The element before each one, as an array.</param>
-        /// <param name="operandOf">The operand behind each input of the step, less the element before.</param>
+        /// <param name="source">The inputs of the step in their original and scan layouts.</param>
         /// <param name="arriving">The input that stands for the gradient, or null when there is none.</param>
         /// <param name="gradient">The gradient to put there.</param>
         /// <returns>The pass.</returns>
-        private static NDExprBindContext StepsAsArrays(E y, NDExprRecurrence scan, E before, Func<int, E> operandOf, InputNode arriving = null, E gradient = null)
+        private static NDExprBindContext StepsAsArrays(E y, NDExprRecurrence scan, E before, ScanInputs source, InputNode arriving = null, E gradient = null)
         {
             // A callback can return an expression with reverse rules of its own. Carry them
             // back to the array graph so a later derivative sees the same edges. Our own nodes in the step have some too.
@@ -191,7 +191,7 @@ public abstract partial class NDExpr
                 if (ReferenceEquals(read, arriving))
                     return gradient;
                 CheckStepInput(read, scan.StepInputs);
-                return read.Index == scan.Carried ? before : operandOf(read.Index);
+                return read.Index == scan.Carried ? before : source.AtStep(read.Index);
             }
         }
 

@@ -1875,6 +1875,10 @@ Console.WriteLine(dx);                             // [2. 4. 6.]
 
 `loss.Backward(input)` evaluates the derivative immediately. Use `NDExpr.Gradient(loss, input)` to build reusable expressions or `NDExpr.Vjp(output, seed, input)` to supply the incoming gradient for an array result. Differentiation requires embedded arrays of known shape and real floating-point variables. Rebuild the graph when shapes change. An `np.matrix` is refused, because its `*` is the matrix product. Pass `np.asarray(m)`, a view of the same memory.
 
+If a rule returns the incoming gradient unchanged, every broadcast copy still contributes. For example, adding a three-element bias to four rows and summing the result gives the bias a gradient of `[4, 4, 4]`. With zero rows it gets `[0, 0, 0]`.
+
+Without an axis, `Scan`, `CumSum` and `CumProd` read the elements in row-major order. The gradient has the original input shape, even for a scalar or transposed view. With an axis, `Scan` broadcasts `init` against the shape left after removing that axis.
+
 In the body of a `Scan`, the rule of a value that reads `NDExpr.Prev` belongs to one step. This recurrence clips what flows back from each step to the one before:
 
 ```csharp

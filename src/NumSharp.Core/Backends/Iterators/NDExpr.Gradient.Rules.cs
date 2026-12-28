@@ -28,14 +28,17 @@ public abstract partial class NDExpr
                     var arriving = rule.TakesAnyShape ? g : whole ??= InFull(g, node);
                     if (rule.Contribution(arriving, node) is not { } contribution)
                         continue;
-                    if (ReferenceEquals(contribution, arriving))
-                        contribution = g;   // handed through, so the number can go on
-                    else
+                    bool handedThrough = ReferenceEquals(contribution, arriving);
+                    if (!handedThrough)
                         contribution = _stepInputs is null ? WithoutOpenShifts(contribution, isOfARule: true) : WithinOneStep(contribution);
                     // It is the input's gradient, whatever shape the node has (a determinant's is a matrix). One that is larger is summed to
                     // the input's shape, as PyTorch does with what a Function returns.
                     if (!DefaultEngine.TryBroadcast(new[] { ShapeOf(contribution), ShapeOf(rule.Input) }, out var joint))
                         throw new NotSupportedException($"The gradient that {node} gives to an operand of shape {Shape.PythonTupleRepr(DimsOf(rule.Input))} has shape {Shape.PythonTupleRepr(DimsOf(contribution))}.");
+                    // Keep the compact representation only after checking the shape the rule
+                    // returned. The full shape tells Unbroadcast how many copies to sum.
+                    if (handedThrough)
+                        contribution = g;
                     // A rule can return a mask or a wider value even when its input and output
                     // share a dtype. Convert each contribution before adding paths (bool + bool is OR).
                     var target = TypeOf(rule.Input);

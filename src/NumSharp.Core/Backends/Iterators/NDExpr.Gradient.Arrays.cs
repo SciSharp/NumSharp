@@ -141,26 +141,30 @@ public abstract partial class NDExpr
         /// <param name="y">The node.</param>
         /// <param name="scan">Which one.</param>
         /// <param name="g">Its gradient.</param>
-        /// <exception cref="NotSupportedException">Several axes read as one row.</exception>
         private void OfCumulative(E y, NDExprScan scan, E g)
         {
             E x = y.OperandAt(0);
             if (!Reaches(x))
                 return;
-            if (scan.Axis is null && DimsOf(x).Length != 1)
-                throw NoDerivative(y);
-            int axis = scan.Axis is { } given ? given < 0 ? given + DimsOf(x).Length : given : 0;
+            // NumPy's PyArray_CheckAxis ravels for axis=None and for a scalar.
+            // The result always has the axis, even when the input was a scalar.
+            var input = ShapeOf(x);
+            int rank = ShapeOf(y).NDim;
+            int axis = scan.Axis is { } given ? given < 0 ? given + rank : given : 0;
             E full = E.Flip(InFull(g, y), axis);
+            E dx;
             if (scan.Total == NDExprReduceKind.Sum)
+                dx = E.Flip(E.CumSum(full, axis), axis);
+            else
             {
-                Accumulate(x, InTypeOf(x, y, E.Flip(E.CumSum(full, axis), axis)));
-                return;
+                // y[i] is the product up to i. Of x[k] each later y[i] has everything before k, which is y[k - 1], and the factors
+                // between k and i, which the recurrence collects: back[k] = g[k] + x[k + 1] * back[k + 1].
+                E values = input.NDim == rank ? x : E.Reshape(x, input.size);
+                E later = E.Shift(E.Flip(values, axis), 1, axis, fill: 0.0);
+                dx = E.Shift(y, 1, axis, fill: 1.0) * E.Flip(E.Scan(full + later * E.Prev, 0.0, axis), axis);
             }
 
-            // y[i] is the product up to i. Of x[k] each later y[i] has everything before k, which is y[k - 1], and the factors between k and i,
-            // which the recurrence collects: back[k] = g[k] + x[k + 1] * back[k + 1].
-            E later = E.Shift(E.Flip(x, axis), 1, axis, fill: 0.0);
-            Accumulate(x, InTypeOf(x, y, E.Shift(y, 1, axis, fill: 1.0) * E.Flip(E.Scan(full + later * E.Prev, 0.0, axis), axis)));
+            Accumulate(x, InTypeOf(x, y, input.NDim == rank ? dx : E.Reshape(dx, input.dimensions)));
         }
 
         /// <summary>The gradients of a shift with a fill: the shift back, and what stood at the filled places.</summary>
@@ -190,6 +194,71 @@ public abstract partial class NDExpr
             Accumulate(fill, InTypeOf(fill, y, Unbroadcast(there, ShapeOf(there), shape, TypeOf(y))));
         }
 
+        /// <summary>
+        /// The operands as the forward scan reads them. A rule returned by another rule can
+        /// keep this mapping for a later derivative, so it must not retain the reverse pass.
+        /// </summary>
+        private sealed class ScanInputs
+        {
+            private readonly E _output;
+            private readonly int _carried;
+            private readonly Shape _grid;
+            private readonly E[] _flat;
+
+            /// <summary>Map the operands once, before any rule can capture them.</summary>
+            public ScanInputs(ReversePass pass, E output, NDExprRecurrence scan)
+            {
+                _output = output;
+                _carried = scan.Carried;
+                if (scan.Axis is not null)
+                    return;
+
+                // With axis=None the forward loop broadcasts the operands together before
+                // reading them as one row in C order. Vectors already have that layout.
+                int count = output.OperandCount - 1;   // init stands last
+                int i = 0;
+                while (i < count && pass.ShapeOf(output.OperandAt(i)).NDim <= 1)
+                    i++;
+                if (i == count)
+                    return;
+
+                var shapes = new Shape[count];
+                for (i = 0; i < count; i++)
+                    shapes[i] = pass.ShapeOf(output.OperandAt(i));
+                DefaultEngine.TryBroadcast(shapes, out _grid);   // checked by ShapeOf(output)
+                _flat = new E[scan.StepInputs.Length];
+                for (i = 0; i < _flat.Length; i++)
+                {
+                    if (i == _carried)
+                        continue;
+                    var source = Original(i);
+                    if (!pass.ShapeOf(source).dimensions.AsSpan().SequenceEqual(_grid.dimensions))
+                        source = E.BroadcastTo(source, _grid.dimensions);
+                    _flat[i] = E.Reshape(source, _grid.size);
+                }
+            }
+
+            /// <summary>The operand of a numbered input other than Prev.</summary>
+            public E Original(int input) => _output.OperandAt(input < _carried ? input : input - 1);
+
+            /// <summary>The same input as it is read at each step.</summary>
+            public E AtStep(int input) => _flat is null ? Original(input) : _flat[input];
+
+            /// <summary>Restore the grid before summing shared rows or columns.</summary>
+            public void GiveTo(ReversePass pass, int input, E share)
+            {
+                var operand = Original(input);
+                if (_flat is null)
+                    pass.Give(_output, operand, share);
+                else if (pass.Reaches(operand))
+                {
+                    var restored = E.Reshape(pass.InFull(share, _output), _grid.dimensions);
+                    var reduced = pass.Unbroadcast(restored, _grid, pass.ShapeOf(operand), pass.TypeOf(_output));
+                    pass.Accumulate(operand, pass.InTypeOf(operand, _output, reduced));
+                }
+            }
+        }
+
         /// <summary>The gradients of a recurrence, <c>y[t] = f(y[t - 1], x[t])</c>: backpropagation through time, which is a recurrence from the
         ///     other end.</summary>
         /// <param name="y">The node.</param>
@@ -201,38 +270,36 @@ public abstract partial class NDExpr
         ///     operands and the results shifted by one, so nothing here is a loop of its own: NumSharp's kernels run both ways.
         ///     A step with a rule of the caller's need not have such a factor (<see cref="OfRuledRecurrence"/>).
         /// </remarks>
-        /// <exception cref="NotSupportedException">Several axes read as one row.</exception>
         private void OfRecurrence(E y, NDExprRecurrence scan, E g)
         {
             var dims = DimsOf(y);
-            if (scan.Axis is null && dims.Length != 1)
-                throw NoDerivative(y);
             int axis = scan.Axis is { } given ? given < 0 ? given + dims.Length : given : 0, inputs = y.OperandCount;
             E init = y.OperandAt(inputs - 1);
-            // The body reads numbered inputs: the operands in their order, and the element before among them.
-            E Operand(int input) => y.OperandAt(input < scan.Carried ? input : input - 1);
+            var source = new ScanInputs(this, y, scan);
 
-            var initDims = DimsOf(init).ToList();
-            if (initDims.Count > 0)
-                initDims.Insert(axis, 1);
-            var before = E.Shift(y, 1, axis, fill: initDims.Count == 0 ? init : E.Reshape(init, initDims.ToArray()));
+            // Init broadcasts against a single step, right-aligned after removing the
+            // scan axis. Kept puts that axis back only if it falls among init's axes.
+            var start = ShapeOf(init);
+            bool extraAxes = start.NDim >= dims.Length;   // allowed only for a single value
+            E fill = start.IsScalar ? init : extraAxes ? E.Reshape(init) : Kept(init, ShapeOf(y), [axis], keepdims: false);
+            var before = E.Shift(y, 1, axis, fill: fill);
 
-            var types = Enumerable.Range(0, inputs).Select(i => i == scan.Carried ? TypeOf(y) : TypeOf(Operand(i))).ToArray();
+            var types = Enumerable.Range(0, inputs).Select(i => i == scan.Carried ? TypeOf(y) : TypeOf(source.Original(i))).ToArray();
             E passed;
             if (scan.Body.Holds(NDExprContent.Extension))
-                passed = OfRuledRecurrence(y, scan, InFull(g, y), axis, before, Operand, types);
+                passed = OfRuledRecurrence(y, scan, InFull(g, y), axis, before, source, types);
             else
             {
                 var factors = new ReversePass(scan.Body, scan.StepInputs, types, Shape.NewScalar(), this)
                     .Run(null, scan.StepInputs, isPartial: true);
-                E Factor(int input) => factors[input] is { } factor ? Bound(factor, StepsAsArrays(y, scan, before, Operand)) : null;
+                E Factor(int input) => factors[input] is { } factor ? Bound(factor, StepsAsArrays(y, scan, before, source)) : null;
 
                 E back = InFull(g, y), step = Factor(scan.Carried);
                 if (step is not null)
                     back = FromTheEnd(y, scan, back, step, axis);
                 for (int i = 0; i < inputs; i++)
                     if (i != scan.Carried && factors[i] is not null)
-                        Give(y, Operand(i), Times(back, Factor(i)));
+                        source.GiveTo(this, i, Times(back, Factor(i)));
                 passed = step is null ? null : Times(back, step);
             }
 
@@ -242,7 +309,9 @@ public abstract partial class NDExpr
                 var first = E.Slice(passed, axis, 0, 1);
                 var kept = DimsOf(first).ToList();
                 kept.RemoveAt(axis);
-                Accumulate(init, InTypeOf(init, y, Unbroadcast(E.Reshape(first, kept.ToArray()), new Shape(kept.ToArray(), copy: false), ShapeOf(init), TypeOf(y))));
+                var step = new Shape(kept.ToArray(), copy: false);
+                var contribution = Unbroadcast(E.Reshape(first, step.dimensions), step, extraAxes ? Shape.NewScalar() : start, TypeOf(y));
+                Accumulate(init, InTypeOf(init, y, contribution));
             }
         }
 

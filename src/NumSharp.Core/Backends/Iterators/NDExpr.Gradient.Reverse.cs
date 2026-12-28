@@ -459,6 +459,10 @@ public abstract partial class NDExpr
         /// <returns>A gradient that broadcasts to <paramref name="to"/>.</returns>
         private E Unbroadcast(E g, Shape from, Shape to, NPTypeCode type)
         {
+            // An empty sum is zero even if the compact gradient holds NaN or infinity.
+            // Multiplying that representative element by the repeat count would give NaN.
+            if (from.size == 0 && to.size != 0)
+                return Number(0, type);
             long[] full = from.dimensions, own = to.dimensions, has = ShapeOf(g).dimensions;
             int lead = full.Length - own.Length, missing = full.Length - has.Length;
             List<int> gone = new(), kept = new();

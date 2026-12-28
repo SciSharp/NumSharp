@@ -80,20 +80,26 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   properties on the concrete nodes. Keep compiler state out of this surface. The private reverse pass adds
   contributions from every reader, reduces broadcast axes and casts each gradient to its parameter's dtype.
   See `NDExprPublicSurfaceTests`, `NDExprGradientTests`, `NDExprGradientEdgeTests`, `NDExprReverseRuleTests`,
-  `NDExprGradientShiftTests`, `NDExprGradientClassTests`, `NDExprCustomGradientTests`, `NDExprScanRuleTests` and
-  `NDExprGradientCountTests`.
+  `NDExprGradientShiftTests`, `NDExprGradientClassTests`, `NDExprCustomGradientTests`, `NDExprScanRuleTests`,
+  `NDExprGradientCountTests` and `NDExprRuleBroadcastTests`.
 - Snapshot `wrt` before the pass. Validate each rule as it is copied. A reshape, broadcast or transpose must
-  validate, key and execute with the same private copy of its dimensions or permutation.
+  validate, key and execute with the same private copy of its dimensions or permutation. The public compilers
+  use `CheckedInputTypes` to snapshot a positional signature before validating any entry.
 - Keep user callbacks on the calling thread. A caller may hold a lock the rule needs. Scan construction and
   reverse mode use `NDExprSharedNodes.PostOrder` for iterative walks over public operands. These walks detect
   cycles and propagate visitor exceptions. Reserve `NDExprStack.WithRoom` for retryable internal passes.
-  Cast rule contributions before accumulating them so masks add numerically.
+  Cast rule contributions before accumulating them so masks add numerically. If a callback returns the
+  incoming gradient unchanged, check its full shape before using the compact representation in `Unbroadcast`.
+  An empty sum is zero even when the value repeated zero times is a NaN.
 - A delegate can reenter the same compiled expression. Keep the active integer mean buffer out of the thread
   cache through the last block. Snapshot positional and output lists that later statements, deferred copies or
   exception cleanup will read after a delegate runs. See `NDExprNestedCallbackTests`.
 
 ### The gradient of a scan
 
+- For a flat `Scan`, `ScanInputs` broadcasts operands before reading them in C order and restores the grid
+  before summing broadcast axes. An explicit axis leaves a step against which `init` broadcasts from the right.
+  Flat `CumSum` and `CumProd` also restore their operand's shape, including a scalar's.
 - It is a scan the other way (`OfRecurrence`): the gradient that a step hands to the one before is a slope times the one
   that arrives. The slopes are arrays (`StepsAsArrays`), computed from the results: the step's result IS the scan's node,
   never a second copy of the step, or a rule that is no multiple of its gradient would be asked for two parts of it.
