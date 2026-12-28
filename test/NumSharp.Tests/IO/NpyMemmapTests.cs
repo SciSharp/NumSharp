@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using NumSharp.IO;
 
@@ -11,8 +12,8 @@ namespace NumSharp.Tests.IO
     ///     Behavior probed against NumPy 2.4.2. Through <c>np.load</c> only <c>r</c>/<c>readonly</c>,
     ///     <c>r+</c> and <c>c</c> actually work; the other four documented spellings validate but fail
     ///     downstream in NumPy too, and are reproduced verbatim. A memmap holds the file open until the
-    ///     array (and every view of it) is released — the tests collect before reopening / deleting, exactly
-    ///     as a NumPy user does with <c>del a; gc.collect()</c>. That collection is a YOUNG one
+    ///     array and every view are released. Tests with undisposed views collect before reopening or deleting the file.
+    ///     That collection is a YOUNG one
     ///     (<see cref="ReleaseUndisposedViews"/>): a forced full collection costs tens of milliseconds in-suite
     ///     because it marks the whole test run's heap, and the 70 this class used to force (a collect / drain /
     ///     collect per test cleanup plus eight inline) were most of its ~3 s; a full collection is kept only as
@@ -154,6 +155,60 @@ namespace NumSharp.Tests.IO
             Assert.IsTrue(m.Shape.IsFContiguous, "a fortran-order file maps to an F-contiguous view");
             Assert.IsTrue(np.array_equal(m, expected), "F-order logical layout must match the normal read");
             m.Dispose();
+        }
+
+        /// <summary>
+        ///     The mapped array and its slices share the file until the last view is disposed.
+        /// </summary>
+        [TestMethod]
+        [DataRow(false, "i4")]
+        [DataRow(true, "i4")]
+        [DataRow(true, "U3")]
+        public void Mmap_LastViewDispose_ReleasesFileWithoutGc(bool fortran, string dtype)
+        {
+            using NDArray range = np.arange(6);
+            using NDArray matrix = range.reshape(2, 3);
+            using NDArray stored = matrix.astype(dtype, order: fortran ? 'F' : 'C');
+            string path = Write("mapped.npy", stored);
+            using NDArray expected = stored[":, -1"];
+
+            NDArray column;
+            using (NDArray mapped = (NDArray)np.load(path, mmap_mode: "r"))
+            {
+                Assert.AreEqual(fortran, mapped.Shape.IsFContiguous);
+                Assert.IsFalse(mapped.flags.owndata);
+                column = mapped[":, -1"];
+            }
+
+            using (column)
+            {
+                Assert.IsTrue(np.array_equal(column, expected));
+                Assert.IsFalse(column.flags.writeable);
+                if (OperatingSystem.IsWindows())
+                    Assert.IsFalse(CanOpenExclusively(path));
+            }
+
+            Assert.IsTrue(CanOpenExclusively(path));
+        }
+
+        [TestMethod]
+        public void Mmap_RejectsByteSizeOverflowBeforeTakingFileOwnership()
+        {
+            string path = Path.Combine(_dir, "oversize.npy");
+            using (FileStream file = File.Create(path))
+            {
+                np.lib.format.write_array_header_1_0(file, new Dictionary<string, object>
+                {
+                    ["descr"] = "<i8",
+                    ["fortran_order"] = false,
+                    ["shape"] = new long[] { 1L << 61 },
+                });
+            }
+
+            ValueError error = Assert.ThrowsException<ValueError>(() => np.load(path, mmap_mode: "r"));
+            Assert.AreEqual("array is too big; `arr.size * arr.dtype.itemsize` is larger than the maximum possible size.",
+                error.Message);
+            Assert.IsTrue(CanOpenExclusively(path));
         }
 
         [TestMethod]

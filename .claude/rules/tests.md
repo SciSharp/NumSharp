@@ -159,8 +159,8 @@ mapped memory ends. Two tools make it fail:
   `np`'s class constructor takes about 120 ms in a fresh load context (a 30 ms limit on the fastest of three collectible
   contexts, `[DoNotParallelize]`); `np.load_npy` of a file stages it through a fresh 256 KB managed buffer where NumPy
   reads straight into the array (a per-thread allocation count); no workflow runs the suite on Mono
-  (`UseMonoRuntime=true`, a scan of `.github/workflows`). Its fourth finding, a memory map of a Fortran-ordered `.npy`
-  that `Dispose` never releases, is `OpenBugs.Mmap_FortranOrder_DisposeReleasesTheFile` in `OpenBugs.cs`.
+  (`UseMonoRuntime=true`, a scan of `.github/workflows`). The fourth finding is fixed: a mapped Fortran-order `.npy`
+  releases its file on last dispose, as `IO/NpyMemmapTests.cs` verifies.
   `OpenBugs.Consumers.OptunaSharp.cs` holds OptunaSharp's (moving its hand-ported NumPy math onto NumSharp,
   2026-11-11), its first pin a regression test since QB43's fix (2026-11-12, as are `ParityQb_QB43_*` and
   `OpenBugsReductionTests.Median_OfNegativeZeros_IsPositiveZero`): `np.percentile` / `np.nanpercentile` /

@@ -1148,6 +1148,7 @@ namespace NumSharp.IO
                         throw new FormatException("negative dimensions are not allowed");
 
                 long count = header.Count;
+                AllocationGuard.CheckDimensions(header.Shape, header.Dtype.FileItemSize);
                 if (count == 0)
                 {
                     // No element bytes to point at — return a plain empty array and drop the handle.
@@ -1228,11 +1229,11 @@ namespace NumSharp.IO
             }
         }
 
-        // Acquire the view pointer, wrap it in an NDArray whose free-callback releases the whole mapping,
-        // and apply fortran-order / read-only exactly as ReadArray does.
+        // NumPy passes the file's order to ndarray.__new__ over the mapped buffer.
         private static unsafe NDArray MapAndWrap(HeaderData header, MemoryMappedViewAccessor view,
                                                  MemoryMappedFile mmf, long dataOffset, long count, bool writeable)
         {
+            Shape shape = new Shape(header.Shape, header.FortranOrder ? 'F' : 'C', copy: false);
             byte* basePtr = null;
             view.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
             byte* dataPtr = basePtr + view.PointerOffset + dataOffset;
@@ -1252,40 +1253,20 @@ namespace NumSharp.IO
             // A string file's elements are its descriptor's width: the mapped bytes become a string slice of that
             // descriptor (the lane alone cannot size them); every other dtype wraps a typed block.
             NDArray nd = header.Dtype.Descr != null
-                ? WrapMappedStrings(header.Dtype.Descr, (byte*)dataPtr, count, free, new Shape(header.Shape, copy: false))
-                : WrapMappedBlock(header.Dtype.TypeCode, (void*)dataPtr, count, free, new Shape(header.Shape, copy: false));
+                ? WrapMappedStrings(header.Dtype.Descr, dataPtr, count, free, shape)
+                : WrapMappedBlock(header.Dtype.TypeCode, dataPtr, count, free, shape);
 
             // The mapped memory belongs to the file mapping, not the array — NumPy's memmap has the mmap
             // object as its (non-array) base and reports owndata=False in EVERY mode ('r'/'r+'/'c').
             nd.Storage.ExternalBase = true;
-            nd.Storage.OnReshaped(); // drop the wrap ctor's OWNDATA bit ('r+'/'c' take no later shape swap)
+            nd.Storage.OnReshaped();
 
-            // 'r'/'readonly' → non-writeable, applied to the WRAP storage (the owner) BEFORE any view is
-            // taken: the F-order reshape/transpose below then inherit read-onlyness from it, and
-            // setflags(write: true) refuses both the owner (WriteProtected — NumPy's non-writable mmap
-            // buffer base) and every view of it (base non-writeable). Clearing only the FINAL view's
-            // shape would leave the wrap storage writeable underneath it, and the base-chain re-enable
-            // rule would then let a write reach PROT_READ pages.
+            // Read-only mappings also forbid their slices from re-enabling writes through setflags.
             if (!writeable)
             {
                 nd.Storage.WriteProtected = true;
                 nd.Storage.SetShapeUnsafe(nd.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
             }
-
-            // The file holds F-order data: interpret the flat bytes with the reversed shape, then transpose
-            // — NumPy's `array.reshape(shape[::-1]).transpose()`. The transpose is a zero-copy view, so the
-            // result still shares the mapped memory.
-            if (header.FortranOrder && header.Shape.Length > 1)
-            {
-                var reversed = new long[header.Shape.Length];
-                for (int i = 0; i < header.Shape.Length; i++)
-                    reversed[i] = header.Shape[header.Shape.Length - 1 - i];
-                nd = nd.reshape(new Shape(reversed, copy: false)).T;
-            }
-
-            // Defensive: the wrap-storage clear above already propagates through reshape/transpose.
-            if (!writeable && nd.Shape.IsWriteable)
-                nd.Storage.SetShapeUnsafe(nd.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
 
             return nd;
         }
@@ -1303,7 +1284,7 @@ namespace NumSharp.IO
         /// <returns>The mapped string array.</returns>
         private static unsafe NDArray WrapMappedStrings(DType descr, byte* dataPtr, long count, Action free, Shape shape)
         {
-            var block = new UnmanagedMemoryBlock<byte>(dataPtr, count * descr.itemsize, free);
+            UnmanagedMemoryBlock<byte> block = new UnmanagedMemoryBlock<byte>(dataPtr, count * descr.itemsize, free);
             return new NDArray(new Backends.UnmanagedStorage(new StringArraySlice(new ArraySlice<byte>(block), descr), shape));
         }
 
@@ -1333,8 +1314,8 @@ namespace NumSharp.IO
 
         private static unsafe NDArray WrapAs<T>(void* dataPtr, long count, Action free, Shape shape) where T : unmanaged
         {
-            var block = new UnmanagedMemoryBlock<T>((T*)dataPtr, count, free);
-            return new NDArray(new ArraySlice<T>(block), shape);
+            UnmanagedMemoryBlock<T> block = new UnmanagedMemoryBlock<T>((T*)dataPtr, count, free);
+            return new NDArray(new Backends.UnmanagedStorage(new ArraySlice<T>(block), shape));
         }
 
         #endregion
