@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -118,6 +119,56 @@ namespace NumSharp.Tests.Math
             NDArray values = np.array(new[] { -1d, 4d });
             NDMaskedArray masked = np.ma.sqrt(values);
             CollectionAssert.AreEqual(new[] { true, false }, np.ma.getmaskarray(masked).ToArray<bool>());
+        }
+
+        [TestMethod]
+        public void LogarithmsAndAtanhReportPolesSeparatelyFromInvalidArguments()
+        {
+            List<(string, int)> events = new();
+            using IDisposable errors = np.errstate((message, flags) => events.Add((message, flags)), all: "call");
+            using NDArray logInput = np.array(new[] { -1d, -0d, 1d });
+            using NDArray hyperbolicInput = np.array(new[] { 2d, -1d, 0d });
+            foreach (Func<NDArray, NDArray> operation in new Func<NDArray, NDArray>[]
+                     { value => np.log(value), value => np.log2(value), value => np.log10(value) })
+            {
+                events.Clear();
+                using NDArray result = operation(logInput);
+                CollectionAssert.AreEqual(new[] { ("divide by zero", 9), ("invalid value", 9) }, events);
+            }
+            events.Clear();
+            using NDArray hyperbolic = np.arctanh(hyperbolicInput);
+            CollectionAssert.AreEqual(new[] { ("divide by zero", 9), ("invalid value", 9) }, events);
+        }
+
+        [TestMethod]
+        public void Log1pDistinguishesHalfValuesAtBothSidesOfTheNormalBoundary()
+        {
+            using IDisposable errors = np.errstate(all: "raise");
+            using NDArray positive = NDArray.Scalar(BitConverter.UInt16BitsToHalf(0x0400));
+            using NDArray negative = NDArray.Scalar(BitConverter.UInt16BitsToHalf(0x8400));
+            using NDArray tiny = NDArray.Scalar(Half.Epsilon);
+            Assert.AreEqual("underflow encountered in log1p",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.log1p(positive)).Message);
+            using NDArray exact = np.log1p(tiny);
+            using NDArray normal = np.log1p(negative);
+            Assert.AreEqual(Half.Epsilon, exact.GetHalf());
+            Assert.AreEqual(negative.GetHalf(), normal.GetHalf());
+        }
+
+        [TestMethod]
+        public void ReciprocalAndSquareReportRangeErrors()
+        {
+            using IDisposable errors = np.errstate(all: "raise");
+            using NDArray tiny = NDArray.Scalar(double.Epsilon);
+            using NDArray maximum = NDArray.Scalar(double.MaxValue);
+            Assert.AreEqual("overflow encountered in reciprocal",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.reciprocal(tiny)).Message);
+            Assert.AreEqual("underflow encountered in reciprocal",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.reciprocal(maximum)).Message);
+            Assert.AreEqual("overflow encountered in square",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.square(maximum)).Message);
+            Assert.AreEqual("underflow encountered in square",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.square(tiny)).Message);
         }
     }
 }

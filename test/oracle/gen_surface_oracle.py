@@ -2886,11 +2886,49 @@ def gen_genfromtxt_records():
     call("typed-long-names", ["1,2,3"], dtype="f8", names=["a", "b", "c", "d"])
 
 
+def gen_floating_point_domains():
+    def call(operation, name, values, dtype, masked=False):
+        operands = [operand(np.asarray(values, dtype=dtype), "c")[1]]
+        params = {"ufunc": operation.__name__, "all": "raise"}
+        if masked:
+            operands.extend([operand(np.array([False, True]), "c")[1],
+                             operand(np.array([-23, -23], dtype=dtype), "c")[1]])
+            params["where"] = True
+
+        def run(ops):
+            with np.errstate(all="raise"):
+                return operation(ops[0], where=ops[1], out=ops[2]) if masked else operation(ops[0])
+
+        emit("fpstate", "errstate", f"{np.dtype(dtype).name}:{operation.__name__}:{name}", operands, params, "array", run)
+
+    for dtype in (np.float16, np.float32, np.float64):
+        limits = np.finfo(dtype)
+        for operation in (np.log, np.log2, np.log10):
+            call(operation, "pole", [-1, -0.0, 1], dtype)
+            call(operation, "domain", [-np.inf, np.inf], dtype)
+            call(operation, "masked-domain", [-1, 1], dtype, masked=True)
+        call(np.log1p, "pole", [-2, -1], dtype)
+        call(np.log1p, "domain", [-2, np.inf], dtype)
+        call(np.log1p, "masked-domain", [-2, 0], dtype, masked=True)
+        for operation, values in ((np.arcsin, [1, 2]), (np.arccos, [-np.inf, -1]),
+                                  (np.arccosh, [0, 1]), (np.arctanh, [0, 2])):
+            call(operation, "domain", values, dtype)
+        call(np.arctanh, "pole", [-1, 1, 2], dtype)
+        call(np.reciprocal, "zero", [0, 1], dtype)
+        call(np.reciprocal, "overflow", [limits.smallest_subnormal], dtype)
+        call(np.reciprocal, "underflow", [limits.max], dtype)
+        call(np.square, "overflow", [limits.max], dtype)
+        call(np.square, "underflow", [limits.smallest_subnormal], dtype)
+        call(np.square, "masked-overflow", [limits.max, 2], dtype, masked=True)
+    call(np.log1p, "positive-normal-rounding", [np.finfo(np.float16).tiny], np.float16)
+    call(np.log1p, "exact-min-subnormal", [np.finfo(np.float16).smallest_subnormal], np.float16)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
             gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs,
-            gen_business_days, gen_record_io, gen_genfromtxt_records]
+            gen_business_days, gen_record_io, gen_genfromtxt_records, gen_floating_point_domains]
 
 
 def main():

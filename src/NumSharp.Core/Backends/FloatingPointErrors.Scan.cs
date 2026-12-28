@@ -162,9 +162,51 @@ namespace NumSharp.Backends
         private static FloatingPointStatus Unary<T>(T value, UnaryOp op) where T : unmanaged, IFloatingPointIeee754<T>
         {
             if (T.IsNaN(value))
-                return IsSignalingNaN(value) ? FloatingPointStatus.Invalid : FloatingPointStatus.None;
-            if (op == UnaryOp.Sqrt)
-                return value < T.Zero ? FloatingPointStatus.Invalid : FloatingPointStatus.None;
+                return RaisesOnSignalingNaN<T>(op) && IsSignalingNaN(value) ? FloatingPointStatus.Invalid : FloatingPointStatus.None;
+            return op switch
+            {
+                UnaryOp.Sqrt => DomainStatus(value, T.Zero, pole: false),
+                UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 => DomainStatus(value, T.Zero, pole: true),
+                UnaryOp.Log1p => Log1pStatus(value),
+                UnaryOp.ASin or UnaryOp.ACos => DomainStatus(T.One, T.Abs(value), pole: false),
+                UnaryOp.Acosh => DomainStatus(value, T.One, pole: false),
+                UnaryOp.Atanh => DomainStatus(T.One, T.Abs(value), pole: true),
+                UnaryOp.Reciprocal => Binary(T.One, value, BinaryOp.Divide),
+                UnaryOp.Square => Binary(value, value, BinaryOp.Multiply),
+                UnaryOp.Exp => ExpStatus(value),
+                _ => FloatingPointStatus.None,
+            };
+        }
+
+        private static bool RaisesOnSignalingNaN<T>(UnaryOp op) where T : unmanaged
+            => op switch
+            {
+                UnaryOp.Log => typeof(T) == typeof(float),
+                UnaryOp.Log2 => typeof(T) != typeof(double),
+                UnaryOp.Log10 or UnaryOp.Log1p or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Acosh or UnaryOp.Atanh => false,
+                _ => true,
+            };
+
+        private static FloatingPointStatus DomainStatus<T>(T value, T lower, bool pole)
+            where T : unmanaged, IFloatingPointIeee754<T>
+            => value < lower ? FloatingPointStatus.Invalid
+                : pole && value == lower ? FloatingPointStatus.Divide : FloatingPointStatus.None;
+
+        private static FloatingPointStatus Log1pStatus<T>(T value) where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            FloatingPointStatus domain = DomainStatus(value, -T.One, pole: true);
+            if (domain != FloatingPointStatus.None || typeof(T) != typeof(Half))
+                return domain;
+            // NumPy computes binary16 log1p in binary32, then narrows. The two smallest signed
+            // subnormals are returned exactly by the binary32 kernel, and -minNormal rounds as normal.
+            ushort bits = Unsafe.As<T, ushort>(ref value);
+            int magnitude = bits & 0x7fff;
+            return (magnitude is > 1 and < 0x400) || bits == 0x0400
+                ? FloatingPointStatus.Underflow : FloatingPointStatus.None;
+        }
+
+        private static FloatingPointStatus ExpStatus<T>(T value) where T : unmanaged, IFloatingPointIeee754<T>
+        {
             if (!T.IsFinite(value))
                 return FloatingPointStatus.None;
             T result = T.Exp(value);

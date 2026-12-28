@@ -15,7 +15,7 @@ namespace NumSharp.Backends
             // parsing -- it precedes loop resolution (the dtype= no-loop
             // raise inside ResolveUnaryFloatReturnType).
             ValidateWhereMask(where);
-            return ExecuteUnaryOp(nd, UnaryOp.Atanh, ResolveUnaryFloatReturnType(nd, typeCode, "arctanh"), @out, where);
+            return ExecuteTrackedUnary(nd, UnaryOp.Atanh, ResolveUnaryFloatReturnType(nd, typeCode, "arctanh"), @out, where);
         }
     }
 }

@@ -11,7 +11,8 @@ namespace NumSharp
 
         /// <summary>Sets floating-point error modes for the current execution context and returns the previous modes.</summary>
         /// <remarks>Each mode accepts <c>ignore</c>, <c>warn</c>, <c>raise</c>, <c>call</c>, <c>print</c> or <c>log</c>.
-        /// A category-specific value takes precedence over <paramref name="all"/>.</remarks>
+        /// A category-specific value takes precedence over <paramref name="all"/>. Configured modes apply to the
+        /// supported real ufunc loops. Input and output dtype conversions do not report flags.</remarks>
         public static Dictionary<string, string> seterr(string all = null, string divide = null, string over = null,
             string under = null, string invalid = null)
             => FloatingPointErrors.SetModes(all, divide, over, under, invalid);
@@ -27,6 +28,7 @@ namespace NumSharp
         public static object seterrcall(object func) => FloatingPointErrors.SetCallback(func);
 
         /// <summary>Applies error modes until the returned scope is disposed. Use a <c>using</c> statement.</summary>
+        /// <remarks>Like <see cref="seterr"/>, this scope reports status from supported real ufunc loops.</remarks>
         public static IDisposable errstate(string all = null, string divide = null, string over = null,
             string under = null, string invalid = null)
             => FloatingPointErrors.Push(all, divide, over, under, invalid, replaceCallback: false, callback: null);

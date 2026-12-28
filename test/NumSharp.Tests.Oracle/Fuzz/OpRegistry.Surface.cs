@@ -79,8 +79,8 @@ namespace NumSharp.Tests.Fuzz
                 case "errstate":
                 {
                     using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
-                    NDArray where = p.ContainsKey("where") ? ops[2] : null;
-                    NDArray output = p.ContainsKey("where") ? ops[3] : null;
+                    NDArray where = p.ContainsKey("where") ? ops[^2] : null;
+                    NDArray output = p.ContainsKey("where") ? ops[^1] : null;
                     return SurfStr(p, "ufunc") switch
                     {
                         "divide" => np.divide(ops[0], ops[1], output, where),
@@ -89,6 +89,16 @@ namespace NumSharp.Tests.Fuzz
                         "add" => np.add(ops[0], ops[1]),
                         "subtract" => np.subtract(ops[0], ops[1]),
                         "multiply" => np.multiply(ops[0], ops[1]),
+                        "log" => np.log(ops[0], output, where),
+                        "log2" => np.log2(ops[0], output, where),
+                        "log10" => np.log10(ops[0], output, where),
+                        "log1p" => np.log1p(ops[0], output, where),
+                        "arcsin" => np.arcsin(ops[0], output, where),
+                        "arccos" => np.arccos(ops[0], output, where),
+                        "arccosh" => np.arccosh(ops[0], output, where),
+                        "arctanh" => np.arctanh(ops[0], output, where),
+                        "reciprocal" => np.reciprocal(ops[0], output, where),
+                        "square" => np.square(ops[0], output, where),
                         _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
                     };
                 }

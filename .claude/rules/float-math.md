@@ -17,7 +17,8 @@ paths:
 `geterrcall` and `seterrcall` address the handler. `warn` reports through .NET Trace, `print` uses standard error,
 and `log` writes to a `TextWriter`. `call` receives the error kind and NumPy's combined status bits.
 
-The real `add`, `subtract`, `multiply`, `divide`, `sqrt` and `exp` loops observe an explicitly configured state.
+The real `add`, `subtract`, `multiply`, `divide`, `sqrt`, `exp`, `log`, `log2`, `log10`, `log1p`, `arcsin`,
+`arccos`, `arccosh`, `arctanh`, `reciprocal` and `square` loops observe an explicitly configured state.
 They inspect the loop operands under the broadcast `where` mask and report after output is stored. The scan distinguishes
 exact subnormal products and quotients from underflow. Input and output dtype transfers do not contribute status yet.
 The existing kernel path remains uninstrumented until a caller configures the state. `numpy.ma` suppresses divide and
