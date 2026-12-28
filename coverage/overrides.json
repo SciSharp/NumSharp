@@ -3,6 +3,14 @@
   "aliases": {
   },
   "support": {
+    "numpy.errstate": {
+      "status": "partial",
+      "notes": "Returns an IDisposable C# scope. Reports loop arithmetic status for real add, subtract, multiply, divide, sqrt and exp during configured scopes. Other loops and dtype transfer flags are pending."
+    },
+    "numpy.seterr": {
+      "status": "partial",
+      "notes": "Sets the modes for real add, subtract, multiply, divide, sqrt and exp loop arithmetic in the current execution context. Other loops and dtype transfer flags are pending."
+    },
     "numpy.ndarray.data": {
       "status": "partial",
       "notes": "Returns np.MemoryView, NumSharp's analog of the memoryview (tobytes, hex, shape, strides, format, readonly and the contiguity flags are gated by surface.jsonl); the Python buffer protocol itself (cast, release, slicing) has no C# counterpart."

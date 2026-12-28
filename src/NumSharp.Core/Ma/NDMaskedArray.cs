@@ -4895,7 +4895,9 @@ namespace NumSharp
             using var scope = NDScope.Open();
             var d = AsData(a);
             // `result = self.f(d, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(d, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(d, @out?._data);
             // The domain over the raw data, evaluated once: the wrapper's mask and a masked out's wrap both read it.
             var dom = domain?.Invoke(d);
             if (@out is not null && !@out.IsPlainArrayWrapper)
@@ -5045,7 +5047,9 @@ namespace NumSharp
             if (promoteScalar)
                 PromoteMaScalar(a, b, ref da, ref db, strongOperand);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(da, db, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(da, db, @out?._data);
             if (@out is not null && !@out.IsPlainArrayWrapper)
                 WrapIntoMaskedOut(@out, unary: false, null, null);
             // `m = umath.logical_or(ma, getmaskarray(b))` (or the mirror, or both masks): a NEW array whenever either
@@ -5122,7 +5126,9 @@ namespace NumSharp
             // Same scalar-strong promotion as Binary (e.g. ma.floor_divide(int32, 2) → int64).
             PromoteMaScalar(a, b, ref da, ref db);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(da, db, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(da, db, @out?._data);
             // The domain over the raw data, evaluated once: the wrapper's mask and a masked out's wrap both read it.
             var dom = domain(ga, gb);
             NDArray addBackSkip = null;

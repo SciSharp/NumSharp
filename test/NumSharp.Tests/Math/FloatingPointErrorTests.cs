@@ -1,0 +1,123 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Threading.Tasks;
+
+namespace NumSharp.Tests.Math
+{
+    [TestClass]
+    public class FloatingPointErrorTests
+    {
+        [TestMethod]
+        public void ReportsAndRestoresModesAcrossNestedScopes()
+        {
+            using System.IDisposable restore = np.errstate();
+            Dictionary<string, string> defaults = np.seterr(all: "ignore", divide: "raise");
+            Assert.AreEqual("warn", defaults["divide"]);
+            Assert.AreEqual("ignore", defaults["under"]);
+            Assert.AreEqual("ignore", np.geterr()["invalid"]);
+            using NDArray numerator = np.array(new[] { 1d, 0d });
+            using NDArray zero = NDArray.Scalar(0d);
+            Assert.AreEqual("divide by zero encountered in divide",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.divide(numerator, zero)).Message);
+            using (np.errstate(divide: "ignore", invalid: "raise"))
+                Assert.AreEqual("invalid value encountered in divide",
+                    Assert.ThrowsExactly<FloatingPointError>(() => np.true_divide(numerator, zero)).Message);
+            Assert.AreEqual("raise", np.geterr()["divide"]);
+            Assert.AreEqual("ignore", np.geterr()["invalid"]);
+            Assert.AreEqual("invalid error mode 'Raise'", Assert.ThrowsExactly<ValueError>(() => np.seterr(invalid: "Raise")).Message);
+            Assert.AreEqual("ignore", np.geterr()["invalid"]);
+        }
+
+        [TestMethod]
+        public void CallReceivesTheWholeStatusAndLogReceivesOrderedMessages()
+        {
+            using System.IDisposable restore = np.errstate(all: "ignore");
+            using NDArray numerator = np.array(new[] { 1d, 0d });
+            using NDArray zero = NDArray.Scalar(0d);
+            List<(string, int)> events = new List<(string, int)>();
+            System.Action<string, int> handler = (kind, flags) => events.Add((kind, flags));
+            Assert.IsNull(np.seterrcall(handler));
+            Assert.AreSame(handler, np.geterrcall());
+            using (np.errstate(divide: "call"))
+            using (np.divide(numerator, zero)) { }
+            CollectionAssert.AreEqual(new[] { ("divide by zero", 9) }, events);
+
+            using StringWriter writer = new StringWriter(CultureInfo.InvariantCulture);
+            using (np.errstate(call: writer, all: "log"))
+            using (np.divide(numerator, zero)) { }
+            Assert.AreEqual("Warning: divide by zero encountered in divide\nWarning: invalid value encountered in divide\n", writer.ToString());
+            Assert.AreSame(handler, np.geterrcall());
+            using (np.errstate(call: null, divide: "call"))
+                Assert.AreEqual("python callback specified for divide by zero (in  divide) but no function found.",
+                    Assert.ThrowsExactly<NameError>(() => np.divide(numerator, zero)).Message);
+        }
+
+        [TestMethod]
+        public void DoesNotRaiseForExactSubnormalDivision()
+        {
+            using System.IDisposable errors = np.errstate(all: "raise");
+            using NDArray minimumNormal = NDArray.Scalar(double.ScaleB(1.0, -1022));
+            using NDArray minimumSubnormal = NDArray.Scalar(double.Epsilon);
+            using NDArray two = NDArray.Scalar(2d);
+            using NDArray exact = np.divide(minimumNormal, two);
+            Assert.AreEqual(double.ScaleB(1.0, -1023), exact.GetDouble());
+            Assert.AreEqual("underflow encountered in divide",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.divide(minimumSubnormal, two)).Message);
+            using NDArray halfNormal = NDArray.Scalar((System.Half)0.00006103515625);
+            using NDArray halfTwo = NDArray.Scalar((System.Half)2);
+            using NDArray halfExact = np.divide(halfNormal, halfTwo);
+            Assert.AreEqual((System.Half)0.000030517578125, halfExact.GetHalf());
+        }
+
+        [TestMethod]
+        public void OnlySelectedPositionsCountAndOutIsWrittenBeforeReporting()
+        {
+            using System.IDisposable errors = np.errstate(all: "raise");
+            using NDArray data = np.array(new[] { -4d, 9d });
+            using NDArray where = np.array(new[] { false, true });
+            Assert.AreSame(data, np.sqrt(data, @out: data, where: where));
+            CollectionAssert.AreEqual(new[] { -4d, 3d }, data.ToArray<double>());
+            Assert.AreEqual("invalid value encountered in sqrt",
+                Assert.ThrowsExactly<FloatingPointError>(() => np.sqrt(data, @out: data)).Message);
+            Assert.IsTrue(double.IsNaN(data.GetDouble(0)));
+            Assert.AreEqual(System.Math.Sqrt(3), data.GetDouble(1));
+            using NDArray exponents = np.array(new[] { 1000d, -1000d });
+            Assert.AreEqual("overflow encountered in exp", Assert.ThrowsExactly<FloatingPointError>(() => np.exp(exponents)).Message);
+            using (np.errstate(over: "ignore"))
+                Assert.AreEqual("underflow encountered in exp", Assert.ThrowsExactly<FloatingPointError>(() => np.exp(exponents)).Message);
+        }
+
+        [TestMethod]
+        public async Task ErrorModesAreIsolatedInAsyncExecutionContexts()
+        {
+            using System.IDisposable errors = np.errstate(all: "ignore", invalid: "raise");
+            await Task.Run(async () =>
+            {
+                Assert.AreEqual("raise", np.geterr()["invalid"]);
+                using System.IDisposable child = np.errstate(invalid: "call");
+                await Task.Yield();
+                Assert.AreEqual("call", np.geterr()["invalid"]);
+            });
+            Assert.AreEqual("raise", np.geterr()["invalid"]);
+        }
+
+        [TestMethod]
+        public void ArithmeticFlagsAndMaskedDomainsFollowTheActivePolicy()
+        {
+            using System.IDisposable errors = np.errstate(all: "raise");
+            using NDArray maximum = NDArray.Scalar(float.MaxValue);
+            using NDArray infinity = NDArray.Scalar(float.PositiveInfinity);
+            using NDArray tiny = NDArray.Scalar(float.Epsilon);
+            using NDArray half = NDArray.Scalar(0.5f);
+            Assert.AreEqual("overflow encountered in add", Assert.ThrowsExactly<FloatingPointError>(() => np.add(maximum, maximum)).Message);
+            Assert.AreEqual("invalid value encountered in subtract", Assert.ThrowsExactly<FloatingPointError>(() => np.subtract(infinity, infinity)).Message);
+            Assert.AreEqual("underflow encountered in multiply", Assert.ThrowsExactly<FloatingPointError>(() => np.multiply(tiny, half)).Message);
+
+            using NDScope scope = NDScope.Open();
+            NDArray values = np.array(new[] { -1d, 4d });
+            NDMaskedArray masked = np.ma.sqrt(values);
+            CollectionAssert.AreEqual(new[] { true, false }, np.ma.getmaskarray(masked).ToArray<bool>());
+        }
+    }
+}

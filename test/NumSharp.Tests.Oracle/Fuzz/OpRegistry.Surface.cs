@@ -46,6 +46,22 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "errstate":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
+                    NDArray where = p.ContainsKey("where") ? ops[2] : null;
+                    NDArray output = p.ContainsKey("where") ? ops[3] : null;
+                    return SurfStr(p, "ufunc") switch
+                    {
+                        "divide" => np.divide(ops[0], ops[1], output, where),
+                        "sqrt" => np.sqrt(ops[0]),
+                        "exp" => np.exp(ops[0]),
+                        "add" => np.add(ops[0], ops[1]),
+                        "subtract" => np.subtract(ops[0], ops[1]),
+                        "multiply" => np.multiply(ops[0], ops[1]),
+                        _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
+                    };
+                }
                 case "from_dlpack":
                     return np.from_dlpack(ops[0], copy: p["copy"].ValueKind == JsonValueKind.Null ? null : p["copy"].GetBoolean());
                 case "ndarray.__dlpack__":
@@ -294,6 +310,31 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "geterr":
+                {
+                    using IDisposable scope = np.errstate(all: "warn", under: "ignore");
+                    return string.Join(",", np.geterr().Values);
+                }
+                case "seterr":
+                {
+                    using IDisposable scope = np.errstate(all: "ignore");
+                    Dictionary<string, string> previous = np.seterr(all: SurfNullableStr(p, "all"), divide: SurfNullableStr(p, "divide"));
+                    return string.Join(",", previous.Values) + "/" + string.Join(",", np.geterr().Values);
+                }
+                case "geterrcall":
+                {
+                    using IDisposable scope = np.errstate(call: null);
+                    return PyRepr(np.geterrcall());
+                }
+                case "seterrcall":
+                {
+                    using IDisposable scope = np.errstate(call: null, all: "call");
+                    List<(string kind, int flags)> events = new List<(string kind, int flags)>();
+                    Action<string, int> handler = (kind, flags) => events.Add((kind, flags));
+                    object previous = np.seterrcall(handler);
+                    using NDArray result = np.divide(ops[0], ops[1]);
+                    return PyRepr(previous) + "/" + string.Join(",", events.Select(item => $"{item.kind}:{item.flags}"));
+                }
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),

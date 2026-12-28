@@ -673,6 +673,23 @@ namespace NumSharp.Tests.Fuzz
                 using (np.printoptions(precision: 4))
                     return f.M.ToString();
             });
+            E(l, "np.errstate", "restore scoped float modes", f =>
+            {
+                using IDisposable scope = np.errstate(all: "raise");
+                return np.sqrt(f.M);
+            });
+            E(l, "np.geterr", "read modes", _ => np.geterr());
+            E(l, "np.seterr", "set modes", _ =>
+            {
+                using IDisposable scope = np.errstate();
+                return np.seterr(invalid: "raise");
+            });
+            E(l, "np.geterrcall", "read handler", _ => np.geterrcall());
+            E(l, "np.seterrcall", "set handler", _ =>
+            {
+                using IDisposable scope = np.errstate();
+                return np.seterrcall((_, _) => { });
+            });
             E(l, "np.roots", "quadratic", f => np.roots(f.V3), backend: true);
             E(l, "np.save", "to bytes", f => np.save(f.M));
             E(l, "np.save", "to stream", f =>

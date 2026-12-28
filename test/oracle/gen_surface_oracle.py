@@ -2573,9 +2573,76 @@ def gen_ufunc_at():
         update(f"scalar:{selection}", scalar, rhs, selection)
 
 
+def gen_floating_point_errors():
+    def call(ufunc, arrays, label, over=None, where=False):
+        def apply(ops):
+            with np.errstate(all="raise", over=over):
+                if where:
+                    return ufunc(ops[0], ops[1], where=ops[2], out=ops[3])
+                return ufunc(*ops)
+
+        params = {"ufunc": ufunc.__name__, "all": "raise"}
+        if over is not None:
+            params["over"] = over
+        if where:
+            params["where"] = True
+        emit("fpstate", "errstate", label, [operand(x, "c")[1] for x in arrays], params, "array", apply)
+
+    for dtype_name in FLOATS:
+        dtype = np.dtype(dtype_name).type
+        info = np.finfo(dtype)
+        numerator = np.array([1, 0], dtype=dtype)
+        call(np.divide, [numerator, dtype(0)], f"{dtype_name}:zero-and-invalid")
+        call(np.divide, [dtype(info.smallest_subnormal), dtype(2)], f"{dtype_name}:divide-under")
+        call(np.divide, [dtype(info.tiny), dtype(2)], f"{dtype_name}:exact-subnormal")
+        call(np.divide, [dtype(info.max), dtype(0.5)], f"{dtype_name}:divide-over")
+        call(np.add, [dtype(info.max), dtype(info.max)], f"{dtype_name}:add-over")
+        call(np.subtract, [dtype(np.inf), dtype(np.inf)], f"{dtype_name}:subtract-invalid")
+        call(np.multiply, [dtype(info.smallest_subnormal), dtype(0.5)], f"{dtype_name}:multiply-under")
+        call(np.multiply, [np.array([info.tiny], dtype=dtype), np.nextafter(dtype(1), dtype(0))],
+             f"{dtype_name}:multiply-rounds-inexact-to-smallest-normal")
+        call(np.multiply, [np.array([np.nextafter(dtype(info.tiny), dtype(0))]), np.nextafter(dtype(1), dtype(2))],
+             f"{dtype_name}:multiply-almost-exact-smallest-normal")
+        call(np.sqrt, [np.array([-2, 9], dtype=dtype)], f"{dtype_name}:sqrt-invalid")
+        call(np.exp, [np.array([1000, -1000], dtype=dtype)], f"{dtype_name}:exp-over")
+        call(np.exp, [np.array([1000, -1000], dtype=dtype)], f"{dtype_name}:exp-under", over="ignore")
+        call(np.exp, [np.array([-np.inf, 0], dtype=dtype)], f"{dtype_name}:exp-no-flags")
+        call(np.divide, [numerator, np.array([2, 0], dtype=dtype), np.array([True, False]), np.zeros(2, dtype=dtype)],
+             f"{dtype_name}:where-skips-invalid", where=True)
+
+    def get_modes(_):
+        with np.errstate(all="warn", under="ignore"):
+            return ",".join(np.geterr().values())
+
+    def set_modes(_, all_mode, divide_mode):
+        with np.errstate(all="ignore"):
+            previous = np.seterr(all=all_mode, divide=divide_mode)
+            return ",".join(previous.values()) + "/" + ",".join(np.geterr().values())
+
+    def get_handler(_):
+        with np.errstate(call=None):
+            return repr(np.geterrcall())
+
+    def set_handler(ops):
+        with np.errstate(call=None, all="call"):
+            events = []
+            previous = np.seterrcall(lambda kind, flags: events.append(f"{kind}:{flags}"))
+            np.divide(*ops)
+            return repr(previous) + "/" + ",".join(events)
+
+    emit("fpstate", "geterr", "modes", [], {}, "text", get_modes)
+    for all_mode, divide_mode in [("raise", "ignore"), ("warn", "call"), (None, "log"), (None, "invalid-mode")]:
+        emit("fpstate", "seterr", f"{all_mode}:{divide_mode}", [], {"all": all_mode, "divide": divide_mode}, "text",
+             lambda ops: set_modes(ops, all_mode, divide_mode))
+    emit("fpstate", "geterrcall", "none", [], {}, "text", get_handler)
+    emit("fpstate", "seterrcall", "combined-status", [operand(np.array([1.0, 0.0]), "c")[1], operand(np.array(0.0), "c")[1]],
+         {}, "text", set_handler)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at]
+            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
+            gen_floating_point_errors]
 
 
 def write_jsonl(path, cases):
