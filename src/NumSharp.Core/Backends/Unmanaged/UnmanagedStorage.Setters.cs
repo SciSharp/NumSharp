@@ -146,6 +146,9 @@ namespace NumSharp.Backends
                 case NPTypeCode.Decimal:
                     *((decimal*)Address + off) = (decimal)value;
                     return;
+                case NPTypeCode.Complex64:
+                    *((Complex64*)Address + off) = (Complex64)value;
+                    return;
                 case NPTypeCode.Complex:
                     *((System.Numerics.Complex*)Address + off) = (System.Numerics.Complex)value;
                     return;

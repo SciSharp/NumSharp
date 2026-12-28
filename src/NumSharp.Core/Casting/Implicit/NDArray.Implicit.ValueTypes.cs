@@ -126,7 +126,7 @@ namespace NumSharp
         ///     (the texts of <see cref="EnsureCastableToScalar"/>).</exception>
         private static void EnsureElementConvertible(NDArray nd, NPTypeCode target)
         {
-            if (nd.typecode == NPTypeCode.Complex)
+            if (nd.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
             {
                 // bool(arr) is the element's truth and complex(arr) the element itself; only int() / float() refuse a
                 // complex value, each with CPython's own text (the old "can't convert complex to int" was NumSharp's).

@@ -55,30 +55,27 @@ namespace NumSharp.Tests.Documentation
             ReferenceEquals(np.float16, np.dtype("float16")).Should().BeTrue();
         }
 
-        /// <summary>The "Complex: Only 128-bit Is Supported" snippets: every complex128 spelling resolves to the one
-        /// complex dtype, the complex64 requests throw, and a complex scalar converts to a real only through
+        /// <summary>Both complex widths have their NumPy spellings, and a complex128 scalar converts to a real through
         /// <c>np.real</c> (the direct cast is Python's <c>TypeError</c>).</summary>
         /// <exception cref="Exception">The assertion framework's failure exception, on a divergence from the page.</exception>
         [TestMethod]
-        public void Complex_Only128BitIsSupported()
+        public void Complex_UsesBothNumPyWidths()
         {
-            foreach (var spelling in new[] { np.complex_, np.cdouble, np.dtype("complex"), np.dtype("D"), np.dtype("c16"), np.dtype("G") })
+            foreach (DType spelling in new[] { np.complex_, np.cdouble, np.dtype("complex"), np.dtype("D"), np.dtype("c16"), np.dtype("G") })
                 spelling.Should().Be(np.complex128);
             np.clongdouble.Should().Be(np.complex128, "its own class, stored as complex128 and equal to it");
 
-            foreach (var name in new[] { "complex64", "F", "c8" })
-            {
-                Action request = () => np.dtype(name);
-                request.Should().Throw<NotSupportedException>(name);
-            }
+            foreach (string name in new[] { "complex64", "F", "c8" })
+                np.dtype(name).Should().BeSameAs(DType.Complex64);
             // NumPy 2.0 removed the name 'complex_' (np.complex_ is kept as a C# member): NumPy's own TypeError.
             new Action(() => np.dtype("complex_")).Should().Throw<TypeError>().WithMessage("data type 'complex_' not understood");
 
-            var c = NDArray.Scalar<Complex>(new Complex(3, 4));
+            using NDArray c = NDArray.Scalar(new Complex(3, 4));
             Action toInt = () => _ = (int)c;
             toInt.Should().Throw<TypeError>()
                  .WithMessage("int() argument must be a string, a bytes-like object or a real number, not 'complex'");
-            ((int)np.real(c)).Should().Be(3);
+            using NDArray real = np.real(c);
+            ((int)real).Should().Be(3);
         }
 
         /// <summary>The "<c>Char</c> - 16-bit UTF-16 code unit" snippet: a <c>char</c> array is the 2-byte unsigned Char

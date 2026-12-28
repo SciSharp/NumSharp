@@ -87,7 +87,7 @@ namespace NumSharp.Tests.Creation
         [TestMethod] public void SingleChar_f_Float32()            => Expect("f", NPTypeCode.Single);
         [TestMethod] public void SingleChar_d_Float64()            => Expect("d", NPTypeCode.Double);
         [TestMethod] public void SingleChar_g_LongDouble_AsFloat64() => Expect("g", NPTypeCode.Double);
-        [TestMethod] public void SingleChar_F_Complex64_Throws()   => ExpectUnsupported("F");
+        [TestMethod] public void SingleChar_F_Complex64() => Assert.AreSame(DType.Complex64, np.dtype("F"));
         [TestMethod] public void SingleChar_D_Complex128()         => Expect("D", NPTypeCode.Complex);
         [TestMethod] public void SingleChar_G_LongDoubleComplex()  => Expect("G", NPTypeCode.Complex);
         [TestMethod] public void SingleChar_p_IntPtr_Int64()       => Expect("p", NPTypeCode.Int64);
@@ -106,7 +106,7 @@ namespace NumSharp.Tests.Creation
         [TestMethod] public void Sized_i4_Int32()       => Expect("i4", NPTypeCode.Int32);
         [TestMethod] public void Sized_u4_UInt32()      => Expect("u4", NPTypeCode.UInt32);
         [TestMethod] public void Sized_f4_Single()      => Expect("f4", NPTypeCode.Single);
-        [TestMethod] public void Sized_c8_Complex64_Throws() => ExpectUnsupported("c8");
+        [TestMethod] public void Sized_c8_Complex64() => Assert.AreSame(DType.Complex64, np.dtype("c8"));
         [TestMethod] public void Sized_i8_Int64()       => Expect("i8", NPTypeCode.Int64);
         [TestMethod] public void Sized_u8_UInt64()      => Expect("u8", NPTypeCode.UInt64);
         [TestMethod] public void Sized_f8_Double()      => Expect("f8", NPTypeCode.Double);
@@ -131,7 +131,7 @@ namespace NumSharp.Tests.Creation
         [TestMethod] public void Named_float_AsDouble()  => Expect("float", NPTypeCode.Double);
         [TestMethod] public void Named_double()          => Expect("double", NPTypeCode.Double);
         [TestMethod] public void Named_single()          => Expect("single", NPTypeCode.Single);
-        [TestMethod] public void Named_complex64_Throws() => ExpectUnsupported("complex64");
+        [TestMethod] public void Named_complex64() => Assert.AreSame(DType.Complex64, np.dtype("complex64"));
         [TestMethod] public void Named_complex128()      => Expect("complex128", NPTypeCode.Complex);
         [TestMethod] public void Named_complex()         => Expect("complex", NPTypeCode.Complex);
         [TestMethod] public void Named_bool()            => Expect("bool", NPTypeCode.Boolean);

@@ -213,7 +213,7 @@ namespace NumSharp.Interop
                 NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.Int32 or NPTypeCode.Int64 => 0,
                 NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.UInt32 or NPTypeCode.UInt64 => 1,
                 NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double => 2,
-                NPTypeCode.Complex => 5,
+                NPTypeCode.Complex64 or NPTypeCode.Complex => 5,
                 NPTypeCode.Boolean => 6,
                 _ => throw new BufferError("DLPack only supports signed/unsigned integers, float and complex dtypes " +
                     "(or dtypes registered by third-party packages).")
@@ -234,6 +234,7 @@ namespace NumSharp.Interop
             (2, 16) => NPTypeCode.Half,
             (2, 32) => NPTypeCode.Single,
             (2, 64) => NPTypeCode.Double,
+            (5, 64) => NPTypeCode.Complex64,
             (5, 128) => NPTypeCode.Complex,
             (6, 8) => NPTypeCode.Boolean,
             _ => throw new BufferError("Unsupported dtype in DLTensor.")

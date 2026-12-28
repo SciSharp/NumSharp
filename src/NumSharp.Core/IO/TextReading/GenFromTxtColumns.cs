@@ -225,7 +225,7 @@ namespace NumSharp.IO
         {
             NPTypeCode.Boolean => FieldKind.Boolean,
             NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Half or NPTypeCode.Decimal => FieldKind.Float,
-            NPTypeCode.Complex => FieldKind.Complex,
+            NPTypeCode.Complex64 or NPTypeCode.Complex => FieldKind.Complex,
             NPTypeCode.String => FieldKind.Unicode,
             _ => FieldKind.Integer
         };

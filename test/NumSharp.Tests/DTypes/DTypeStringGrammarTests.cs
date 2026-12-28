@@ -183,8 +183,8 @@ namespace NumSharp.Tests.DTypes
         public void UnsupportedNumPyTypes_StillRaise()
         {
             // The fixed-width string spellings (S, S10, U, U32, c, str, bytes_) parse since the string dtypes
-            // landed (see StringDTypeGrammar_ParsesNumPysSpellings); void, object, complex64 and structured stay refused.
-            foreach (var s in new[] { "V", "V16", "O", "c8", "complex64", "F", "object", "i4,f8", "3f8", "(2,3)f8" })
+            // landed (see StringDTypeGrammar_ParsesNumPysSpellings); void, object, structured and subarrays stay refused.
+            foreach (string s in new[] { "V", "V16", "O", "object", "i4,f8", "3f8", "(2,3)f8" })
             {
                 Action act = () => np.dtype(s);
                 act.Should().Throw<NotSupportedException>(s);
@@ -298,8 +298,7 @@ namespace NumSharp.Tests.DTypes
             np.dtype("\x17").Should().BeSameAs(DType.Half);
             np.dtype("\x15").Should().BeSameAs(DTypeRegistry.DateTime64.singleton);
             np.dtype(">\x0c").ToString(true).Should().Be("dtype('>f8')");
-            Action complex64 = () => np.dtype("\x0e");
-            complex64.Should().Throw<NotSupportedException>();
+            np.dtype("\x0e").Should().BeSameAs(DType.Complex64);
             Action obj = () => np.dtype("\x11");
             obj.Should().Throw<NotSupportedException>();
             Action voidType = () => np.dtype("\x14");
@@ -429,8 +428,7 @@ namespace NumSharp.Tests.DTypes
 
             Action syntaxFirst = () => np.dtype("xyz,f8,,");
             syntaxFirst.Should().Throw<SyntaxError>().WithMessage("invalid syntax (<unknown>, line 1)");
-            Action unsupportedLast = () => np.dtype("()F");
-            unsupportedLast.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype '()F' is not supported by NumSharp");
+            np.dtype("()F").Should().BeSameAs(DType.Complex64);
         }
 
         /// <summary>
@@ -498,7 +496,7 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void UnsupportedClasses_AreTold_FromInvalidStrings()
         {
-            foreach (var s in new[] { "csingle", "complex64", "object", "O4", "O8", "<O8", "void", "V" })
+            foreach (string s in new[] { "object", "O4", "O8", "<O8", "void", "V" })
             {
                 Action act = () => np.dtype(s);
                 act.Should().Throw<NotSupportedException>().WithMessage("*is not supported by NumSharp", s);

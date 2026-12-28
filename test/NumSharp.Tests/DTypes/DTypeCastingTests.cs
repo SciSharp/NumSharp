@@ -225,7 +225,7 @@ namespace NumSharp.Tests.DTypes
             new Action(() => np.can_cast("f8", "M8[s/7]")).Should().Throw<ValueError>()
                 .WithMessage("divisor (7) is not a multiple of a lower-unit in datetime metadata \"[s/7]\"");
             new Action(() => np.can_cast("garbage", "also_bad")).Should().Throw<TypeError>().Which.Message.Should().Be("data type 'also_bad' not understood");
-            new Action(() => np.can_cast("c8", DType.Complex)).Should().Throw<NotSupportedException>();
+            np.can_cast("c8", DType.Complex).Should().BeTrue();
             np.can_cast("i4", DType.Int64).Should().BeTrue();
         }
 

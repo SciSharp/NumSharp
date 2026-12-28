@@ -46,6 +46,11 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "load":
+                {
+                    using MemoryStream stream = new MemoryStream(FuzzCorpus.FromHex(SurfStr(p, "file")));
+                    return (NDArray)np.load(stream);
+                }
                 case "genfromtxt":
                     return (NDArray)SurfaceGenFromTxt(p, false);
                 case "errstate":

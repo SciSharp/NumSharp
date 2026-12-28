@@ -12,7 +12,7 @@ namespace NumSharp
     ///     <c>np.integer</c>, <c>np.signedinteger</c>, <c>np.unsignedinteger</c>, <c>np.inexact</c>, <c>np.floating</c>,
     ///     <c>np.complexfloating</c>, <c>np.flexible</c> and <c>np.character</c>; every registered dtype class has one
     ///     concrete class under them (<c>numpy.float64</c>, <c>numpy.int8</c>, <c>numpy.datetime64</c>, ...), and so do
-    ///     the NumPy classes NumSharp has no dtype for (<c>numpy.complex64</c>, <c>numpy.object_</c>, <c>numpy.void</c>).
+    ///     the NumPy classes NumSharp has no dtype for (<c>numpy.object_</c>, <c>numpy.void</c>).
     ///     They are what <c>np.issubdtype(a.dtype, np.integer)</c>, <c>isinstance(x, np.floating)</c> and
     ///     <c>issubclass(t, np.number)</c> test against.
     /// </summary>
@@ -60,7 +60,7 @@ namespace NumSharp
     ///     <b>NumSharp's classes against NumPy's.</b> NumSharp-only dtypes get NumSharp-only classes under the family their
     ///     kind names (<c>numsharp.decimal</c> under <c>floating</c>, <c>numsharp.char</c> under <c>unsignedinteger</c>),
     ///     the same placement <c>np.isdtype</c> has always used for them. The NumPy classes NumSharp has no dtype for
-    ///     (<c>complex64</c>, <c>object_</c>, <c>void</c>) exist as classes and refuse the conversion to a dtype with a
+    ///     (<c>object_</c>, <c>void</c>) exist as classes and refuse the conversion to a dtype with a
     ///     <see cref="NotSupportedException"/>; a dtype class registered later under their NumPy type number adopts them.
     ///     </para>
     ///     <para>
@@ -185,10 +185,6 @@ namespace NumSharp
         // under the NumPy type number adopts the class (Of), so the object a program captured stays the class.
         // ---------------------------------------------------------------------------------------------------------
 
-        /// <summary><c>numpy.complex64</c> (two float32 parts, type number 14): NumSharp's one complex width is complex128.</summary>
-        internal static readonly NDScalarType Complex64 = Dtypeless("complex64", ComplexFloating, typeNum: 14, kind: 'c', itemSize: 8,
-            "NumSharp has no complex64 dtype (two float32 parts): its one complex width is complex128 (np.complex128).");
-
         /// <summary><c>numpy.object_</c> (type number 17): NumSharp has no object arrays.</summary>
         internal static readonly NDScalarType Object_ = Dtypeless("object_", Generic, typeNum: 17, kind: 'O', itemSize: 8,
             "NumSharp has no object dtype (np.dtype(object) is dtype('O') in NumPy): arrays of Python objects cannot be stored.");
@@ -206,11 +202,11 @@ namespace NumSharp
         {
             PyObjectClass, PyIntClass, PyBoolClass, PyFloatClass, PyComplexClass, PyStrClass, PyBytesClass, PyMemoryViewClass,
             Generic, Number, Integer, Inexact, SignedInteger, UnsignedInteger, Floating, ComplexFloating, Flexible, Character,
-            Complex64, Object_, Void,
+            Object_, Void,
         };
 
         /// <summary>The NumPy classes NumSharp has no dtype for, by their NumPy type number (the adoption table of <see cref="Of"/>).</summary>
-        private static readonly NDScalarType[] DtypelessClasses = { Complex64, Object_, Void };
+        private static readonly NDScalarType[] DtypelessClasses = { Object_, Void };
 
         /// <summary>What this class is (see <see cref="ClassKind"/>).</summary>
         private readonly ClassKind _kind;
@@ -306,7 +302,7 @@ namespace NumSharp
                 dtypelessTypeNum: -1, numpyKind: '\0', numpyItemSize: 0);
 
         /// <summary>Builds a NumPy concrete class NumSharp has no dtype for.</summary>
-        /// <param name="name">NumPy's name (<c>"complex64"</c>).</param>
+        /// <param name="name">NumPy's name (<c>"object_"</c>).</param>
         /// <param name="base">The single (abstract) base.</param>
         /// <param name="typeNum">NumPy's type number, which ranks the class and lets a later dtype class adopt it.</param>
         /// <param name="kind">NumPy's <c>dtype.kind</c>.</param>
@@ -637,7 +633,7 @@ namespace NumSharp
         ///     a dtype is not allowed</c> (the conversion is explicit for exactly this reason).
         /// </exception>
         /// <exception cref="NotSupportedException">
-        ///     <paramref name="sctype"/> is a NumPy class NumSharp has no dtype for (<c>complex64</c>, <c>object_</c>,
+        ///     <paramref name="sctype"/> is a NumPy class NumSharp has no dtype for (<c>object_</c>,
         ///     <c>void</c>, and the built-in <c>object</c> / <c>memoryview</c>, whose NumPy dtypes are those).
         /// </exception>
         public static explicit operator DType(NDScalarType sctype) => sctype?.ToDescriptor();
@@ -750,7 +746,7 @@ namespace NumSharp
         /// <summary>
         ///     The item size of the descriptor <c>np.dtype(cls)</c> — the second key of <c>np.ScalarType</c>'s sort: the
         ///     class singleton's (0 for the unsized string classes, 8 for <c>datetime64</c>), the size recorded for a
-        ///     dtype-less class (<c>complex64</c> 8, <c>object_</c> 8, <c>void</c> 0), or the NumPy class's for a built-in
+        ///     dtype-less class (<c>object_</c> 8, <c>void</c> 0), or the NumPy class's for a built-in
         ///     class.
         /// </summary>
         /// <exception cref="InvalidOperationException">An abstract class, which has no descriptor and so no size.</exception>
@@ -769,7 +765,7 @@ namespace NumSharp
             }
         }
 
-        /// <summary>True for a NumPy class NumSharp has no dtype for yet (<c>complex64</c>, <c>object_</c>, <c>void</c>).</summary>
+        /// <summary>True for a NumPy class NumSharp has no dtype for yet (<c>object_</c>, <c>void</c>).</summary>
         internal bool IsDtypeless => _dtypelessTypeNum >= 0 && Volatile.Read(ref _meta) is null;
 
         /// <summary>
@@ -875,8 +871,7 @@ namespace NumSharp
             if (meta is VStringDTypeMeta)
                 return PyStrClass;
 
-            // A dtype class registered under a dtype-less class's NumPy type number adopts that class, so the object
-            // np.complex64 handed out before the registration stays the class (and converts to the new descriptor).
+            // Keep the identity of an existing scalar class when its dtype is registered.
             foreach (var cls in DtypelessClasses)
             {
                 if (cls._dtypelessTypeNum == meta.type_num)

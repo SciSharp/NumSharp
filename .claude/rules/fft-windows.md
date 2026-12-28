@@ -103,8 +103,8 @@ has no operand to choose another) and keep the cephes `BesselI0` port behind kai
   before anything rolls), then ONE `np.roll(x, shift, axes)` (repeats accumulate; `()` is a copy; a 0-d input is roll's
   `ValueError "not enough values to unpack (expected 2, got 0)"`, NumPy's own; a subclass operand gives a plain array:
   NumPy's `asarray`).
-- `[Misaligned]` F1, dtype only: NumSharp has one complex type (complex128) and no complex64, so a float32/float16 input
-  returns complex128/float64 where NumPy returns complex64/float32/float16. The VALUES are bit-identical, because
+- `[Misaligned]` F1, dtype only: the FFT driver's float32/float16 output still uses complex128/float64 where NumPy
+  returns complex64/float32/float16. The VALUES are bit-identical, because
   NumSharp reproduces NumPy's per-loop precision: NumPy's fft ufuncs have a single (`Ff->F`/`ff->F`) and a double
   (`Dd->D`/`dd->D`) loop chosen by operand shape. A real float32/float16 input to fft/ifft/irfft promotes real →
   complex128 → the double loop, then rounds to the complex64/float32/float16 output (`PocketFFTDriver.RoundInPlace`);

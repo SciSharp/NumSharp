@@ -35,7 +35,7 @@ namespace NumSharp
         {
             // Complex: a strided float64 view onto the real lane (writes through, shares memory) — the
             // same strided complex->real lane read the FFT driver relies on, exposed as a view.
-            if (val.typecode == NPTypeCode.Complex)
+            if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 return new NDArray(val.Storage.AliasComplexLane(imaginary: false));
 
             // Real / int / bool: NumPy's `val.real` IS `val` for a real array (same object, shared memory,
@@ -62,7 +62,7 @@ namespace NumSharp
         internal static NDArray imag_(NDArray val)
         {
             // Complex: a strided float64 view onto the imaginary lane (writes through, shares memory).
-            if (val.typecode == NPTypeCode.Complex)
+            if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 return new NDArray(val.Storage.AliasComplexLane(imaginary: true));
 
             // Real / int / bool: NumPy returns a READ-ONLY all-zeros array of the SAME shape and dtype
@@ -105,7 +105,7 @@ namespace NumSharp
         [NDScoped]
         internal static void ImagSet(NDArray self, NDArray value)
         {
-            if (self.typecode != NPTypeCode.Complex)
+            if (self.typecode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
                 throw new TypeError("array does not have imaginary part to set");
             UnmanagedStorage.Copyto(imag_(self), value, NPY_CASTING.NPY_UNSAFE_CASTING, null);
         }

@@ -234,33 +234,8 @@ namespace NumSharp.Tests.Fuzz
             var empty = Array.Empty<BitDiff.Diff>();
             string at = slot == null ? "" : $" {slot}";
 
-            // NumPy can produce a dtype NumSharp has no NPTypeCode for — complex64, from an fft over
-            // a float32/float16 input (NumSharp promotes to double and returns complex128). That
-            // unnameable dtype IS the divergence: route it as a Dtype difference for the registry to
-            // excuse, exactly as a mappable dtype mismatch would be. No other tier records an
-            // unmappable dtype (verified), so this only fires for the fft float32/float16 cells.
             NPTypeCode tc;
             try { tc = FuzzCorpus.DtypeToTC(exp.Dtype); }
-            catch (NotSupportedException) when ((OpRegistry.IsPolynomialOp(c.Op) || IsGeevOp(c.Op)) && exp.Dtype == "complex64")
-            {
-                // np.linalg.eig / eigvals of a float32 operand are complex64 in NumPy 2.5 (always complex: geev in double,
-                // then astype(complex64)); NumSharp rounds each component to float32 and keeps complex128, so the same
-                // value check holds them to NumPy's complex64 values exactly.
-                // numpy.polynomial makes complex64 values under NEP 50 (a float16/float32 value meeting a Python
-                // complex, or a complex64 NumPy scalar meeting a narrow value): complex64 SCALARS in its scalar code and
-                // complex64 ARRAY loops in mapdomain's `off + scl*x`. NumSharp emulates both in float32 exactly (the
-                // scalar engine; the mapdomain complex64 kernels) and carries the value in its one complex dtype,
-                // complex128 (#569). The generator records exactly those results, so the VALUES must match NumPy's:
-                // up-cast NumPy's complex64 (exact) and compare, NaN tokenized as for every binary op. The polynomial
-                // tiers take no registry excuse, so this is the one documented divergence they report — dtype-only,
-                // never a value.
-                if (result.typecode == NPTypeCode.Complex && Complex64ValuesMatch(exp, result))
-                    Bump(documented, "complex64 result carried as complex128 (#569: no complex64 dtype; values exact)");
-                else
-                    failures.Add($"{c.Id} [{c.Layout}]{at}: NumPy complex64 result, NumSharp {result.typecode}{result.Shape}: " +
-                                 "VALUES diverge after up-cast (not dtype-only)");
-                return;
-            }
             catch (NotSupportedException)
             {
                 var dr = MisalignedRegistry.Classify(c, DivergenceKind.Dtype, null, null, default, empty);
@@ -277,6 +252,15 @@ namespace NumSharp.Tests.Fuzz
             // NEP50: result dtype must match NumPy exactly (the headline promotion failure).
             if (result.typecode != tc)
             {
+                if (tc == NPTypeCode.Complex64 && result.typecode == NPTypeCode.Complex &&
+                    (OpRegistry.IsPolynomialOp(c.Op) || IsGeevOp(c.Op)))
+                {
+                    if (Complex64ValuesMatch(exp, result))
+                        Bump(documented, "complex64 result stored as complex128 in polynomial or eigenvalue code; values exact");
+                    else
+                        failures.Add($"{c.Id} [{c.Layout}]{at}: NumPy complex64 values diverge after up-cast");
+                    return;
+                }
                 var reason = MisalignedRegistry.Classify(c, DivergenceKind.Dtype, null, null, tc, empty);
                 if (reason == null)
                     failures.Add($"{c.Id} [{c.Layout}]{at}: result dtype {result.typecode} != NumPy {exp.Dtype}");

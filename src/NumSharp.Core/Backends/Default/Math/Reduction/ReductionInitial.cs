@@ -169,6 +169,9 @@ namespace NumSharp.Backends
                 case Complex z:
                     PackComplex(z, loop, slot);
                     return true;
+                case Complex64 z:
+                    CastScalar(z, NPTypeCode.Complex64, loop, slot);
+                    return true;
                 case byte[] bytes:
                     // A Python bytes (checked before IEnumerable: a byte[] is one value, not a list of ints).
                     PackText(null, bytes, loop, slot);
@@ -249,6 +252,10 @@ namespace NumSharp.Backends
                     return;
                 case NPTypeCode.Double:
                     Unsafe.WriteUnaligned(ref slot[0], 0x7FF8_0000_0000_0000UL);
+                    return;
+                case NPTypeCode.Complex64:
+                    Unsafe.WriteUnaligned(ref slot[0], 0x7FC0_0000u);
+                    Unsafe.WriteUnaligned(ref slot[4], 0x7FC0_0000u);
                     return;
                 case NPTypeCode.Complex:
                     // Two positive quiet NaNs, real part first (Complex's layout is NumPy's: re, im).
@@ -344,6 +351,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: return Read<float>(slot);
                 case NPTypeCode.Double: return Read<double>(slot);
                 case NPTypeCode.Decimal: return Read<decimal>(slot);
+                case NPTypeCode.Complex64: return Read<Complex64>(slot);
                 case NPTypeCode.Complex: return Read<Complex>(slot);
                 default: throw new NotSupportedException($"ReductionInitial.Box: {loop} is not a numeric dtype.");
             }
@@ -391,7 +399,8 @@ namespace NumSharp.Backends
                 bool => NPTypeCode.Boolean, sbyte => NPTypeCode.SByte, byte => NPTypeCode.Byte, short => NPTypeCode.Int16,
                 ushort => NPTypeCode.UInt16, int => NPTypeCode.Int32, uint => NPTypeCode.UInt32, long => NPTypeCode.Int64,
                 ulong => NPTypeCode.UInt64, char => NPTypeCode.Char, Half => NPTypeCode.Half, float => NPTypeCode.Single,
-                double => NPTypeCode.Double, decimal => NPTypeCode.Decimal, Complex => NPTypeCode.Complex,
+                double => NPTypeCode.Double, decimal => NPTypeCode.Decimal,
+                Complex64 => NPTypeCode.Complex64, Complex => NPTypeCode.Complex,
                 _ => NPTypeCode.Empty,
             };
             if (own == NPTypeCode.Empty)
@@ -500,6 +509,7 @@ namespace NumSharp.Backends
                 case float f: return f != 0 || float.IsNaN(f);
                 case Half h: return h != Half.Zero || Half.IsNaN(h);
                 case decimal m: return m != 0m;
+                case Complex64 z: return z.Real != 0 || z.Imaginary != 0;
                 case Complex z: return z.Real != 0 || z.Imaginary != 0 || double.IsNaN(z.Real) || double.IsNaN(z.Imaginary);
                 case BigInteger bi: return !bi.IsZero;
                 case char c: return c != 0;
@@ -688,6 +698,11 @@ namespace NumSharp.Backends
         /// <exception cref="TypeError">The loop is real.</exception>
         private static void PackComplex(Complex z, NPTypeCode loop, Span<byte> slot)
         {
+            if (loop == NPTypeCode.Complex64)
+            {
+                Unsafe.WriteUnaligned(ref slot[0], (Complex64)z);
+                return;
+            }
             if (loop == NPTypeCode.Complex)
             {
                 Unsafe.WriteUnaligned(ref slot[0], z);
@@ -739,7 +754,7 @@ namespace NumSharp.Backends
         {
             if (IsIntegerLoop(loop))
                 throw new TypeError($"int() argument must be a string, a bytes-like object or a real number, not '{typeName}'");
-            if (loop == NPTypeCode.Complex)
+            if (loop is NPTypeCode.Complex or NPTypeCode.Complex64)
                 throw new TypeError($"must be real number, not {typeName}");
             throw new ValueError("setting an array element with a sequence.");
         }
@@ -759,6 +774,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double: Unsafe.WriteUnaligned(ref slot[0], d); break;
                 case NPTypeCode.Single: Unsafe.WriteUnaligned(ref slot[0], (float)d); break;
                 case NPTypeCode.Half: Unsafe.WriteUnaligned(ref slot[0], DirectILKernelGenerator.DoubleToHalfBits(d)); break;
+                case NPTypeCode.Complex64: Unsafe.WriteUnaligned(ref slot[0], new Complex64((float)d, 0)); break;
                 case NPTypeCode.Complex: Unsafe.WriteUnaligned(ref slot[0], new Complex(d, 0)); break;
                 default: throw new NotSupportedException($"ReductionInitial.WriteFloat: {loop} is not a float loop — caller bug.");
             }

@@ -204,12 +204,12 @@ namespace NumSharp.Backends
             if (a.GetTypeCode == NPTypeCode.String)
                 return NewArray(NPTypeCode.Boolean, new Shape(a.Shape.dimensions, copy: false), true);
 
-            if (a.GetTypeCode != NPTypeCode.Complex)
+            if (a.GetTypeCode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
                 return NDArray.ones(new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean);
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `==` gives NumPy's semantics exactly: -0.0 == 0 (real), NaN/Inf != 0 (not real).
-            return Compare(NDArray.imag_(a), NewScalar(0d));
+            return Compare(NDArray.imag_(a), a.GetTypeCode == NPTypeCode.Complex64 ? NewScalar(0f) : NewScalar(0d));
         }
 
         /// <inheritdoc />
@@ -223,7 +223,7 @@ namespace NumSharp.Backends
             // `zeros(shape, bool)`. What is tested is the VALUE of the imaginary part, not the dtype.
             // Non-complex short-circuits to all-False from the DIMENSIONS only (not `a.Shape`, whose
             // view strides/offset would make np.zeros emit garbage bytes on a strided/broadcast input).
-            if (a.GetTypeCode != NPTypeCode.Complex)
+            if (a.GetTypeCode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
             {
                 // NumPy returns `res[()]` of `res = zeros(shape, bool)`: for an array that is a VIEW of the fresh buffer
                 // (flags.owndata false), for a 0-d input the scalar; the view takes its own reference on the buffer.
@@ -237,7 +237,7 @@ namespace NumSharp.Backends
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `!=` gives NumPy's semantics exactly: -0.0 != 0 is False, NaN/Inf != 0 is True.
-            return NotEqual(NDArray.imag_(a), NewScalar(0d));
+            return NotEqual(NDArray.imag_(a), a.GetTypeCode == NPTypeCode.Complex64 ? NewScalar(0f) : NewScalar(0d));
         }
 
         /// <summary>

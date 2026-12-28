@@ -33,6 +33,9 @@ namespace NumSharp.Utilities
             var toutCode = InfoOf<TOut>.NPTypeCode;
             var tinCode = InfoOf<TIn>.NPTypeCode;
 
+            if (tinCode == NPTypeCode.Complex64 || toutCode == NPTypeCode.Complex64)
+                return value => (TOut)ChangeType(value, toutCode);
+
             // A Python str source: NumPy's text parse for every target (see remarks).
             if (tinCode == NPTypeCode.String)
                 return @in => (TOut)ChangeType((object)@in, toutCode);
@@ -135,6 +138,8 @@ namespace NumSharp.Utilities
         {
             if (value == null)
                 return default;
+            if (value is Complex64 || InfoOf<TOut>.NPTypeCode == NPTypeCode.Complex64)
+                return (TOut)ChangeType(value, InfoOf<TOut>.NPTypeCode);
 
             // NumPy-compatible conversion using Converts.ToXxx methods
             // These methods handle NaN/Inf, overflow/wrapping, and truncation correctly
@@ -204,6 +209,14 @@ namespace NumSharp.Utilities
         {
             if (value == null && (typeCode == NPTypeCode.Empty || typeCode == NPTypeCode.String))
                 return null;
+            if (typeCode == NPTypeCode.Complex64)
+                return ToComplex64(value);
+            if (value is Complex64 complex)
+            {
+                if (typeCode == NPTypeCode.Single)
+                    return complex.Real;
+                value = (Complex)complex;
+            }
 
             // NumPy-compatible conversion using Converts.ToXxx methods
             // These methods handle NaN/Inf, overflow/wrapping, and truncation correctly

@@ -147,10 +147,6 @@ namespace NumSharp.IO
                 throw new NotSupportedException(
                     "Big-endian .npy files cannot be memory-mapped: NumSharp byte-swaps to native on read, " +
                     "which a zero-copy view rules out. Load without mmap_mode.");
-            if (dtype.Conversion != ElementConversion.None)
-                throw new NotSupportedException(
-                    "'<c8' (complex64) is stored at a different width than its NumSharp type and is converted on read, " +
-                    "so it cannot be memory-mapped. Load without mmap_mode.");
         }
 
         // open_memmap routes on the letter 'w' before memmap resolves its mode aliases. Validate before opening
@@ -278,29 +274,7 @@ namespace NumSharp.IO
                 return new UnmanagedStorage(new StringArraySlice(new ArraySlice<byte>(block), dtype.Descr), shape);
             }
 
-            return dtype.TypeCode switch
-            {
-                NPTypeCode.Boolean => WrapAs<bool>(data, shape, release),
-                NPTypeCode.SByte => WrapAs<sbyte>(data, shape, release),
-                NPTypeCode.Byte => WrapAs<byte>(data, shape, release),
-                NPTypeCode.Int16 => WrapAs<short>(data, shape, release),
-                NPTypeCode.UInt16 => WrapAs<ushort>(data, shape, release),
-                NPTypeCode.Int32 => WrapAs<int>(data, shape, release),
-                NPTypeCode.UInt32 => WrapAs<uint>(data, shape, release),
-                NPTypeCode.Int64 => WrapAs<long>(data, shape, release),
-                NPTypeCode.UInt64 => WrapAs<ulong>(data, shape, release),
-                NPTypeCode.Half => WrapAs<Half>(data, shape, release),
-                NPTypeCode.Single => WrapAs<float>(data, shape, release),
-                NPTypeCode.Double => WrapAs<double>(data, shape, release),
-                NPTypeCode.Complex => WrapAs<System.Numerics.Complex>(data, shape, release),
-                _ => throw new NotSupportedException($"{dtype.TypeCode} cannot be memory-mapped."),
-            };
-        }
-
-        private static unsafe UnmanagedStorage WrapAs<T>(byte* data, Shape shape, Action release) where T : unmanaged
-        {
-            UnmanagedMemoryBlock<T> block = new UnmanagedMemoryBlock<T>((T*)data, shape.size, release);
-            return new UnmanagedStorage(new ArraySlice<T>(block), shape);
+            return new UnmanagedStorage(ArraySlice.WrapOwned(dtype.TypeCode, data, shape.size, release), shape);
         }
     }
 }

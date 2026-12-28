@@ -151,8 +151,7 @@ namespace NumSharp.Tests.Logic
         {
             np.find_common_type(Array.Empty<DType>(), Array.Empty<DType>()).Should().BeNull();
             np.find_common_type((DType[])null, null).Should().BeNull();
-            Action complex64 = () => np.find_common_type(new[] { "f4" }, new[] { "c8" });
-            complex64.Should().Throw<NotSupportedException>();
+            np.find_common_type(new[] { "f4" }, new[] { "c8" }).Should().Be(DType.Complex64);
         }
     }
 }

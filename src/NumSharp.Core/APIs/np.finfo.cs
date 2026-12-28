@@ -156,7 +156,12 @@ namespace NumSharp
             if (ReferenceEquals(dtype.Meta, DTypeRegistry.LongDouble) || ReferenceEquals(dtype.Meta, DTypeRegistry.CLongDouble))
                 this.dtype = DTypeRegistry.LongDouble.singleton;
             else
-                this.dtype = typeCode == NPTypeCode.Complex ? NPTypeCode.Double : typeCode;
+                this.dtype = typeCode switch
+                {
+                    NPTypeCode.Complex64 => DType.Single,
+                    NPTypeCode.Complex => DType.Double,
+                    _ => (DType)typeCode
+                };
 
             switch (typeCode)
             {
@@ -180,6 +185,7 @@ namespace NumSharp
                     negep = -11;                      // epsneg = 2^-11
                     break;
 
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Single:
                     bits = 32;
                     // float.Epsilon is the smallest subnormal
@@ -287,6 +293,7 @@ namespace NumSharp
                 NPTypeCode.Half => true,
                 NPTypeCode.Single => true,
                 NPTypeCode.Double => true,
+                NPTypeCode.Complex64 => true,
                 NPTypeCode.Complex => true, // reports underlying float precision
                 NPTypeCode.Decimal => true,  // Partial support - no subnormals
                 _ => false

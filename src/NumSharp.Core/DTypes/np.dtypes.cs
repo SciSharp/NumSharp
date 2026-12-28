@@ -52,6 +52,9 @@ namespace NumSharp
             public static LegacyBuiltinDTypeMeta Float32DType => DTypeRegistry.Single;
             /// <summary><c>numpy.dtypes.Float64DType</c>.</summary>
             public static LegacyBuiltinDTypeMeta Float64DType => DTypeRegistry.Double;
+            /// <summary><c>numpy.dtypes.Complex64DType</c>.</summary>
+            public static LegacyBuiltinDTypeMeta Complex64DType => DTypeRegistry.Complex64;
+
             /// <summary><c>numpy.dtypes.Complex128DType</c>.</summary>
             public static LegacyBuiltinDTypeMeta Complex128DType => DTypeRegistry.Complex128;
             /// <summary><c>numpy.dtypes.DateTime64DType</c> — parametric; descriptor-level in Stage A.</summary>

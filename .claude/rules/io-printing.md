@@ -47,7 +47,8 @@ lifts it.
 |-------|---------|-------|
 | Boolean/SByte/Byte | `\|b1` / `\|i1` / `\|u1` | single-byte types take the `\|` prefix, never `<` |
 | Int16…UInt64, Half, Single, Double | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | direct |
-| Complex | `<c16` | `<c8` widens to `Complex` on read |
+| Complex64 | `<c8` | Two float32 components, each swapped independently for big-endian input |
+| Complex | `<c16` | Two float64 components |
 | `S` / `U` (fixed width) | `\|S<n>` / `<U<n>` | byte for byte, mmap too; a `>U` file swaps per 4-byte code point |
 | `StringDType` (`T`) | `\|O` + NumPy's pickle | below |
 | Char | `<U1` | WRITES `<U1` (2-byte UTF-16 widened to 4-byte UCS-4; non-BMP rejected); a `<U1` file reads back as a `U1` string array |
@@ -94,8 +95,8 @@ lifts it.
   mode: '<mode>b'"` (they contain the letter w, so `open_memmap` misroutes them into its create branch; NumSharp does not
   truncate the file as NumPy's `w+` does). Validation happens only on the `.npy` branch: an `.npz` ignores `mmap_mode`
   (even an invalid value). mmap needs a real path: a stream / `byte[]` npy raises `ValueError "…Memmap cannot use existing
-  file handles"`. Big-endian and `<c8` files are refused (`NotSupportedException`): NumSharp byte-swaps / widens them on
-  read and cannot present them as a zero-copy view; an object (`T` pickle) file is NumPy's `ValueError "Array can't be
+  file handles"`. Big-endian files are refused (`NotSupportedException`): NumSharp byte-swaps them on read. Native
+  `<c8` maps directly to complex64 storage. An object (`T` pickle) file is NumPy's `ValueError "Array can't be
   memory-mapped: Python objects in dtype."`. Tests: `IO/NpyMemmapTests.cs`.
 - Every file NumSharp opens by path is shared as Python's `open()` shares it on Windows (`FILE_SHARE_READ |
   FILE_SHARE_WRITE`, .NET's `FileShare.ReadWrite`), through `IO/NDFileShare.cs` (`OpenRead`, `Create`, `Open`): the

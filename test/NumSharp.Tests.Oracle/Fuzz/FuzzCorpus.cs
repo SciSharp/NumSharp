@@ -329,6 +329,7 @@ namespace NumSharp.Tests.Fuzz
             "float16" => NPTypeCode.Half,
             "float32" => NPTypeCode.Single,
             "float64" => NPTypeCode.Double,
+            "complex64" => NPTypeCode.Complex64,
             "complex128" => NPTypeCode.Complex,
             // Decimal: no NumPy analog — its cases come from the independent C# oracle
             // (gen_decimal_oracle.cs), not the NumPy corpus. SliceFromBytes already handles it.
@@ -355,6 +356,7 @@ namespace NumSharp.Tests.Fuzz
             NPTypeCode.Single => ArraySlice.FromBuffer<float>(bytes, true),
             NPTypeCode.Double => ArraySlice.FromBuffer<double>(bytes, true),
             NPTypeCode.Decimal => ArraySlice.FromBuffer<decimal>(bytes, true),
+            NPTypeCode.Complex64 => ArraySlice.FromBuffer<Complex64>(bytes, true),
             NPTypeCode.Complex => ArraySlice.FromBuffer<System.Numerics.Complex>(bytes, true),
             _ => throw new NotSupportedException($"NPTypeCode {tc} unsupported in SliceFromBytes")
         };

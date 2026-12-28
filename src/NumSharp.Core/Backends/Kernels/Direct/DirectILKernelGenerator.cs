@@ -1026,6 +1026,7 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Char => 2,
                 NPTypeCode.Single => 4,
                 NPTypeCode.Double => 8,
+                NPTypeCode.Complex64 => 8,
                 NPTypeCode.Decimal => 16,
                 NPTypeCode.Complex => 16,
                 _ => throw new NotSupportedException($"Type {type} not supported")
@@ -1053,6 +1054,7 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Single => typeof(float),
                 NPTypeCode.Double => typeof(double),
                 NPTypeCode.Decimal => typeof(decimal),
+                NPTypeCode.Complex64 => typeof(Complex64),
                 NPTypeCode.Complex => typeof(System.Numerics.Complex),
                 _ => throw new NotSupportedException($"Type {type} not supported")
             };

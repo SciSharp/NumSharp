@@ -173,7 +173,7 @@ A port of `_convert_from_str`:
   `'>d'`); `'str'` is `<U0`, `'bytes'` / `'bytes_'` / `'a'` the bytes class, `'cdouble'` complex128.
 - A string NumPy rejects raises NumPy's `TypeError`: `data type %R not understood` / `Alias %R was removed in NumPy 2.0.
   Use a name without a digit at the end.`, quoted by Python's `repr` (`data type "a'b" not understood`). A valid NumPy
-  dtype of a class NumSharp lacks (complex64 / `F` / `csingle`, `V` / `void`, `O` / `object` / `O4` / `O8`, and the C
+  dtype of a class NumSharp lacks (`V` / `void`, `O` / `object` / `O4` / `O8`, and the C
   long double width where it is not 8 bytes, `DTypeRegistry.CLongDoubleSize`: `f16` / `c32` / `float128` /
   `complex256` on 64-bit Linux, a sub-array or structured comma string) is a `NotSupportedException` "is not supported
   by NumSharp", raised only where NumPy returns a dtype. `np.can_cast(str, …)`
@@ -249,7 +249,9 @@ public. They run once per call or per Python value; bulk moves keep their typed 
 4. NumPy's `dtype.__eq__` (`PyArray_EquivTypes`) is asymmetric for the metric-prefix folds (`M8[1000ms] == M8[s]` but
    not the reverse); `DType.Equals` stays structural, and the NumPy relation is `DTypeCasting.EquivTypes`
    (`[Misaligned]`).
-5. `result_type(f4, 1j)` is complex128 (NumPy: complex64): NumSharp has one complex width (`[Misaligned]`).
+5. `result_type(f4, 1j)` lifts float32 to complex64. The eight-byte `Complex64` element packs two float32
+   components. The descriptor supports `F`, `c8`, `complex64` and `csingle`; `real` and `imag` share
+   the backing memory as float32 views.
 6. The legacy `DType._kind_list_map` (`'?'` for bool, `'S'` for char) is what `np._FindCommonType` orders kinds through
    and must not move; the descriptor's own `kind` is `'b'`/`'u'`.
 
@@ -302,7 +304,7 @@ prefix (`GetCastingImpl`, `DTypePromotion.CommonDType`). PascalCase members (`Na
   each model are compared like every other class. Exemptions are listed with reasons and retire themselves (each must
   stay absent or divergent): the dunders C# has no use for (`__bool__`, pickle, typing, `__mul__`/`__rmul__`
   sub-arrays), the unported slots (`setitem`, `getitem`, `finalize_descr`, `get_constant`, ArrFuncs,
-  `sort_meth`/`argsort_meth`), the absent classes (`Complex64DType`, `ObjectDType`, `VoidDType`), the long-double pair
+  `sort_meth`/`argsort_meth`), the absent classes (`ObjectDType`, `VoidDType`), the long-double pair
   where Linux NumPy's is the 16-byte x87 type (`LongDoubleClasses`: the attributes compared where NumPy's size equals
   NumSharp's, `num` and `char` always), the datetime `type`, and the asymmetric `M8[1000ms] == M8[s]` (trap 4).
 
@@ -364,8 +366,8 @@ prefix (`GetCastingImpl`, `DTypePromotion.CommonDType`). PascalCase members (`Na
 - The `np.float64` family (`np.bool_` … `np.clongdouble`, `np.@decimal`, `np.intp` / `np.@long` / `np.@uint`, `np.str_`
   (`<U0`), `np.bytes_` (`S0`), the throwing `np.chars`) are `DType` descriptors, not `Type`s: NumSharp has no scalar-type
   objects (a C# `double` IS the scalar), so the descriptor is the one currency, and `np.float64.itemsize` / `.name` /
-  `.kind` read as in NumPy. `np.complex64` / `np.csingle` / `np.object_` / `np.void` are dtype-less `NDScalarType`
-  classes (below), so `np.zeros(3, np.complex64)` is a compile error.
+  `.kind` read as in NumPy. `np.complex64` and `np.csingle` share an `NDScalarType`; use
+  `np.dtype(np.complex64)` where a descriptor is required. `np.object_` and `np.void` have no storage dtype.
 - Every `dtype`/`typeCode` parameter across `np.*`/NDArray takes one `DType` (creation, IO, `frombuffer`, `indices`,
   `trace`, `clip`, `cumsum`/`cumprod`/`prod`/`sum`, `nancumsum`/`nancumprod`, `amax`/`amin`/`std`/`var`,
   `cov`/`corrcoef`, `getfield`/`setfield`, `finfo`/`iinfo`, Generator/`randint`/`uniform`, `concatenate`/`concat`,

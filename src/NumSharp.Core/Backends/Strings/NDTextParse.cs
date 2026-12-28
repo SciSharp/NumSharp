@@ -148,7 +148,7 @@ namespace NumSharp.Backends.Strings
             NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.Int32 or NPTypeCode.Int64 => Family.Signed,
             NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.UInt32 or NPTypeCode.UInt64 or NPTypeCode.Char => Family.Unsigned,
             NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal => Family.Float,
-            NPTypeCode.Complex => Family.Complex,
+            NPTypeCode.Complex64 or NPTypeCode.Complex => Family.Complex,
             _ => throw new NotSupportedException($"{target} is not a parse target."),
         };
 

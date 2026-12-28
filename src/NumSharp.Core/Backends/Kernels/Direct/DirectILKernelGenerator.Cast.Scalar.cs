@@ -46,6 +46,7 @@ namespace NumSharp.Backends.Kernels
         public static InnerCastLoop TryGetInnerCastKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Enabled) return null;
+            if (srcType == NPTypeCode.Complex64 || dstType == NPTypeCode.Complex64) return null;
 
             var key = new CastKernelKey(srcType, dstType);
             if (_innerCastCache.TryGetValue(key, out var existing)) return existing;

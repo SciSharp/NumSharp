@@ -89,11 +89,12 @@ NS_DTYPE = {
     "float16": "Half",
     "float32": "Single",
     "float64": "Double",
+    "complex64": "Complex64",
     "complex128": "Complex",
 }
 
 # dtypes NumSharp writes natively, in NumPy's declaration order
-NATIVE_DTYPES = list(NS_DTYPE.keys())
+NATIVE_DTYPES = [dtype for dtype in NS_DTYPE if dtype != "complex64"]
 
 CASES = []
 
@@ -107,8 +108,6 @@ def _ns_bytes(arr):
     getitem strips trailing NULs, so an element holding U+0000 would read back as ''.
     """
     native = arr.dtype.newbyteorder("=")
-    if native == np.dtype("complex64"):
-        native = np.dtype("complex128")  # NumSharp widens c8 -> System.Numerics.Complex
     return np.ascontiguousarray(arr.astype(native)).tobytes("C").hex()
 
 
@@ -130,8 +129,6 @@ def _ns_dtype_of(arr):
     if arr.dtype.kind in "SU":
         return "String"
     native = arr.dtype.newbyteorder("=")
-    if native == np.dtype("complex64"):
-        return "Complex"  # NumSharp has no 64-bit complex; c8 widens on read
     return NS_DTYPE[native.name]
 
 
@@ -431,12 +428,10 @@ for prefix, dt in [("=", "i4"), ("<", "i4")]:
     })
 
 # ---------------------------------------------------------------------------------------------
-# 6. complex64 -> widened to System.Numerics.Complex (read-only; NumSharp writes '<c16')
+# 6. Native complex64, with two float32 components per element
 # ---------------------------------------------------------------------------------------------
-add_npy("complex64_1d", _values("complex64", 6), write_exact=False,
-        note="'<c8' complex64 widens to NumSharp's 128-bit Complex on read")
-add_npy("complex64_2d", _values("complex64", 6).reshape(2, 3), write_exact=False,
-        note="'<c8' complex64 2-D widen")
+add_npy("complex64_1d", _values("complex64", 6), note="'<c8' 1-D")
+add_npy("complex64_2d", _values("complex64", 6).reshape(2, 3), note="'<c8' 2-D")
 
 # ---------------------------------------------------------------------------------------------
 # 7. Large-ish data — exercises the chunked read/write path (BUFFER_SIZE = 256 KB)
@@ -660,14 +655,14 @@ _cvals = [complex(0.0, -0.0), complex(-0.0, 0.0), complex(np.nan, 1), complex(1,
           complex(np.inf, -np.inf), complex(np.nan, np.nan), complex(5e-324, 1e308)]
 add_npy("value_c16_exotic", np.array(_cvals, dtype="<c16"),
         note="complex128 NaN/inf per component, signed zero, subnormal")
-add_npy("value_c8_exotic", np.array(_cvals, dtype="<c8"), write_exact=False,
-        note="complex64 -> Complex is a real WIDENING conversion, not a copy: NaN/inf must survive it")
+add_npy("value_c8_exotic", np.array(_cvals, dtype="<c8"),
+        note="complex64 NaN/inf per component and signed zero")
 
 # Big-endian + the conversion paths together: the swap unit is a COMPONENT, not an element.
 add_npy("value_be_c16_exotic", np.array(_cvals, dtype=">c16"), write_exact=False,
         note="'>c16' swaps in 8s (per component), NOT in 16s — swapping the whole element corrupts it")
 add_npy("value_be_c8_exotic", np.array(_cvals, dtype=">c8"), write_exact=False,
-        note="'>c8' must byte-swap in 4s AND widen to complex128")
+        note="'>c8' swaps per 4-byte component")
 add_npy("value_be_f2_nan",
         np.frombuffer(struct.pack("<4H", 0x7E00, 0xFE00, 0x7C01, 0x7DAD), dtype="<f2").astype(">f2"),
         write_exact=False, note="'>f2' half NaN payloads survive the swap")

@@ -133,6 +133,7 @@ namespace NumSharp.Backends
                 bool => DTypeRegistry.FromTypeCode(NPTypeCode.Boolean),
                 sbyte or byte or short or ushort or int or uint or long or ulong or BigInteger => DTypeRegistry.PyLong,
                 float or double => DTypeRegistry.PyFloat,
+                Complex64 => DTypeRegistry.Complex64,
                 Complex => DTypeRegistry.PyComplex,
                 Half => DTypeRegistry.FromTypeCode(NPTypeCode.Half),
                 decimal => DTypeRegistry.FromTypeCode(NPTypeCode.Decimal),
@@ -237,6 +238,7 @@ namespace NumSharp.Backends
 	                case NPTypeCode.Double: return NDArray.FromJaggedArray<double>(array);
 	                case NPTypeCode.Single: return NDArray.FromJaggedArray<float>(array);
 	                case NPTypeCode.Decimal: return NDArray.FromJaggedArray<decimal>(array);
+	                case NPTypeCode.Complex64: return NDArray.FromJaggedArray<Complex64>(array);
 	                case NPTypeCode.Complex: return NDArray.FromJaggedArray<System.Numerics.Complex>(array);
 	                default:
 		                throw new NotSupportedException();
@@ -267,6 +269,7 @@ namespace NumSharp.Backends
 	                case NPTypeCode.Double: return NDArray.FromMultiDimArray<double>(array);
 	                case NPTypeCode.Single: return NDArray.FromMultiDimArray<float>(array);
 	                case NPTypeCode.Decimal: return NDArray.FromMultiDimArray<decimal>(array);
+	                case NPTypeCode.Complex64: return NDArray.FromMultiDimArray<Complex64>(array);
 	                case NPTypeCode.Complex: return NDArray.FromMultiDimArray<System.Numerics.Complex>(array);
 	                default:
 		                throw new NotSupportedException();
@@ -332,6 +335,13 @@ namespace NumSharp.Backends
             if (elementType == typeof(float)) return VectorOf(SpanToArrayFast(isReadOnly ? ((ReadOnlyMemory<float>)a).Span : ((Memory<float>)a).Span));
             if (elementType == typeof(double)) return VectorOf(SpanToArrayFast(isReadOnly ? ((ReadOnlyMemory<double>)a).Span : ((Memory<double>)a).Span));
             if (elementType == typeof(decimal)) return VectorOf(SpanToArrayFast(isReadOnly ? ((ReadOnlyMemory<decimal>)a).Span : ((Memory<decimal>)a).Span));
+            if (elementType == typeof(Complex64))
+            {
+                ReadOnlySpan<Complex64> values = isReadOnly ? ((ReadOnlyMemory<Complex64>)a).Span : ((Memory<Complex64>)a).Span;
+                NDArray result = new(NPTypeCode.Complex64, Shape.Vector(values.Length), false);
+                unsafe { values.CopyTo(new Span<Complex64>(result.Address, values.Length)); }
+                return result;
+            }
             if (elementType == typeof(Complex)) return VectorOf(SpanToArrayFast(isReadOnly ? ((ReadOnlyMemory<Complex>)a).Span : ((Memory<Complex>)a).Span));
 
             return null;

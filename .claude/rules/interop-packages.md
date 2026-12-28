@@ -387,8 +387,8 @@ None of these computes NumSharp operations: each converts tensors between NumSha
   an imported buffer because its base is the capsule.
 - Export uses one native block for the DLPack header, shape and strides. The deleter holds and releases one ARC reference.
   Use `max_version: (1, 0)` for the versioned ABI and read-only exports. `copy: true` requests an independent array.
-- The CPU ABI supports bool, integers, float16/32/64, and complex128 at native byte order. DLPack complex64 does
-  not yet have a NumSharp storage lane. GPU tensors need a separate backend.
+- The CPU ABI supports bool, integers, float16/32/64 and complex64/128 at native byte order. GPU tensors
+  need a separate backend.
 
 ## The pythonnet bridge carries text
 

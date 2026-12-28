@@ -187,7 +187,8 @@ namespace NumSharp
                || type == typeof(sbyte) || type == typeof(byte) || type == typeof(short) || type == typeof(ushort)
                || type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong)
                || type == typeof(System.Numerics.BigInteger) || type == typeof(float) || type == typeof(double)
-               || type == typeof(Half) || type == typeof(decimal) || type == typeof(System.Numerics.Complex);
+               || type == typeof(Half) || type == typeof(decimal) || type == typeof(Complex64)
+               || type == typeof(System.Numerics.Complex);
 
         /// <summary>The class call with no arguments, <c>StringDType()</c>: a fresh default descriptor.</summary>
         /// <returns>A new <c>StringDType()</c>.</returns>

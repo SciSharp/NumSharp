@@ -237,7 +237,7 @@ namespace NumSharp.Tests.DTypes
         public void PromotionByTypeNumber_NamesTheLaneOfTheStorageTable()
         {
             var owners = DTypeRegistry.NumericStorage.Where(m => m.IsNumPyNumeric && m.OwnsTypeCode).ToArray();
-            owners.Length.Should().Be(13);
+            owners.Length.Should().Be(14);
             foreach (var a in owners)
             foreach (var b in owners)
             {
@@ -323,7 +323,7 @@ namespace NumSharp.Tests.DTypes
                           "uint16", "ushort", "int32", "intc", "uint32", "uintc", "int64", "long", "uint64", "ulong", "longlong",
                           "ulonglong", "intp", "uintp", "double", "cdouble", "single", "csingle", "half", "bool_", "int_", "uint",
                           "float", "complex", "object", "bytes", "int", "str", "unicode", "float128", "complex256" };
-            var absent = new HashSet<string> { "complex64", "csingle", "void", "object_", "object", "float128", "complex256" };
+            HashSet<string> absent = new() { "void", "object_", "object", "float128", "complex256" };
             np.sctypeDict.Keys.Should().Equal(numpy.Where(k => !absent.Contains(k)));
         }
 

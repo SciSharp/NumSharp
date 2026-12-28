@@ -64,7 +64,8 @@ namespace NumSharp
         /// <exception cref="TypeError">A type is <see cref="NPTypeCode.Boolean"/> (not numeric for <c>common_type</c>).</exception>
         /// <remarks>
         /// NumPy common_type rules:
-        /// - Any Complex input -> Complex (complex128).
+        /// - A complex input makes the result complex, with a minimum of complex64.
+        /// - A float64, integer or complex128 array raises a complex result to complex128.
         /// - Any Decimal input (NumSharp extension) -> Decimal.
         /// - Any integer/bool/char input -> Double (any int presence forces float64).
         /// - Otherwise (all float16/float32/float64): return max-precision float — float16 when there is no input at
@@ -76,12 +77,13 @@ namespace NumSharp
                 throw new ArgumentNullException(nameof(types));
 
             bool hasComplex = false;
+            bool hasComplex64 = false;
             bool hasDecimal = false;
             bool hasInt = false;
             // Rank pure floats: Half=1, Single=2, Double=3.
             int maxFloatRank = 0;
 
-            foreach (var t in types)
+            foreach (NPTypeCode t in types)
             {
                 switch (t)
                 {
@@ -92,6 +94,9 @@ namespace NumSharp
                         throw new TypeError("can't get common type for non-numeric array");
                     case NPTypeCode.Complex:
                         hasComplex = true;
+                        break;
+                    case NPTypeCode.Complex64:
+                        hasComplex64 = true;
                         break;
                     case NPTypeCode.Decimal:
                         hasDecimal = true;
@@ -113,6 +118,7 @@ namespace NumSharp
             }
 
             if (hasComplex) return NPTypeCode.Complex;
+            if (hasComplex64) return hasInt || hasDecimal || maxFloatRank == 3 ? NPTypeCode.Complex : NPTypeCode.Complex64;
             if (hasDecimal) return NPTypeCode.Decimal;
             // NumPy parity: any integer presence promotes to at least float64, overriding
             // smaller float precision seen elsewhere in the inputs.

@@ -36,6 +36,7 @@ Run (needs the pinned NumPy (numpy-version.txt, 2.5.4); deterministic: a rerun i
 import argparse
 import builtins
 import collections
+import io
 import itertools
 import json
 import math
@@ -2701,10 +2702,38 @@ def gen_genfromtxt():
          delimiter=",", missing_values="--", usemask=True, skip_footer=1)
 
 
+def gen_complex64_storage():
+    z = (np.arange(12, dtype=np.float32).reshape(3, 4) / 3).astype(np.complex64)
+    z.imag = np.array([0., -0., -3.5, np.inf], dtype=np.float32)
+    for layout, desc in kinds_of(z, ["c", "f", "c_offset", "permuted", "strided", "strided_neg", "readonly", "bcast", "empty_view"]):
+        for api, fn in [("real", np.real), ("imag", np.imag)]:
+            emit("complex64_storage", api, layout, [desc], {}, "array", lambda ops, fn=fn: fn(ops[0]))
+        cast_targets = ("complex128", "float32", "bool")
+        for dtype in cast_targets:
+            emit("complex64_storage", "astype", f"{layout}:to:{dtype}", [desc], {"dtype": dtype}, "array",
+                 lambda ops, dtype=dtype: ops[0].astype(dtype))
+        if layout != "readonly":
+            emit("complex64_storage", "from_dlpack", layout, [desc], {"copy": False}, "array",
+                 lambda ops: np.from_dlpack(ops[0], copy=False))
+    for dtype in ["float16", "float32", "float64", "int32", "complex128"]:
+        source = z.astype(dtype)
+        for layout, desc in kinds_of(source, ["c", "f", "strided_neg", "bcast"]):
+            emit("complex64_storage", "astype", f"{layout}:from:{dtype}", [desc], {"dtype": "complex64"}, "array",
+                 lambda ops: ops[0].astype("complex64"))
+    for layout in ("C", "F"):
+        for endian in ("<", ">"):
+            encoded = np.array(z, dtype=endian + "c8", order=layout)
+            file = io.BytesIO()
+            np.save(file, encoded)
+            data = file.getvalue()
+            emit("complex64_storage", "load", f"{layout}:{endian}", [], {"file": data.hex()}, "array",
+                 lambda _, data=data: np.load(io.BytesIO(data)).astype("complex64"))
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
-            gen_floating_point_errors, gen_genfromtxt]
+            gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage]
 
 
 def write_jsonl(path, cases):

@@ -8,7 +8,7 @@ namespace NumSharp.Tests.Backends.Unmanaged
 {
     /// <summary>
     ///     Gates for the <see cref="UnmanagedStorage"/> typed-slice union
-    ///     (docs/UNMANAGED_STORAGE_UNION_DESIGN.md): the 15 per-dtype <c>ArraySlice&lt;T&gt;</c>
+    ///     (docs/UNMANAGED_STORAGE_UNION_DESIGN.md): the per-dtype <c>ArraySlice&lt;T&gt;</c>
     ///     fields collapsed into one 64 B explicit-layout union whose lanes all overlap at offset 0.
     ///     Proves the union type LOADS on this runtime (a mis-formed GC ref map is a
     ///     <see cref="TypeLoadException"/> at first touch — the CLR's own legality check), that every
@@ -81,9 +81,9 @@ namespace NumSharp.Tests.Backends.Unmanaged
         {
             var union = typeof(UnmanagedStorage).GetNestedType("TypedSlices", BindingFlags.NonPublic);
             union.Should().NotBeNull("UnmanagedStorage must carry the typed-slice union");
-            union!.GetFields(BindingFlags.Public | BindingFlags.Instance).Length.Should().Be(15, "one lane per supported dtype");
+            union!.GetFields(BindingFlags.Public | BindingFlags.Instance).Length.Should().Be(16, "one lane per supported dtype");
 
-            // Every lane overlaps at offset 0 — the union is exactly one ArraySlice wide, not fifteen.
+            // Every lane overlaps at offset 0, so the union is exactly one ArraySlice wide.
             if (IntPtr.Size == 8)
             {
                 var size = (int)typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!

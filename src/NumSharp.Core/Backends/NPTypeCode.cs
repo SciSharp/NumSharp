@@ -80,6 +80,9 @@ namespace NumSharp
         /// <summary>A 16-bit floating point type (IEEE 754 half-precision).</summary>
         Half = 16, // 0x00000010
 
+        /// <summary>A complex number type with two 32-bit floating-point components.</summary>
+        Complex64 = 17,
+
         /// <summary>A sealed class type representing Unicode character strings.</summary>
         String = 18, // 0x00000012
 
@@ -123,19 +126,6 @@ namespace NumSharp
         // ---------------------------------------------------------------------------------------------------------------
 
         // ---- Group 1: dtypes that need a storage lane of their own ----
-
-        // /// <summary>
-        // ///     NumPy's <c>complex64</c> (<c>NPY_CFLOAT</c> = 14, character <c>'F'</c>): a float32 real part and a float32
-        // ///     imaginary part, 8 bytes per element.
-        // /// </summary>
-        // /// <remarks>
-        // ///     Needs an element struct first: .NET has no single-precision complex type. Until then NumSharp has one
-        // ///     complex width, so a result NumPy types complex64 comes back as complex128, and <c>np.complex64</c> /
-        // ///     <c>np.csingle</c> throw (issue #569). 17 is the one free value below <see cref="NPTypeCode.String"/>; it
-        // ///     keeps the numeric codes in one block (3..17, plus <see cref="NPTypeCode.Complex"/>), so
-        // ///     <see cref="NPTypeCodeExtensions.IsNumerical"/> only widens its first range.
-        // /// </remarks>
-        // Complex64 = 17, // 0x00000011
 
         // /// <summary>
         // ///     NumPy's <c>datetime64</c> (<c>NPY_DATETIME</c> = 21, character <c>'M'</c>): an int64 count of ticks since
@@ -252,9 +242,7 @@ namespace NumSharp
         [DebuggerNonUserCode]
         public static bool IsNumerical(this NPTypeCode typeCode)
         {
-            var val = (int)typeCode;
-            // 3-16 covers Boolean through Half, 128 is Complex
-            return (val >= 3 && val <= 16) || val == 128;
+            return typeCode is >= NPTypeCode.Boolean and <= NPTypeCode.Complex64 or NPTypeCode.Complex;
         }
 
         /// <summary>
@@ -273,6 +261,8 @@ namespace NumSharp
             {
                 if (type == typeof(Complex))
                     return NPTypeCode.Complex;
+                if (type == typeof(Complex64))
+                    return NPTypeCode.Complex64;
                 if (type == typeof(Half))
                     return NPTypeCode.Half;
 
@@ -322,6 +312,7 @@ namespace NumSharp
 	            // default:
 		            // throw new NotSupportedException();
                 case NPTypeCode.Complex: return typeof(Complex);
+                case NPTypeCode.Complex64: return typeof(Complex64);
                 case NPTypeCode.Boolean: return typeof(bool);
                 case NPTypeCode.SByte: return typeof(sbyte);
                 case NPTypeCode.Byte: return typeof(byte);
@@ -382,6 +373,7 @@ namespace NumSharp
 	            // default:
 		            // throw new NotSupportedException();
                 case NPTypeCode.Complex: return InfoOf<Complex>.Size;
+                case NPTypeCode.Complex64: return 8;
                 case NPTypeCode.Boolean: return 1;
                 case NPTypeCode.SByte: return 1;
                 case NPTypeCode.Byte: return 1;
@@ -421,6 +413,7 @@ namespace NumSharp
 	            // %
 	            // default:
 		            // throw new NotSupportedException();
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return true;
                 case NPTypeCode.Boolean: return false;
                 case NPTypeCode.SByte: return false;
@@ -457,6 +450,7 @@ namespace NumSharp
 	            // %
 	            // default:
 		            // throw new NotSupportedException();
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return false;
                 case NPTypeCode.Boolean: return true;
                 case NPTypeCode.SByte: return false;
@@ -493,6 +487,7 @@ namespace NumSharp
 	            // %
 	            // default:
 		            // throw new NotSupportedException();
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return false;
                 case NPTypeCode.Boolean: return false;
                 case NPTypeCode.SByte: return true;
@@ -550,6 +545,7 @@ namespace NumSharp
 
                 case NPTypeCode.Decimal: return 4;
 
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return 10;
                 default:
                     throw new NotSupportedException();
@@ -590,6 +586,7 @@ namespace NumSharp
                 case NPTypeCode.Double: return 5 * 10 * 8;
                 case NPTypeCode.Decimal: return 5 * 10 * 16;
 
+                case NPTypeCode.Complex64: return 2500;
                 case NPTypeCode.Complex: return 5000;
                 default:
                     throw new NotSupportedException();
@@ -636,7 +633,7 @@ namespace NumSharp
         /// <exception cref="SyntaxError">The comma <c>','</c>: a comma string to NumPy, whose field <c>','</c> is no Python
         ///     literal (<c>invalid syntax (&lt;unknown&gt;, line 1)</c>, NumPy's own error).</exception>
         /// <exception cref="NotSupportedException">
-        ///     NumSharp has no such dtype (complex64 <c>'F'</c>, void <c>'V'</c>, object <c>'O'</c>), or the dtype has no
+        ///     NumSharp has no such dtype (void <c>'V'</c>, object <c>'O'</c>), or the dtype has no
         ///     storage lane yet (datetime64 <c>'M'</c>, timedelta64 <c>'m'</c>).
         /// </exception>
         [DebuggerNonUserCode]
@@ -762,6 +759,8 @@ namespace NumSharp
                 case NPTypeCode.String:
                     // NumPy's str_ dtype is named "str" (np.dtype('U').name); NumPy has no dtype called "string".
                     return "str";
+                case NPTypeCode.Complex64:
+                    return "complex64";
                 case NPTypeCode.Complex:
                     return "complex128";
                 default:
@@ -836,6 +835,7 @@ namespace NumSharp
 			    case NPTypeCode.Double: return NPTypeCode.Double;
 			    case NPTypeCode.Single: return NPTypeCode.Single;
 			    case NPTypeCode.Decimal: return NPTypeCode.Decimal;
+			    case NPTypeCode.Complex64: return NPTypeCode.Complex64;
 			    case NPTypeCode.Complex: return NPTypeCode.Complex;
 			    default:
 				    throw new NotSupportedException();
@@ -877,6 +877,7 @@ namespace NumSharp
 			    case NPTypeCode.Double: return default(double);
 			    case NPTypeCode.Single: return default(float);
 			    case NPTypeCode.Decimal: return default(decimal);
+			    case NPTypeCode.Complex64: return default(Complex64);
 			    case NPTypeCode.Complex: return default(Complex);
 			    default:
 				    throw new NotSupportedException();
@@ -908,6 +909,7 @@ namespace NumSharp
                 NPTypeCode.Single => 1f,
                 NPTypeCode.Double => 1d,
                 NPTypeCode.Decimal => 1m,
+                NPTypeCode.Complex64 => new Complex64(1f, 0f),
                 NPTypeCode.Complex => Complex.One,
                 _ => throw new NotSupportedException($"Type {typeCode} not supported")
             };

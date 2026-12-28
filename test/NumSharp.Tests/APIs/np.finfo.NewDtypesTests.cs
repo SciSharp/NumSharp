@@ -209,19 +209,10 @@ namespace NumSharp.Tests.APIs
             => np.finfo("c16").bits.Should().Be(64);
 
         [TestMethod]
-        public void FInfo_Complex_From_String_complex64_Throws()
-        {
-            // NumSharp rejects complex64 outright — users must use complex128 / 'D' / 'c16' / 'complex'.
-            Action act = () => np.finfo("complex64");
-            act.Should().Throw<NotSupportedException>();
-        }
+        public void FInfo_Complex_From_String_complex64() => np.finfo("complex64").bits.Should().Be(32);
 
         [TestMethod]
-        public void FInfo_Complex_From_String_c8_Throws()
-        {
-            Action act = () => np.finfo("c8");
-            act.Should().Throw<NotSupportedException>();
-        }
+        public void FInfo_Complex_From_String_c8() => np.finfo("c8").dtype.Should().Be(DType.Single);
 
         // ---------------------------------------------------------------------
         // Integer types throw NumPy 2.5's "data type dtype('...') not compatible with finfo" (ValueError)
