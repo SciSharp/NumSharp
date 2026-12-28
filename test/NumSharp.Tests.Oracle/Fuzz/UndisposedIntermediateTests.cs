@@ -574,6 +574,9 @@ namespace NumSharp.Tests.Fuzz
             ["ndarray"] = "by design — a result over a caller's buffer is a zero-copy view of it; no allocation occurs",
             ["fromfile"] = "by design — result constructed from the parsed managed array (no native alloc)",
             ["loadtxt"] = "by design — result constructed from the parsed managed array (no native alloc)",
+            ["np.memmap"] = "by design — the OS maps the file and releases it when the final owner is disposed",
+            ["np.lib.format.open_memmap"] = "by design — the .npy payload is an OS mapping outside the pool",
+            ["NDMemmap.Item"] = "by design — a basic slice retains a reference to its owner's OS mapping",
         };
 
         private static readonly Dictionary<string, string> KnownBypassDebt = new(StringComparer.Ordinal)
