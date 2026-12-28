@@ -153,6 +153,8 @@ Stored as NumPy stores it, for every dtype (`Ma/NDMaskedArray.cs`; `_fill_value`
   back `(sbyte)5`, after a read of the default `5L`; `fill_value = null` after `fill_value = 5` writes 999999 into the int8
   fill (63). An array with dimensions into a stored 0-d fill is NumPy's `ValueError: setting an array element with a
   sequence.` (complex: `only 0-dimensional arrays can be converted to Python scalars`).
+- The instance methods `GetFillValue()` and `SetFillValue(value)` call the same property accessors. Their NumPy
+  spellings `get_fill_value` and `set_fill_value` are reserved by the C# property.
 - Inheritance: `_update_from` (the `_arraymethod` family, views, the masked ufuncs, the operators) SHARES the stored
   object, so once a fill was set or read, a set on either array reaches both (`x.copy()` included);
   `__array_finalize__` (constructors, `astype`, `view`, `byteswap`, `argpartition`, `masked_where`, the `*_like`

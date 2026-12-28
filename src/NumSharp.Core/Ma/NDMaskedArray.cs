@@ -1301,10 +1301,7 @@ namespace NumSharp
         /// <exception cref="AttributeError">Get or set on the <see cref="MaskedArrayModule.masked"/> singleton: NumPy's
         ///     <c>attributes of masked are not writeable</c> (its getter's materialization is an attribute write).</exception>
         /// <remarks>
-        ///     NumPy's method forms <c>get_fill_value()</c>/<c>set_fill_value()</c> are NOT offered as
-        ///     instance methods: a C# property named <c>fill_value</c> already reserves those exact accessor names,
-        ///     so use the property (<c>a.fill_value</c> / <c>a.fill_value = v</c>) or the module-level
-        ///     <see cref="MaskedArrayModule.set_fill_value(object,object)"/>.
+        ///     <see cref="GetFillValue"/> and <see cref="SetFillValue"/> are the method forms of this property.
         ///     <para>
         ///     <b>The state is NumPy's, for every dtype, and it depends on call history.</b> An array whose fill was never
         ///     set or read stores nothing; the getter then MATERIALIZES the default (<c>self._fill_value =
@@ -1351,6 +1348,13 @@ namespace NumSharp
                 _fill_value = ResolveFillAssignment(value);
             }
         }
+
+        /// <summary>Gets the fill value as NumPy's <c>get_fill_value()</c> does.</summary>
+        public object GetFillValue() => fill_value;
+
+        /// <summary>Sets the fill value as NumPy's <c>set_fill_value()</c> does.</summary>
+        /// <param name="value">The fill value, or null for NumPy's default.</param>
+        public void SetFillValue(object value = null) => fill_value = value;
 
         /// <summary>
         ///     The array a <see cref="fill_value"/> assignment leaves stored (NumPy's <c>fill_value.setter</c>):

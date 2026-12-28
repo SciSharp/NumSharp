@@ -1960,6 +1960,8 @@ def _fill_observe(x, parent, observe, farg):
     """What the case records: the observed value as an expected dict (array / text)."""
     if observe == "fill":
         return _plain_expected(np.asarray(x.fill_value))
+    if observe == "getmethod":
+        return _plain_expected(np.asarray(x.get_fill_value()))
     if observe == "parentfill":
         return _plain_expected(np.asarray(parent.fill_value))
     if observe == "filled":
@@ -1988,6 +1990,11 @@ def _fill_run(view, mask, fill, steps, observe, farg):
             x.fill_value = _fill_value_of(st["v"])
         elif kind == "setfn":
             ma.set_fill_value(x, _fill_value_of(st["v"]))
+        elif kind == "setmethod":
+            if "v" in st:
+                x.set_fill_value(_fill_value_of(st["v"]))
+            else:
+                x.set_fill_value()
         elif kind == "setparent":
             parent.fill_value = _fill_value_of(st["v"])
         elif kind == "derive":
@@ -2013,7 +2020,7 @@ def gen_ma_fill():
         mask = (np.arange(k) % 4 == 1).reshape(shape)
         return base, mask
 
-    def emit(tag, dt, fill, steps, observe, farg=None, shape=(4,), masked=True):
+    def emit(tag, dt, fill, steps, observe, farg=None, shape=(4,), masked=True, op="ma.fill"):
         base, mask = operand_for(dt, shape)
         mask = mask if masked else None
         operand = _ma_operand(base, base, mask)
@@ -2029,7 +2036,7 @@ def gen_ma_fill():
                 exp = _fill_run(base.copy(), None if mask is None else mask.copy(), fill, steps, observe, farg)
         except Exception as e:  # NumPy's error is the case
             stats["errors"] += 1
-            cases.append({"id": f"ma.fill/{tag}/{dt}/{n.next()}", "op": "ma.fill", "params": params,
+            cases.append({"id": f"{op}/{tag}/{dt}/{n.next()}", "op": op, "params": params,
                           "operands": [operand], "expects_throw": True,
                           "error": {"type": type(e).__name__, "text": str(e)},
                           "layout": tag, "valueclass": "mafill"})
@@ -2037,7 +2044,7 @@ def gen_ma_fill():
         if exp.get("dtype") == "object":
             stats["object"] += 1
             return
-        cases.append({"id": f"ma.fill/{tag}/{dt}/{n.next()}", "op": "ma.fill", "params": params,
+        cases.append({"id": f"{op}/{tag}/{dt}/{n.next()}", "op": op, "params": params,
                       "operands": [operand], "expected": exp, "layout": tag, "valueclass": "mafill"})
 
     # A. The constructor's conversion and the getter, every dtype x every fill kind.
@@ -2113,6 +2120,15 @@ def gen_ma_fill():
             emit("common", dt, 5, [{"s": "derive", "how": how}], "common")
             emit("common_unread", dt, None, [{"s": "derive", "how": how}], "common")
             emit("common_setchild", dt, 5, [{"s": "derive", "how": how}, {"s": "set", "v": 4}], "common")
+
+    for dt in FILL_DTYPES:
+        emit("default", dt, None, [], "getmethod", op="ma.fill_get_method")
+        emit("explicit", dt, 1, [], "getmethod", op="ma.fill_get_method")
+        for v in (5.7, 300, None):
+            set_method = {"s": "setmethod", "v": v}
+            emit("unread", dt, None, [set_method], "fill", op="ma.fill_set_method")
+            emit("read", dt, None, [{"s": "read"}, set_method], "fill", op="ma.fill_set_method")
+        emit("omitted_value", dt, 1, [{"s": "setmethod"}], "fill", op="ma.fill_set_method")
 
     print(f"  (ma_fill: {stats['errors']} NumPy errors kept, {stats['object']} object-array cases dropped)")
     return cases

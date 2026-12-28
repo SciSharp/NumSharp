@@ -166,6 +166,18 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "NDMaskedArray.filled", "default + value", f => new object[] { f.MA.filled(), f.MA.filled(-1.0) });
             E(l, "NDMaskedArray.flatten", "C", f => f.MA.flatten());
+            E(l, "NDMaskedArray.GetFillValue", "owned copy", f =>
+            {
+                NDMaskedArray copy = np.ma.array(f.M, copy: true);
+                _ = copy.GetFillValue();
+                return copy;
+            });
+            E(l, "NDMaskedArray.SetFillValue", "owned copy", f =>
+            {
+                NDMaskedArray copy = np.ma.array(f.M, copy: true);
+                copy.SetFillValue(-1.0);
+                return copy;
+            });
             // getfield: a masked VIEW of the data's field with the same mask memory (API-parity batch 12).
             E(l, "NDMaskedArray.getfield", "the float64 field, a masked view", f => f.MA.getfield(np.float64));
             E(l, "NDMaskedArray.harden_mask", "owned copy", f => f.MA.copy().harden_mask());
