@@ -269,13 +269,14 @@ namespace NumSharp.Tests.Fuzz
             E(l, "NDMaskedArray.transpose", "default", f => f.MA.transpose());
             E(l, "NDMaskedArray.unshare_mask", "owned copy", f =>
             {
-                var m = f.MA.copy();
+                NDMaskedArray m = f.MA.copy();
                 // unshare_mask REPLACES the mask with a private copy and deliberately never disposes the superseded
                 // one (another masked array may still read it). This entry built the copy, so it is that mask's
                 // only holder and releases it itself — exactly what the member's documentation tells a caller to do.
-                var superseded = m._mask;
+                NDArray superseded = m._mask;
                 m.unshare_mask();
-                superseded?.Dispose();
+                if (!ReferenceEquals(superseded, m._mask))
+                    superseded?.Dispose();
                 return m;
             });
             E(l, "NDMaskedArray.var", "flat", f => f.MA.var());

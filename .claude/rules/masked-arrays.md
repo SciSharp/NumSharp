@@ -17,6 +17,9 @@ the text classes included. The masked reductions' statistics (`ma.mean` / `ma.va
   returned in the usual `NDMaskedArray` scalar wrapper. `np.ufunc.ma.multiply.accumulate(target, axis=0)` fills with one
   and returns a result with `nomask`; it requires a non-scalar input and exactly one axis. Both start with default fill
   value and soft mask state.
+- `sharedmask` follows NumPy's constructor and result metadata. Copying a supplied mask or reshaping it in the
+  constructor clears the flag, slicing with a mask sets it, and ordinary views and copies inherit it. It may be set
+  with `nomask` or on a copied result. `unshare_mask` copies an explicit mask when the flag is set and clears the flag.
 - Inheritance of the fill value and the hard mask: the `_arraymethod` views inherit, `take` does not, the `*_like`
   functions copy the mask, `_fromnxfunction` results always carry a mask array, `concatenate` shrinks an all-False mask.
   `ma.array` is soft by default, `masked_array` inherits the hardness, and a caller's bool mask is ADOPTED

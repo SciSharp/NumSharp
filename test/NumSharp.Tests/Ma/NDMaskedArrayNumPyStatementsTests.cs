@@ -312,6 +312,66 @@ namespace NumSharp.Tests.Ma
         }
 
         [TestMethod]
+        public void Sharedmask_TracksDerivationAndUnsharesOnlyOnce()
+        {
+            using NDScope scope = NDScope.Open();
+            NDArray data = np.array(new[] { 1, 2, 3 });
+            NDArray mask = np.array(new[] { false, true, false });
+            NDMaskedArray shared = np.ma.array(data, mask: mask);
+            shared.sharedmask.Should().BeTrue();
+            NDMaskedArray view = shared.view();
+            view.sharedmask.Should().BeTrue();
+            view.unshare_mask().Should().BeSameAs(view);
+            using NDArray replacement = view._mask;
+            view.sharedmask.Should().BeFalse();
+            view.unshare_mask();
+            view._mask.Should().BeSameAs(replacement);
+            view[0] = np.ma.NDMasked;
+            mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            NDMaskedArray copied = np.ma.array(data, mask: mask, copy: true);
+            copied.sharedmask.Should().BeFalse();
+            NDArray privateMask = copied._mask;
+            copied.unshare_mask();
+            copied._mask.Should().BeSameAs(privateMask);
+            ((NDMaskedArray)copied["0:2"]).sharedmask.Should().BeTrue();
+            np.ma.array(data, mask: mask.reshape(1, 3)).sharedmask.Should().BeFalse();
+
+            NDMaskedArray noMask = np.ma.array(data);
+            noMask.sharedmask.Should().BeTrue();
+            noMask.unshare_mask();
+            noMask.sharedmask.Should().BeFalse();
+            IsNomask(noMask).Should().BeTrue();
+            np.ma.array(new[] { 1, 2, 3 }).sharedmask.Should().BeFalse();
+            NDMaskedArray wrapped = new NDMaskedArray(data, mask, fill_value: null);
+            wrapped.sharedmask.Should().BeTrue();
+            wrapped.unshare_mask();
+            using NDArray wrappedReplacement = wrapped._mask;
+            wrapped[0] = np.ma.NDMasked;
+            mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            NDMaskedArray matrix = np.ma.array(data.reshape(1, 3), mask: mask.reshape(1, 3), copy: true);
+            matrix.sharedmask.Should().BeFalse();
+            NDMaskedArray transposed = matrix.mT;
+            transposed.sharedmask.Should().BeTrue();
+            transposed.unshare_mask();
+            using NDArray transposedReplacement = transposed._mask;
+            transposed[0, 0] = np.ma.NDMasked;
+            matrix._mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            NDMaskedArray compressed = np.ma.compress(np.array(new[] { true, true, true }), data, @out: shared);
+            compressed.sharedmask.Should().BeTrue();
+            compressed.unshare_mask();
+            using NDArray compressedReplacement = compressed._mask;
+            compressed[0] = np.ma.NDMasked;
+            mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            np.ma.NDMasked.sharedmask.Should().BeTrue();
+            Action unshareConstant = () => np.ma.NDMasked.unshare_mask();
+            unshareConstant.Should().Throw<AttributeError>().WithMessage("attributes of masked are not writeable");
+        }
+
+        [TestMethod]
         public void Count_WithoutAMask_IsAWriteableFullArray()
         {
             // ma.count(ma.array([1, 2, 3]), axis=0) -> 3 (0-d int64, OWNDATA, writeable);

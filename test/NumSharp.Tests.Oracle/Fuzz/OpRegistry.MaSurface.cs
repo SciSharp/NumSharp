@@ -177,6 +177,42 @@ namespace NumSharp.Tests.Fuzz
             string name = op.StartsWith("ma.", StringComparison.Ordinal) ? op.Substring(3) : op;
             switch (name)
             {
+                case "sharedmask":
+                {
+                    NDMaskedArray source = ops[0];
+                    NDMaskedArray seeded = np.ma.array(source, copy: p["copy"].GetBoolean());
+                    NDMaskedArray result = p["method"].GetString() switch
+                    {
+                        "self" => seeded,
+                        "slice" => (NDMaskedArray)seeded["0:1"],
+                        "fancy" => (NDMaskedArray)seeded[new int[] { 1, 0 }],
+                        "view" => seeded.view(),
+                        "copy" => seeded.copy(),
+                        "reshape" => seeded.reshape(new Shape(4L)),
+                        "astype" => seeded.astype(np.float64),
+                        "transpose" => seeded.T,
+                        "matrix_transpose" => seeded.mT,
+                        "real" => seeded.real,
+                        "ndmin" => np.ma.array(seeded, ndmin: 3),
+                        "discard" => np.ma.array(seeded, keep_mask: false),
+                        "explicit" => np.ma.array(seeded, mask: false),
+                        "replace" => np.ma.array(seeded, mask: false, keep_mask: false),
+                        "negate" => -seeded,
+                        "comparison" => seeded < 3L,
+                        "add" => np.ma.add(seeded, seeded),
+                        "reduce" => np.ufunc.ma.add.reduce(seeded),
+                        "atleast" => np.ma.atleast_2d(seeded),
+                        "plain_copy" => np.ma.copy(seeded._data),
+                        "take" => np.ma.take(seeded, np.array(new[] { 0 }), axis: 0),
+                        "stack" => np.ma.stack(new object[] { seeded, seeded }),
+                        "hsplit" => np.ma.hsplit(seeded, 2)[0],
+                        "masked_all" => np.ma.masked_all(new Shape(2L, 2L)),
+                        "concatenate" => np.ma.concatenate(new object[] { seeded, seeded }),
+                        _ => throw new NotSupportedException("Unknown MaskedArray sharedmask case.")
+                    };
+                    return MaRepr(result.sharedmask);
+                }
+
                 case "default_fill_value":
                     // The argument: a DType (dtype param), a Python scalar (value param), else the masked operand — NumPy's
                     // _get_dtype_of reads the dtype of each (the object overload takes the last two).
