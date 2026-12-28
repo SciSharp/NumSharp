@@ -46,6 +46,22 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ufunc.maximum.accumulate":
+                case "ufunc.minimum.accumulate":
+                {
+                    JsonElement ax = p["axis"];
+                    NDAxis? axis = ax.ValueKind switch
+                    {
+                        JsonValueKind.Null => (NDAxis?)null,
+                        JsonValueKind.Array => (NDAxis?)ParseIntArray(ax),
+                        _ => new NDAxis(ax.GetInt32())
+                    };
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = ops.Length > 1 ? ops[1] : null;
+                    return op == "ufunc.maximum.accumulate"
+                        ? np.ufunc.maximum.accumulate(ops[0], axis, dtype, output)
+                        : np.ufunc.minimum.accumulate(ops[0], axis, dtype, output);
+                }
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);

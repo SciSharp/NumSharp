@@ -97,6 +97,8 @@ namespace NumSharp.Tests.Fuzz
             // ndarray member it re-declares to return a chararray. What it merely inherits is the ndarray module's.
             ("NDCharArray", typeof(NDCharArray), true),
             ("NDMemmap", typeof(NDMemmap), true),
+            ("np.ufunc.maximum", typeof(np.ufunc.maximum), true),
+            ("np.ufunc.minimum", typeof(np.ufunc.minimum), true),
             // NDListArray (numpy.char's object array of lists): it holds NumSharp arrays (the pieces and the element
             // ranges), and every member that moves the lists builds new ones.
             ("NDListArray", typeof(NDListArray), false),

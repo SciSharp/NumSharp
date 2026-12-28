@@ -2421,9 +2421,56 @@ def gen_scalar_numeric():
                 emit_member(name, dtype, storage(value), member, name, sample)
 
 
+def gen_ufunc_extrema_accumulate():
+    def call(operands, fn, axis, dtype):
+        return fn(operands[0], axis=axis, dtype=dtype, out=operands[1] if len(operands) > 1 else None)
+
+    for ufunc in (np.maximum, np.minimum):
+        fn = ufunc.accumulate
+        op = f"ufunc.{ufunc.__name__}.accumulate"
+
+        def scan(layout, descs, axis, dtype=None):
+            params = {"axis": axis}
+            if dtype is not None:
+                params["dtype"] = dtype
+            emit("ufunc_accumulate", op, layout, descs, params, "array",
+                 lambda ops: call(ops, fn, axis, dtype))
+
+        for dt in ALL13:
+            data = values((2, 3, 4), dt, seed=1)
+            if dt == "bool":
+                data = np.arange(24).reshape(2, 3, 4) % 3 != 0
+            for layout, desc in kinds_of(data, ["c", "f", "permuted", "strided_neg", "bcast_offset", "readonly"]):
+                for ax in (0, -1, (1,)):
+                    scan(f"{dt}:{layout}:{ax}", [desc], ax)
+
+            _, line = operand(data.ravel(), "c")
+            scan(f"{dt}:none", [line], None)
+            scan(f"{dt}:empty", [operand(np.empty((3, 0), dtype=dt), "c")[1]], 1)
+            if dt in FLOATS:
+                samples = np.array([0.0, -0.0, np.inf, np.nan, -np.inf, np.nan], dtype=dt)
+                scan(f"{dt}:special", [operand(samples, "c")[1]], 0)
+
+        _, source = operand(np.array([2.25, 0, -0.0, 4.0], dtype=np.float64), "c")
+        for dt in ("int16", "float16", "float32", "complex128", "bool"):
+            _, output = operand(np.zeros(4, dtype=dt), "c")
+            scan(f"dtype:{dt}", [source], 0, dt)
+            scan(f"out:{dt}", [source, output], 0)
+        _, wrong_out = operand(np.zeros(5, dtype=np.float64), "c")
+        scan("wrong_out", [source, wrong_out], 0)
+        _, readonly_out = operand(np.zeros(4, dtype=np.float64), "readonly")
+        scan("readonly_out", [source, readonly_out], 3)
+        _, matrix = operand(np.zeros((2, 3), dtype=np.int64), "c")
+        for ax in (None, (), (0, 0), (0, 2), 2):
+            scan(f"matrix_axis:{ax}", [matrix], ax)
+        _, scalar = operand(np.array(1, dtype=np.int64), "c")
+        for ax in (0, -1, 1, None, (), (0,)):
+            scan(f"scalar_axis:{ax}", [scalar], ax)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7, gen_scalar_numeric]
+            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate]
 
 
 def write_jsonl(path, cases):

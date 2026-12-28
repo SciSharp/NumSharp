@@ -61,6 +61,26 @@ namespace NumSharp.Backends.Iteration
             public long Ub;
         }
 
+        /// <summary>Checks the exact-layout alias that NumPy permits for elementwise in-place iteration.</summary>
+        internal static bool IsElementwiseAlias(NDArray a, NDArray b)
+        {
+            // A string lane can hold several distinct widths and StringDType parameters.
+            if (a.GetTypeCode != b.GetTypeCode || (a.typecode == NPTypeCode.String && a.dtype != b.dtype))
+                return false;
+            Shape sa = a.Shape;
+            Shape sb = b.Shape;
+            int itemsize = a.Storage.ItemBytes;
+            if (sa.NDim != sb.NDim ||
+                (byte*)a.Address + sa.offset * itemsize != (byte*)b.Address + sb.offset * itemsize)
+                return false;
+            for (int d = 0; d < sa.NDim; d++)
+            {
+                if (sa.dimensions[d] != sb.dimensions[d] || sa.strides[d] != sb.strides[d])
+                    return false;
+            }
+            return SolveMayHaveInternalOverlap(a, maxWork: 1) == MemOverlap.No;
+        }
+
         // =====================================================================
         // Public entry points
         // =====================================================================

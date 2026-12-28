@@ -608,10 +608,11 @@ def protocol_credit(owner: str, name: str, clr_type: str, type_inventory: Mappin
 # must not inherit rules nobody reviewed for it.
 _SHAPE_RULED_UFUNC_METHODS = frozenset({"reduce", "accumulate", "reduceat", "outer", "at"})
 
-# Shared tail of every protocol row's note: why NumSharp can never match the member today.
-_NO_UFUNC_OBJECT = ("NumSharp exposes NumPy's ufuncs as functions, not first-class ufunc objects, "
-                    "so no object member can match; related np.sum/cumsum/outer operations do not "
-                    "implement it. Catalogued outside the headline scope.")
+# Per-export method facades that carry NumPy's object protocols alongside the callable np functions.
+_UFUNC_METHOD_OWNERS = {
+    "numpy.maximum.accumulate": "NumSharp.np+ufunc+maximum",
+    "numpy.minimum.accumulate": "NumSharp.np+ufunc+minimum",
+}
 
 
 def ufunc_protocol_methods(np: Any) -> tuple[str, ...]:
@@ -784,7 +785,7 @@ def ufunc_protocol_rows(
                     # a refused Python protocol carries an applicability too, so that field alone no
                     # longer identifies these rows.
                     "ufunc_protocol": True,
-                    "notes": note + " " + _NO_UFUNC_OBJECT,
+                    "notes": note + " Catalogued outside the headline scope.",
                 })
     return rows
 
@@ -1203,10 +1204,26 @@ def object_surface_rows(
         # independently searchable (add.reduce, maximum.accumulate, add.resolve_dtypes, ...).
         # A method exists even when the ufunc's arity/core signature makes calling it
         # invalid; the rows record that distinction instead of hiding the method.
-        rows.extend(ufunc_protocol_rows(
+        protocol_rows = ufunc_protocol_rows(
             np, seen_ids, (("", ""), *ufunc_namespaces),
             signature=signature, documentation_url=documentation_url,
-        ))
+        )
+        for row in protocol_rows:
+            clr_type = _UFUNC_METHOD_OWNERS.get(row["id"])
+            if clr_type is None:
+                continue
+            name = row["id"].rsplit(".", 1)[-1]
+            member = next((m for m in object_types.get(clr_type, {}).get("methods", []) if m["name"] == name), None)
+            if member is None:
+                continue
+            paths = sources.locate(clr_type, member)
+            if not paths:
+                raise ValueError(f"Ufunc method {row['id']} matched {clr_type}.{name} without source evidence.")
+            row.update({"availability": "alias", "support": "declared", "status": "available",
+                        "numsharp_target": clr_type.replace("+", ".") + "." + name,
+                        "numsharp_signatures": member["signatures"], "numsharp_obsolete": member["obsolete"],
+                        "numsharp_source_paths": paths, "numsharp_source_urls": [source_base_url + path for path in paths]})
+        rows.extend(protocol_rows)
     finally:
         archive.close()
     return rows

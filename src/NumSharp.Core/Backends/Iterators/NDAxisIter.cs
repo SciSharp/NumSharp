@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Numerics;
 
 namespace NumSharp.Backends.Iteration
@@ -102,12 +103,30 @@ namespace NumSharp.Backends.Iteration
             where T : unmanaged
             where TKernel : struct, INDAxisSameTypeKernel<T>
         {
-            // Outer scratch sized by ndim (no fixed cap) — matches NDIter.Execution.cs's stackalloc idiom.
             int axisNd = Math.Max(1, checked((int)src.Shape.NDim));
-            long* osBuf = stackalloc long[axisNd];
-            long* ssBuf = stackalloc long[axisNd];
-            long* dsBuf = stackalloc long[axisNd];
-            var state = CreateState(src, dst, axis, osBuf, ssBuf, dsBuf);
+            int scratchLength = checked(3 * axisNd);
+            long[] rented = null;
+            Span<long> scratch = axisNd <= 64
+                ? stackalloc long[scratchLength]
+                : (rented = ArrayPool<long>.Shared.Rent(scratchLength)).AsSpan(0, scratchLength);
+            try
+            {
+                fixed (long* p = scratch)
+                    ExecuteSameType<T, TKernel>(src, dst, axis, p, p + axisNd, p + 2 * axisNd);
+            }
+            finally
+            {
+                if (rented is not null)
+                    ArrayPool<long>.Shared.Return(rented);
+            }
+        }
+
+        private static void ExecuteSameType<T, TKernel>(UnmanagedStorage src, UnmanagedStorage dst, int axis,
+            long* osBuf, long* ssBuf, long* dsBuf)
+            where T : unmanaged
+            where TKernel : struct, INDAxisSameTypeKernel<T>
+        {
+            NDAxisState state = CreateState(src, dst, axis, osBuf, ssBuf, dsBuf);
             if (state.AxisLength == 0 || state.OuterSize == 0)
                 return;
 

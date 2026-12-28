@@ -56,6 +56,16 @@ paths:
   uint16's bits.
 - Tests: `Math/UfuncDtypeOverloadTests.cs`.
 
+## Method forms of ufuncs
+
+- `np.ufunc.maximum.accumulate` and `np.ufunc.minimum.accumulate` expose the running extrema. They default to axis 0,
+  take a scalar axis or a one-axis tuple, and preserve the input's dtype unless loop resolution selects another one.
+- The typed numeric scan seeds each lane from its first element, takes the existing min/max rules for subsequent
+  elements, and keeps the input's K order for a fresh result. An aligned, same-dtype `out=` disjoint from the source
+  or identical to it is written directly. A partly overlapping `out=` receives the completed scan from a temporary.
+- The `StringDType` path uses its existing cell comparison and allocator with the NA descriptor chosen by the loop.
+  Fixed-width text requires an explicit numeric loop, which parses the input and a text `out=` before the scan.
+
 ## The result layout: NumPy's trivial loop, else K order
 
 A fresh ufunc result is laid out as NumPy allocates it. A call `try_trivial_single_output_loop` takes (no `where=` mask,
