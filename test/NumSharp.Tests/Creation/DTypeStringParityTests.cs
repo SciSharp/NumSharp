@@ -34,7 +34,7 @@ namespace NumSharp.Tests.Creation
             act.Should().Throw<TypeError>($"input='{input}'").Which.Message.Should().Be($"data type '{input}' not understood");
         }
 
-        /// <summary>A valid NumPy dtype NumSharp has no class for (complex64, object, void): NumSharp's limit, not NumPy's error.</summary>
+        /// <summary>A valid NumPy dtype for which NumSharp has no storage class, such as object.</summary>
         /// <param name="input">The dtype string.</param>
         private static void ExpectUnsupported(string input)
         {
@@ -245,8 +245,8 @@ namespace NumSharp.Tests.Creation
         [TestMethod] public void String_S1000() => np.dtype("S1000").str.Should().Be("|S1000");
         [TestMethod] public void String_U()     => np.dtype("U").str.Should().Be("<U0");
         [TestMethod] public void String_U32()   => np.dtype("U32").str.Should().Be("<U32");
-        [TestMethod] public void Unsupported_V()    => ExpectUnsupported("V");
-        [TestMethod] public void Unsupported_V16()  => ExpectUnsupported("V16");
+        [TestMethod] public void Void_V()       => np.dtype("V").str.Should().Be("|V0");
+        [TestMethod] public void Void_V16()     => np.dtype("V16").str.Should().Be("|V16");
         [TestMethod] public void Unsupported_O()    => ExpectUnsupported("O");
         /// <summary>
         ///     NumPy 2.5 removed the bytes alias <c>'a'</c> (deprecated in 2.0, where <c>np.dtype('a')</c> was

@@ -436,16 +436,17 @@ namespace NumSharp.Tests.Casting
         // ---- all-dtype dispatch smoke ------------------------------------------------------------
 
         [TestMethod]
-        public void GetField_DispatchesAll15FieldDtypes_NoThrow()
+        public void GetField_DispatchesFixedSizeFieldDtypes()
         {
             // 16-byte source so every field dtype (incl. Decimal/Complex, itemsize 16) fits at offset 0.
-            var src = np.array(new Complex[] { new(1, 2), new(3, 4) });
+            using NDArray src = np.array(new Complex[] { new(1, 2), new(3, 4) });
             foreach (NPTypeCode tc in Enum.GetValues(typeof(NPTypeCode)))
             {
                 if (tc == NPTypeCode.Empty || tc == NPTypeCode.String) continue;
-                var g = src.getfield(tc, 0);
-                g.size.Should().Be(2);
-                g.typecode.Should().Be(tc);
+                DType dtype = tc == NPTypeCode.Void ? np.dtype("V8") : DType.From(tc);
+                using NDArray field = src.getfield(dtype, 0);
+                field.size.Should().Be(2);
+                field.typecode.Should().Be(tc);
             }
         }
     }

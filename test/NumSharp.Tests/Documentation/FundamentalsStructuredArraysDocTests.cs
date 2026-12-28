@@ -8,20 +8,19 @@ namespace NumSharp.Tests.Documentation
     /// <summary>
     ///     Executable coverage for the code examples in
     ///     <c>docs/website-src/docs/fundamentals/structured-arrays.md</c> (the "Structured arrays"
-    ///     fundamentals article). The article documents that NumSharp does NOT implement structured
-    ///     dtypes; these tests pin that (the dtype strings throw) and the .NET-idiomatic replacements.
+    ///     fundamentals article), including structured dtype parser behavior and separate column representations.
     /// </summary>
     [TestClass]
     public class FundamentalsStructuredArraysDocTests
     {
-        // ── Not supported: structured dtype strings throw ──────────────────────────────────────────
-
-        /// <summary>The "Not supported" snippets: the structured comma strings throw, while the comma strings whose NumPy result
-        /// is one plain dtype parse (<c>"()f8"</c> is float64, <c>"10S"</c> is <c>S10</c>).</summary>
+        /// <summary>Comma strings parse scalar fields. Fixed-shape sub-array fields require separate storage support.</summary>
         [TestMethod]
-        public void StructuredDtypeStrings_Throw()
+        public void StructuredDtypeStrings_ParseScalarFields()
         {
-            ((Action)(() => np.dtype("i8, f4, S3"))).Should().Throw<NotSupportedException>();
+            DType dtype = np.dtype("i8, f4, S3");
+            dtype.names.Should().Equal("f0", "f1", "f2");
+            dtype.fields["f2"].Should().Be((np.dtype("S3"), 12));
+            dtype.itemsize.Should().Be(15);
             ((Action)(() => np.dtype("3int8, float32"))).Should().Throw<NotSupportedException>();
             ((Action)(() => np.dtype("(2,3)f8"))).Should().Throw<NotSupportedException>();
             np.dtype("()f8").Should().BeSameAs(np.float64);

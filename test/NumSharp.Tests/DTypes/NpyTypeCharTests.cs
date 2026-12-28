@@ -24,7 +24,7 @@ namespace NumSharp.Tests.DTypes
         ///     The characters NumPy 2.5.4 resolves to a dtype NumSharp stores, with that storage code on this host: the string
         ///     classes ('S' / 'c' bytes, 'U' str, 'T' StringDType) share the String lane. Every other printable ASCII
         ///     character is refused: NumPy does not know it ("data type 'x' not understood"), or NumSharp has no such dtype
-        ///     ('V' void, 'O' object).
+        ///     ('O' object).
         /// </summary>
         private static Dictionary<char, NPTypeCode> NumPyStorageCodes() => new()
         {
@@ -57,6 +57,7 @@ namespace NumSharp.Tests.DTypes
             ['T'] = NPTypeCode.String,
             ['M'] = NPTypeCode.DateTime64,
             ['m'] = NPTypeCode.TimeDelta64,
+            ['V'] = NPTypeCode.Void,
         };
 
         /// <summary>

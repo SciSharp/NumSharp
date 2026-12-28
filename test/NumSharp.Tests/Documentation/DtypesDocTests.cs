@@ -219,9 +219,9 @@ namespace NumSharp.Tests.Documentation
         }
 
         /// <summary>The "Dtype String Parsing" paragraph on comma strings: a field whose NumPy result is a plain dtype parses
-        /// (<c>"()f8"</c>, <c>"5U"</c>, <c>"2&gt;U"</c>, <c>"3S"</c>), a sub-array or structured result throws
+        /// (<c>"()f8"</c>, <c>"5U"</c>, <c>"2&gt;U"</c>, <c>"3S"</c>), a sub-array throws
         /// <see cref="NotSupportedException"/> with the quoted text, and NumPy's own errors keep NumPy's type and text -
-        /// the <c>TypeError</c> of <c>"F,xyz"</c> included, although NumSharp has no <c>F</c>.</summary>
+        /// including the <c>TypeError</c> of <c>"F,xyz"</c>.</summary>
         /// <exception cref="Exception">The assertion framework's failure exception, on a divergence from the page.</exception>
         [TestMethod]
         public void DtypeStringParsing_CommaStrings()
@@ -233,11 +233,12 @@ namespace NumSharp.Tests.Documentation
 
             Action subArray = () => np.dtype("3f8");
             subArray.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype '3f8' (a sub-array dtype) is not supported by NumSharp");
-            foreach (var s in new[] { "(2,3)i4", "i4,f8" })
-            {
-                Action refused = () => np.dtype(s);
-                refused.Should().Throw<NotSupportedException>(s);
-            }
+            Action shapedField = () => np.dtype("(2,3)i4");
+            shapedField.Should().Throw<NotSupportedException>();
+            DType record = np.dtype("i4,f8");
+            record.names.Should().Equal("f0", "f1");
+            record.fields["f0"].Should().Be((np.int32, 0));
+            record.fields["f1"].Should().Be((np.float64, 4));
 
             Action wideDim = () => np.dtype("3000000000f8");
             wideDim.Should().Throw<ValueError>().WithMessage("invalid shape in fixed-type tuple: dimension does not fit into a C int.");
@@ -253,8 +254,8 @@ namespace NumSharp.Tests.Documentation
         }
 
         /// <summary>The "Invalid Dtype Strings" snippets: NumPy's invalid strings throw NumPy's <see cref="TypeError"/> with
-        /// NumPy's text, the dtypes NumSharp has no storage for throw <see cref="NotSupportedException"/> (the sub-array and
-        /// structured comma strings included), a comma string NumPy refuses throws NumPy's <see cref="ValueError"/> /
+        /// NumPy's text, the object and sub-array dtypes throw <see cref="NotSupportedException"/>,
+        /// a comma string NumPy refuses throws NumPy's <see cref="ValueError"/> /
         /// <see cref="SyntaxError"/>, and the fixed-width string dtypes parse in both spellings.</summary>
         /// <exception cref="Exception">The assertion framework's failure exception, on a divergence from the page.</exception>
         [TestMethod]
@@ -265,15 +266,10 @@ namespace NumSharp.Tests.Documentation
                 Action parse = () => np.dtype(name);
                 parse.Should().Throw<TypeError>().WithMessage($"data type '{name}' not understood");
             }
-            foreach (var name in new[] { "V7", "object" })
-            {
-                Action parse = () => np.dtype(name);
-                parse.Should().Throw<NotSupportedException>().WithMessage($"NumPy dtype '{name}' is not supported by NumSharp");
-            }
+            Action objectDtype = () => np.dtype("object");
+            objectDtype.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype 'object' is not supported by NumSharp");
             Action subArray = () => np.dtype("3f8");
             subArray.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype '3f8' (a sub-array dtype) is not supported by NumSharp");
-            Action structured = () => np.dtype("i4,f8");
-            structured.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype 'i4,f8' (a structured dtype) is not supported by NumSharp");
             Action wideDim = () => np.dtype("3000000000f8");
             wideDim.Should().Throw<ValueError>().WithMessage("invalid shape in fixed-type tuple: dimension does not fit into a C int.");
             Action notLiteral = () => np.dtype("1 2f8");

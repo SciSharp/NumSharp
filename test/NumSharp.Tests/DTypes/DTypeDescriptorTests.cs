@@ -139,10 +139,9 @@ namespace NumSharp.Tests.DTypes
             np.dtype("decimal").type_num.Should().Be(NPY_TYPES.NUMSHARP_DECIMAL);
             np.dtype("char").type_num.Should().Be(NPY_TYPES.NUMSHARP_CHAR);
 
-            // Numbers with no NumSharp type at all are rejected (never silently substituted).
             DType.From(NPY_TYPES.NPY_CFLOAT).Should().BeSameAs(DType.Complex64);
+            DType.From(NPY_TYPES.NPY_VOID).Should().BeSameAs(np.dtype("V"));
             ((Action)(() => DType.From(NPY_TYPES.NPY_OBJECT))).Should().Throw<NotSupportedException>();
-            ((Action)(() => DType.From(NPY_TYPES.NPY_VOID))).Should().Throw<NotSupportedException>();
         }
 
         // ---- datetime64 / timedelta64: parametric descriptors -----------------------------------------------------
