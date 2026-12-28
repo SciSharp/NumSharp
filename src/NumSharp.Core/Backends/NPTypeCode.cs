@@ -145,16 +145,8 @@ namespace NumSharp
         // /// </remarks>
         // Object = 21, // 0x00000015
 
-        // /// <summary>
-        // ///     NumPy's <c>void</c> (<c>NPY_VOID</c> = 20, character <c>'V'</c>): N raw bytes per element, either opaque
-        // ///     (<c>V8</c>) or a structured record whose named, typed fields the descriptor lays out.
-        // /// </summary>
-        // /// <remarks>
-        // ///     The element size is the descriptor's itemsize, so <see cref="NPTypeCodeExtensions.SizeOf"/> has no answer
-        // ///     for the code and StackedMemoryPool has to skip it. NumSharp has no structured dtypes yet (np.load refuses
-        // ///     .npy files with fields).
-        // /// </remarks>
-        // Void = 22, // 0x00000016
+        /// <summary>NumPy void, with the item size and any fields attached to the dtype.</summary>
+        Void = 22,
 
         // ---- Group 2: NumPy classes stored in one of the lanes above (they stay commented, see the header) ----
 
@@ -313,6 +305,7 @@ namespace NumSharp
                 case NPTypeCode.Single: return typeof(float);
                 case NPTypeCode.Decimal: return typeof(decimal);
                 case NPTypeCode.String: return typeof(string);
+                case NPTypeCode.Void: return typeof(byte[]);
                 default:
                     throw new NotSupportedException();
             }

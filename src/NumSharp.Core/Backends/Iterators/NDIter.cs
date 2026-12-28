@@ -4741,7 +4741,7 @@ namespace NumSharp.Backends.Iteration
     /// NUMSHARP DIVERGENCE: These methods support unlimited dimensions via dynamic allocation.
     /// Dimension arrays are allocated on demand and freed after use.
     /// </summary>
-    public static unsafe class NDIter
+    public static unsafe partial class NDIter
     {
         /// <inheritdoc cref="ReduceBool{T, TKernel}(UnmanagedStorage)"/>
         public static bool ReduceBool<T, TKernel>(NDArray src)
@@ -4799,7 +4799,7 @@ namespace NumSharp.Backends.Iteration
 
         public static bool TryCopySameType(UnmanagedStorage dst, UnmanagedStorage src)
         {
-            if (dst.TypeCode != src.TypeCode)
+            if (dst.TypeCode != src.TypeCode || dst.TypeCode == NPTypeCode.Void)
                 return false;
 
             NumSharpException.ThrowIfNotWriteable(dst.Shape);
@@ -5049,6 +5049,12 @@ namespace NumSharp.Backends.Iteration
         {
             if (dst is null) throw new ArgumentNullException(nameof(dst));
             if (src is null) throw new ArgumentNullException(nameof(src));
+
+            if (dst.TypeCode == NPTypeCode.Void || src.TypeCode == NPTypeCode.Void)
+            {
+                CopyVoid(dst, src);
+                return;
+            }
 
             if (dst.Descr?.Meta is DatetimeDTypeMeta && dst.TypeCode == src.TypeCode
                 && dst.Descr.DatetimeMetadata != src.Descr.DatetimeMetadata)

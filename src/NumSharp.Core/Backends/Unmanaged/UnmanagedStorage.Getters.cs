@@ -141,6 +141,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Complex: return *((System.Numerics.Complex*)Address + off);
                 // A string element decodes to its C# value through its slice: string for U, byte[] for S, string or the NA
                 // object for StringDType (the slice of either layout implements IArraySlice.GetIndex(long)).
+                case NPTypeCode.Void:
                 case NPTypeCode.String: return InternalArray.GetIndex(off);
                 default:
                     throw new NotSupportedException();

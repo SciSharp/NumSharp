@@ -112,10 +112,10 @@ namespace NumSharp
                 ///     <c>StringDType</c> (NumPy "lies that the dtype is object" and pickles the array).
                 /// </summary>
                 /// <param name="dtype">The descriptor.</param>
-                /// <returns>The descr string.</returns>
+                /// <returns>A typestring or, for a structured dtype, a list of field descriptions.</returns>
                 /// <exception cref="ArgumentNullException"><paramref name="dtype"/> is null.</exception>
                 /// <exception cref="NotSupportedException">A dtype with no NumPy descr (decimal).</exception>
-                public static string dtype_to_descr(DType dtype)
+                public static object dtype_to_descr(DType dtype)
                     // The descriptor logic lives in the IO layer (NpyFormat.DescrOf: dtype.str for a non-native legacy
                     // descriptor, the writer's native mapping otherwise); the facade only forwards.
                     => NpyFormat.DescrOf(dtype);
@@ -131,7 +131,6 @@ namespace NumSharp
                 ///     understood</c>), as NumPy's <c>numpy.dtype</c> raises.</exception>
                 /// <exception cref="NotSupportedException">A NumPy dtype NumSharp cannot represent (the object dtype
                 ///     <c>'|O'</c>, datetime64, ...).</exception>
-                /// <remarks>NumPy's list form (a structured descr) has no counterpart: NumSharp has no structured dtypes.</remarks>
                 public static DType descr_to_dtype(string descr)
                 {
                     if (descr is null)
@@ -139,6 +138,12 @@ namespace NumSharp
                     // NumPy: `if isinstance(descr, str): return numpy.dtype(descr)` (no padding removal for a plain string).
                     return np.dtype(descr);
                 }
+
+                /// <summary>Read a structured field description containing explicit padding entries.</summary>
+                public static DType descr_to_dtype(object descr)
+                    => descr is IReadOnlyList<object> fields ? NpyFormat.StructuredDescrToDtype(fields)
+                        : descr is string text ? descr_to_dtype(text)
+                        : throw new TypeError("descr must be a dtype string or a list of structured fields");
 
                 /// <summary>
                 ///     NumPy's <c>drop_metadata(dtype)</c>: the descriptor without its metadata. NumSharp's descriptors carry
@@ -263,7 +268,7 @@ namespace NumSharp
                     }
                     // NumPy's `_read_array_header` returns `descr_to_dtype(d['descr'])`: the header's own descriptor, byte
                     // order and complex64 included, not the storage lane NpyFormat materializes the data in.
-                    return ((long[])header.Shape.Clone(), header.FortranOrder, descr_to_dtype(header.DescrText));
+                    return ((long[])header.Shape.Clone(), header.FortranOrder, descr_to_dtype(header.DescrValue));
                 }
 
                 /// <summary>

@@ -129,6 +129,8 @@ namespace NumSharp
         {
             if (item is null)
                 throw new ArgumentNullException(nameof(item));
+            if (item.TypeCode == NPTypeCode.Void && item.Descr.RecordLayout is not null)
+                return new NDArray(item);
 
             // Text: the element read back (S / U without its trailing NULs, NumPy's itemsize trim) and its width discovered
             // again; StringDType's element (NumPy's NPY_USE_GETITEM: the Python str or the NA object) keeps its descriptor.
@@ -226,7 +228,7 @@ namespace NumSharp
         ///     <see cref="DType.From(NPTypeCode)"/> is NOT this - it picks the type code's default class and turns an
         ///     <c>np.intc</c> item into <c>'l'</c>.
         /// </remarks>
-        internal static DType ScalarDescr(DType descr) => descr.Meta.singleton;
+        internal static DType ScalarDescr(DType descr) => descr.Meta is VoidDTypeMeta ? descr : descr.Meta.singleton;
 
         /// <summary>
         ///     NumPy's element access (<c>array_item</c>): the item a full integer index selects (an integer for every
@@ -250,7 +252,7 @@ namespace NumSharp
         [NDAnchored]
         internal unsafe NDArray ItemScalar(Slice[] slices)
         {
-            if (Storage.TypeCode == NPTypeCode.String)
+            if (Storage.TypeCode == NPTypeCode.String || Storage.TypeCode == NPTypeCode.Void && Storage.Descr.RecordLayout is not null)
                 return PyArray_Scalar(Storage.GetView(slices));
             // The offset (and NumPy's bounds error) before the allocation: a bad index allocates nothing.
             long offset = ItemOffset(slices);

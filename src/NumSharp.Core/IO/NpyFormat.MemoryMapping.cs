@@ -35,8 +35,8 @@ namespace NumSharp.IO
             }
 
             DType selectedDtype = dtype ?? np.float64;
-            string descr = DtypeToDescr(selectedDtype);
-            DtypeInfo fileType = DescrToDtype(descr);
+            object descr = FileDescr(selectedDtype);
+            DtypeInfo fileType = selectedDtype.Meta is VoidDTypeMeta ? VoidDtypeInfo(selectedDtype) : DescrToDtype(descr);
             CheckMappableDtype(fileType);
             long[] dimensions = shape.Value.dimensions;
             AllocationGuard.CheckDimensions(dimensions, fileType.FileItemSize);
@@ -98,7 +98,9 @@ namespace NumSharp.IO
             DType selectedDtype = dtype ?? np.uint8;
             if (selectedDtype.Meta.TypeCode == NPTypeCode.Char)
                 throw new NotSupportedException("The CLR Char dtype cannot be memory-mapped. Use a NumPy string dtype.");
-            DtypeInfo fileType = DescrToDtype(DtypeToDescr(selectedDtype));
+            DtypeInfo fileType = selectedDtype.Meta is VoidDTypeMeta
+                ? VoidDtypeInfo(selectedDtype)
+                : DescrToDtype(DtypeToDescr(selectedDtype));
             CheckMappableDtype(fileType);
             long[] dimensions = shape is { IsEmpty: false } explicitShape ? explicitShape.dimensions : null;
             if (dimensions != null)
@@ -112,6 +114,8 @@ namespace NumSharp.IO
             {
                 if (dimensions is null)
                 {
+                    if (fileType.FileItemSize == 0)
+                        throw new ValueError("shape must be given for a zero-size dtype");
                     Int128 available = (Int128)stream.Length - offset;
                     if (available % fileType.FileItemSize != 0)
                         throw new ValueError("Size of available data is not a multiple of the data-type size.");
@@ -267,6 +271,11 @@ namespace NumSharp.IO
 
         private static unsafe UnmanagedStorage WrapStorage(DtypeInfo dtype, byte* data, Shape shape, Action release)
         {
+            if (dtype.Descr?.Meta is VoidDTypeMeta)
+            {
+                UnmanagedMemoryBlock<byte> block = new(data, shape.size * dtype.FileItemSize, release);
+                return new UnmanagedStorage(new VoidArraySlice(new ArraySlice<byte>(block), dtype.Descr, shape.size), shape);
+            }
             if (dtype.Descr?.Meta is StringDTypeMeta)
             {
                 UnmanagedMemoryBlock<byte> block = new UnmanagedMemoryBlock<byte>(data,

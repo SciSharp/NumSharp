@@ -56,7 +56,7 @@ namespace NumSharp.Backends
         {
             // A fixed-width string's item size (S3, U5) need not be a multiple of the field's, so the stride arithmetic
             // below (exact only for the numeric sizes 1/2/4/8/16) would silently truncate: the descriptor route checks it.
-            if (_typecode == NPTypeCode.String)
+            if (_typecode is NPTypeCode.String or NPTypeCode.Void)
                 return GetFieldAliasDescr(global::NumSharp.DType.From(InfoOf<T>.NPTypeCode), offset);
 
             int oldSize = DTypeSize;
@@ -190,11 +190,14 @@ namespace NumSharp.Backends
                 throw new ValueError("new type plus offset is larger than original type");
 
             bool stringField = descr.Meta is StringDTypeMeta;
+            bool voidField = descr.Meta is VoidDTypeMeta;
+            if (voidField && newSize == 0)
+                throw new NotSupportedException("getfield cannot represent a zero-width void field with byte strides.");
             if (stringField && newSize == 0)
                 throw new NotSupportedException(
                     $"getfield with the unsized string dtype {descr.ToString(true)}: NumPy builds a zero-width (itemsize 0) " +
                     "view here, which NumSharp's fixed-width string buffers cannot hold. Give a width: 'S1', '<U2'.");
-            if (!descr.isnative)
+            if (!voidField && !descr.isnative)
                 throw new NotSupportedException(
                     $"getfield with the non-native dtype {descr.ToString(true)}: NumPy reads the bytes in that byte order on " +
                     "every access; NumSharp stores every array in host order and has no big-endian view.");
@@ -208,9 +211,9 @@ namespace NumSharp.Backends
             if (_shape.size == 0 || InternalArray == null)
             {
                 var emptyShape = ndim == 0 ? Shape.NewScalar() : new Shape(dims, 'C', copy: false);
-                IArraySlice emptySlice = stringField
-                    ? StringArraySlice.Allocate(descr, emptyShape.size, false)
-                    : ArraySlice.Allocate(fieldCode, emptyShape.size, false);
+                IArraySlice emptySlice = voidField ? VoidArraySlice.Allocate(descr, emptyShape.size, false)
+                    : stringField ? StringArraySlice.Allocate(descr, emptyShape.size, false)
+                        : ArraySlice.Allocate(fieldCode, emptyShape.size, false);
                 return EmptyFieldView(emptySlice, emptyShape);
             }
 
@@ -244,16 +247,19 @@ namespace NumSharp.Backends
 
             // The alias counts its references on THIS storage's block: disposing the owner while the field view lives
             // does not free the buffer under it. A string field is the span's bytes read as items of its descriptor.
-            IArraySlice newSlice = stringField
-                ? new StringArraySlice(ArraySlice.WrapShared<byte>(wrapBase, newBufferCount * newSize, InternalArray), descr)
-                : ArraySlice.WrapShared(fieldCode, wrapBase, newBufferCount, InternalArray);
+            IArraySlice newSlice = voidField
+                ? new VoidArraySlice(ArraySlice.WrapShared<byte>(wrapBase, newBufferCount * newSize, InternalArray), descr, newBufferCount)
+                : stringField ? new StringArraySlice(ArraySlice.WrapShared<byte>(wrapBase, newBufferCount * newSize, InternalArray), descr)
+                    : ArraySlice.WrapShared(fieldCode, wrapBase, newBufferCount, InternalArray);
             var r2 = new UnmanagedStorage();
             r2._shape = newShape;
             r2._typecode = fieldCode;
             r2._dtype = fieldCode.AsType();
             r2.SetInternalArray(newSlice);
+            r2.SetLaneDescr(descr);
             r2.Count = newShape.size;
             r2._baseStorage = _baseStorage ?? this;
+            r2.WriteProtected = WriteProtected;
             r2.OnReshaped(); // a view never owns its buffer (NumPy: base != NULL implies !OWNDATA)
             r2.Engine = Engine;
             return r2;

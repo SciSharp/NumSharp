@@ -275,6 +275,8 @@ namespace NumSharp.IO
         {
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
+            if (dtype.Meta is VoidDTypeMeta)
+                return dtype.str;
             if (dtype.Meta is StringDTypeMeta or DatetimeDTypeMeta)
                 return dtype.isnative ? dtype.str : dtype.newbyteorder("=").str;
             if (dtype.Meta is VStringDTypeMeta)
@@ -292,16 +294,21 @@ namespace NumSharp.IO
         /// <returns>The descr string NumPy's function returns.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="dtype"/> is null.</exception>
         /// <exception cref="NotSupportedException">A dtype with no NumPy descr (decimal).</exception>
-        internal static string DescrOf(DType dtype)
+        internal static object DescrOf(DType dtype)
         {
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
+            if (dtype.RecordLayout is { } record)
+                return record.ArrayProtocolDescr();
             // A StringDType has no byte order at all ('|O' either way); every other descriptor is NumPy's `dtype.str` when
             // it is not native, and the writer's native mapping otherwise.
-            if (dtype.Meta is not VStringDTypeMeta && !dtype.isnative)
+            if (dtype.Meta is not (VStringDTypeMeta or VoidDTypeMeta) && !dtype.isnative)
                 return dtype.str;
             return DtypeToDescr(dtype);
         }
+
+        private static object FileDescr(DType dtype)
+            => dtype.RecordLayout is { } record ? record.ArrayProtocolDescr() : DtypeToDescr(dtype);
 
         /// <summary>
         ///     Turn a header's <c>descr</c> into the dtype NumSharp will materialize — NumPy's
@@ -312,12 +319,8 @@ namespace NumSharp.IO
         /// <exception cref="NotSupportedException">A valid NumPy dtype NumSharp cannot represent.</exception>
         internal static DtypeInfo DescrToDtype(object descr)
         {
-            // A list of field tuples is a structured (record) dtype; a tuple is a subarray dtype. Both
-            // are valid NumPy and both are out of scope, so report them precisely rather than as
-            // "invalid descriptor".
-            if (descr is List<object>)
-                throw new NotSupportedException(
-                    $"Structured dtypes are not supported by NumSharp: {PyLiteral.Repr(descr)}");
+            if (descr is List<object> fields)
+                return VoidDtypeInfo(StructuredDescrToDtype(fields));
             if (descr is PyTuple)
                 throw new NotSupportedException(
                     $"Subarray dtypes are not supported by NumSharp: {PyLiteral.Repr(descr)}");
@@ -376,15 +379,12 @@ namespace NumSharp.IO
                                      descr: native);
             }
 
-            if (kind == 'V')
-                throw new NotSupportedException(
-                    $"Void dtypes ('{s}') are not supported by NumSharp.");
-
             if (!int.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out int size))
                 throw new FormatException($"descr is not a valid dtype descriptor: {PyLiteral.Repr(descr)}");
 
             switch (kind)
             {
+                case 'V': return VoidDtypeInfo(DTypeRegistry.Void.Descr(size));
                 case 'b' when size == 1: return new DtypeInfo(NPTypeCode.Boolean, 1, 1, littleEndian);
                 case 'i' when size == 1: return new DtypeInfo(NPTypeCode.SByte, 1, 1, littleEndian);
                 case 'i' when size == 2: return new DtypeInfo(NPTypeCode.Int16, 2, 2, littleEndian);
@@ -485,7 +485,7 @@ namespace NumSharp.IO
             return new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 // The descriptor, not the lane: a string array's descr carries its class and width.
-                ["descr"] = DtypeToDescr(array.dtype),
+                ["descr"] = FileDescr(array.dtype),
                 ["fortran_order"] = fortranOrder,
                 ["shape"] = array.Shape.dimensions,
             };
@@ -522,6 +522,9 @@ namespace NumSharp.IO
                     return;
                 case int[] ishape:
                     AppendShapeTuple(sb, Array.ConvertAll(ishape, x => (long)x));
+                    return;
+                case List<object> fields:
+                    sb.Append(PyLiteral.Repr(fields));
                     return;
                 default:
                     sb.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
@@ -714,19 +717,19 @@ namespace NumSharp.IO
             ///     <see cref="Dtype"/> is the storage plan instead, which folds a byte order and complex64 into
             ///     NumSharp's lanes.
             /// </summary>
-            public readonly string DescrText;
+            public readonly object DescrValue;
 
             /// <summary>Records one validated header.</summary>
             /// <param name="shape">The declared dimensions.</param>
             /// <param name="fortranOrder">The declared <c>fortran_order</c>.</param>
             /// <param name="dtype">The storage plan the descr parsed into.</param>
             /// <param name="descrText">The descr string itself.</param>
-            public HeaderData(long[] shape, bool fortranOrder, DtypeInfo dtype, string descrText)
+            public HeaderData(long[] shape, bool fortranOrder, DtypeInfo dtype, object descrValue)
             {
                 Shape = shape;
                 FortranOrder = fortranOrder;
                 Dtype = dtype;
-                DescrText = descrText;
+                DescrValue = descrValue;
             }
 
             /// <summary>Element count. A 0-d array holds exactly one element, not zero.</summary>
@@ -802,9 +805,8 @@ namespace NumSharp.IO
             for (int i = 0; i < shapeTuple.Count; i++)
                 shape[i] = (long)shapeTuple[i];
 
-            // DescrToDtype refuses every descr that is not a string (structured / subarray), so the cast holds once it returns.
             DtypeInfo dtypeInfo = DescrToDtype(d["descr"]);
-            return new HeaderData(shape, fortranOrder, dtypeInfo, (string)d["descr"]);
+            return new HeaderData(shape, fortranOrder, dtypeInfo, d["descr"]);
         }
 
         #endregion
@@ -847,12 +849,13 @@ namespace NumSharp.IO
             // NumPy writes an F-contiguous array as its transpose in C-order — the transpose of an
             // F-contiguous array is C-contiguous, so this streams the same bytes the file needs.
             bool fortran = !array.Shape.IsContiguous && array.Shape.IsFContiguous;
-            WriteArrayData(stream, fortran ? array.T : array);
+            using NDArray transposed = fortran ? array.T : null;
+            WriteArrayData(stream, transposed ?? array);
         }
 
         private static void WriteArrayData(Stream stream, NDArray array)
         {
-            if (array.size == 0)
+            if (array.size == 0 || array.itemsize == 0)
                 return;
 
             if (array.typecode == NPTypeCode.Char)
@@ -864,7 +867,8 @@ namespace NumSharp.IO
             // Only an offset-0 contiguous array can stream straight from its buffer; anything else
             // (strided / broadcast / sliced) is materialized C-order first, which is what NumPy's
             // nditer copy does. Matches NDArray.tofile's WriteBinary.
-            NDArray src = array.Shape.IsContiguous && array.Shape.offset == 0 ? array : array.copy('C');
+            using NDArray copy = array.Shape.IsContiguous && array.Shape.offset == 0 ? null : array.copy('C');
+            NDArray src = copy ?? array;
 
             unsafe
             {
@@ -976,22 +980,26 @@ namespace NumSharp.IO
                     throw new FormatException("negative dimensions are not allowed");
 
             long count = header.Count;
-            var result = header.Dtype.Allocate(new Shape(header.Shape, copy: false));
-
-            if (count > 0)
-                ReadArrayData(stream, result, header.Dtype, count);
-
-            // The file holds F-order data: read it flat, give it the reversed shape, then transpose —
-            // NumPy's `array.reshape(shape[::-1]).transpose()`.
-            if (header.FortranOrder && header.Shape.Length > 1)
+            bool fortranView = header.FortranOrder && header.Shape.Length > 1;
+            Shape allocation = fortranView ? Shape.Vector(count) : new Shape(header.Shape, copy: false);
+            NDArray result = header.Dtype.Allocate(allocation);
+            try
             {
-                var reversed = new long[header.Shape.Length];
-                for (int i = 0; i < header.Shape.Length; i++)
-                    reversed[i] = header.Shape[header.Shape.Length - 1 - i];
-                result = result.reshape(new Shape(reversed, copy: false)).T;
+                if (count > 0)
+                    ReadArrayData(stream, result, header.Dtype, count);
+                if (fortranView)
+                {
+                    Shape layout = new(header.Shape, 'F', copy: false);
+                    using (result)
+                        return new NDArray(result.Storage.Alias(layout));
+                }
+                return result;
             }
-
-            return result;
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
         }
 
         private static unsafe void ReadArrayData(Stream stream, NDArray array, DtypeInfo dtype, long count)

@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using NumSharp.IO;
 
 namespace NumSharp.Tests.IO
 {
@@ -74,10 +75,16 @@ namespace NumSharp.Tests.IO
         /// <returns>The array.</returns>
         public static unsafe NDArray Build(NPTypeCode typeCode, string descr, long[] shape, byte[] data, bool fortranOrder)
         {
-            var arr = descr != null ? new NDArray(np.dtype(descr), new Shape(shape)) : new NDArray(typeCode, new Shape(shape));
+            DType dtype = descr is null ? DType.From(typeCode)
+                : typeCode == NPTypeCode.Void && descr.StartsWith("[", StringComparison.Ordinal)
+                    ? np.lib.format.descr_to_dtype(PyLiteral.Parse(descr)) : np.dtype(descr);
+            NDArray arr = new NDArray(dtype, new Shape(shape));
             if (data.Length > 0)
                 Marshal.Copy(data, 0, (IntPtr)arr.Storage.Address, data.Length);
-            return fortranOrder ? arr.copy('F') : arr;
+            if (!fortranOrder)
+                return arr;
+            using (arr)
+                return arr.copy('F');
         }
 
         /// <summary>The array's logical values as raw C-order bytes — the form the manifest stores.</summary>

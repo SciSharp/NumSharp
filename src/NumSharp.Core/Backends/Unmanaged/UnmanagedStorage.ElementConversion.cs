@@ -123,6 +123,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Complex: *((System.Numerics.Complex*)Address + offset) = Converts.ChangeType<T, System.Numerics.Complex>(value); return;
                 // NumPy's STRING_setitem / UNICODE_setitem / stringdtype_setitem store the value's str() in the cell.
                 case NPTypeCode.String: InternalArray.SetIndex(offset, value); return;
+                case NPTypeCode.Void: InternalArray.SetIndex(offset, (object)value); return;
                 default: throw new NotSupportedException($"Unable to write an element of a storage with type {_typecode}.");
             }
         }

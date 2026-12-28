@@ -562,7 +562,7 @@ namespace NumSharp
         /// </summary>
         private static readonly FrozenDictionary<char, int> _unsupported_numpy_typechars = new Dictionary<char, int>
         {
-            ['O'] = IntPtr.Size, ['V'] = 0,
+            ['O'] = IntPtr.Size,
         }.ToFrozenDictionary();
 
         /// <summary>
@@ -592,7 +592,6 @@ namespace NumSharp
             var names = new Dictionary<string, int>(StringComparer.Ordinal)
             {
                 ["object"] = IntPtr.Size, ["object_"] = IntPtr.Size,
-                ["void"] = 0,
             };
             int longDouble = DTypeRegistry.CLongDoubleSize;
             if (longDouble != 8)
@@ -670,8 +669,8 @@ namespace NumSharp
         ///     Grammar, in NumPy's order: a comma string (a top-level comma, a leading digit or a leading <c>()</c>) is split
         ///     by NumPy's <c>_commastring</c> into fields of <c>[order] [repeats] [order] dtype</c>, each converted in order:
         ///     <c>(type, ())</c> is the type itself (<c>"()f8"</c> is float64), a repeat count sizes an unsized string class
-        ///     (<c>"5U"</c> is <c>&lt;U5</c>, <c>"2&gt;U"</c> is <c>&gt;U2</c>), any other count is a sub-array and several
-        ///     fields a structured dtype (both unsupported); the byte-order character is consumed (<c>'|'</c> reads as native,
+        ///     (<c>"5U"</c> is <c>&lt;U5</c>, <c>"2&gt;U"</c> is <c>&gt;U2</c>), any other count is a sub-array. A list of
+        ///     fields builds a structured dtype. The byte-order character is consumed (<c>'|'</c> reads as native,
         ///     an explicit host order folds into <c>'='</c>, and a lone byte-order character is invalid); a datetime typestr
         ///     (<c>M8</c>/<c>m8</c>/<c>datetime64</c>/<c>timedelta64</c> + metadata) is parsed by
         ///     <see cref="DatetimeMetaData.Parse"/>; a one-character code is a type code (a control character below
@@ -691,7 +690,12 @@ namespace NumSharp
         ///     <para>https://numpy.org/doc/stable/reference/arrays.dtypes.html</para>
         /// </remarks>
         public static DType dtype(string dtype, bool align = false, bool copy = false, IReadOnlyDictionary<string, object> metadata = null)
-            => ApplyDescrKeywords(dtype == null ? DefaultTypeDescr : ConvertFromStr(dtype), copy, metadata);
+            => ApplyDescrKeywords(dtype == null ? DefaultTypeDescr : ConvertFromStr(dtype, align), copy, metadata);
+
+        /// <summary>Build a structured dtype from the fields in declaration order.</summary>
+        public static DType dtype(IReadOnlyList<DTypeField> fields, bool align = false, int? itemsize = null,
+            IReadOnlyDictionary<string, object> metadata = null)
+            => ApplyDescrKeywords(DTypeRegistry.Void.Descr(new StructuredDTypeLayout(fields, align, itemsize)), copy: false, metadata);
 
         /// <summary>The parse half of <see cref="dtype(string, bool, bool, IReadOnlyDictionary{string, object})"/> — NumPy's <c>_convert_from_str</c>.</summary>
         /// <param name="dtype">The dtype string.</param>
@@ -703,7 +707,7 @@ namespace NumSharp
         /// <exception cref="ValueError">A datetime divisor that is not a multiple of a lower unit, or a comma string NumPy
         ///     refuses (NumPy's texts).</exception>
         /// <exception cref="SyntaxError">A comma string whose repeat count is not a Python literal.</exception>
-        private static DType ConvertFromStr(string dtype)
+        private static DType ConvertFromStr(string dtype, bool align = false)
         {
             if (dtype == null)
                 throw new ArgumentNullException(nameof(dtype));
@@ -718,9 +722,9 @@ namespace NumSharp
             if (CheckForCommaString(type))
             {
                 // NumPy's _convert_from_commastring. Its plain-dtype results are NumSharp descriptors ('()f8' is the float64
-                // singleton, '2U' a fresh <U2); a sub-array, a structured dtype or a class NumSharp lacks is refused only
+                // singleton, '2U' a fresh <U2); a sub-array or a class NumSharp lacks is refused only
                 // now, after every field converted, so NumPy's own errors in any field ('2f8,xyz') still come first.
-                var converted = ConvertFromCommaString(dtype);
+                CommaDescr converted = ConvertFromCommaString(dtype, align);
                 return converted.Descr ?? throw NumPyOnlyDType(dtype, converted.ItemSize, converted.Kind);
             }
             // A parenthesis outside a comma-string is no sub-array in NumPy: `_convert_from_str` goes on with the grammar
@@ -800,6 +804,9 @@ namespace NumSharp
                         case 'U':
                             flexible = DTypeRegistry.Str.singleton;   // the unsized builtin U0 (isbuiltin == 1)
                             break;
+                        case 'V':
+                            flexible = DTypeRegistry.Void.singleton;
+                            break;
                         case 'c':
                             // NPY_CHARLTR: PyArray_DescrFromType(NPY_CHAR) is a FRESH S1 whose type character stays 'c'.
                             flexible = new DType(DTypeRegistry.Bytes, DType.NPY_IGNORE, null, 1, (char)NPY_TYPECHAR.NPY_CHARLTR);
@@ -843,8 +850,8 @@ namespace NumSharp
                         flexible = elsize == 0 ? DTypeRegistry.Str.singleton : DTypeRegistry.Str.Descr(elsize);
                         break;
                     case 'V':
-                        // A void of elsize bytes ('V0' is the unsized void, NumPy's dtype('V')).
-                        throw NumPyOnlyDType(type, elsize);
+                        flexible = DTypeRegistry.Void.Descr(elsize);
+                        break;
                     default:
                         if (elsize != 0)
                         {
@@ -870,6 +877,8 @@ namespace NumSharp
                 // DeprecationWarning in NumPy 2.0-2.4): it falls through to "data type 'a' not understood".
                 if (dtype == "bytes" || dtype == "bytes_")
                     flexible = DTypeRegistry.Bytes.singleton;
+                else if (dtype == "void")
+                    flexible = DTypeRegistry.Void.singleton;
                 else if (!_dtype_string_map.TryGetValue(dtype, out resolved))
                 {
                     // NumPy raises both of these as TypeError: the string is not a dtype in NumPy either.

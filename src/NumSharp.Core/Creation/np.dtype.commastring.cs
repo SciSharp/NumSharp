@@ -74,7 +74,7 @@ namespace NumSharp
             {
                 Descr = descr;
                 ItemSize = descr.itemsize;
-                HasFields = false;
+                HasFields = descr.RecordLayout is not null;
                 Kind = null;
             }
 
@@ -174,7 +174,7 @@ namespace NumSharp
         ///     field of <c>'3'</c>), with <see cref="ConvertFromStr"/>'s texts.</exception>
         /// <exception cref="RuntimeError"><c>_commastring</c> returned a bare string; NumPy keeps the branch, but no string
         ///     that passes <see cref="CheckForCommaString"/> reaches it.</exception>
-        private static CommaDescr ConvertFromCommaString(string dtype)
+        private static CommaDescr ConvertFromCommaString(string dtype, bool align = false)
         {
             List<CommaItem> parsed = CommaString(dtype, out bool isList);
             // _commastring returns `result if islist else result[0]`: a list, or its one item - a 2-tuple when the item has
@@ -182,7 +182,7 @@ namespace NumSharp
             if (!isList && parsed[0].Repeats != null)
                 return ConvertCommaTuple(parsed[0]);
             if (isList && parsed.Count >= 1)
-                return ConvertCommaList(parsed);
+                return ConvertCommaList(parsed, align);
             throw new RuntimeError("_commastring should return a tuple with len == 2, or a list with len >= 1");
         }
 
@@ -621,16 +621,15 @@ namespace NumSharp
 
         /// <summary>
         ///     NumPy's <c>_convert_from_list</c> for <c>_commastring</c>'s field list: drop a trailing empty field (<c>'i4,&lt;'</c>
-        ///     ends in one), then convert every field in order - so the first failing field raises - and build the structured
-        ///     dtype, which NumSharp has no class for.
+        ///     ends in one), then convert every field in order and build the structured dtype.
         /// </summary>
         /// <param name="items">The fields (at least one).</param>
-        /// <returns>The structured dtype's facts (its item size is the sum of the fields').</returns>
+        /// <returns>The structured descriptor, or its item size if any field's type is unsupported.</returns>
         /// <exception cref="ValueError"><c>Expected at least one field name</c> (the only field was empty: <c>'\t,'</c>), or a
         ///     field's ValueError.</exception>
         /// <exception cref="TypeError">A field's dtype is not understood (an empty field before another: <c>'\t,i4'</c>).</exception>
         /// <exception cref="SyntaxError">A nested comma string's repeat group is not a Python literal.</exception>
-        private static CommaDescr ConvertCommaList(List<CommaItem> items)
+        private static CommaDescr ConvertCommaList(List<CommaItem> items, bool align)
         {
             int n = items.Count;
             // Ignore any empty string at end which _internal._commastring can produce
@@ -643,12 +642,18 @@ namespace NumSharp
             // NumPy sums the fields' sizes in a C int without an overflow check; the sum is only reported here (a structured
             // descriptor is never the base of another conversion), so it wraps the same way.
             int totalsize = 0;
+            bool allSupported = true;
+            DTypeField[] fields = new DTypeField[n];
             for (int i = 0; i < n; i++)
             {
                 CommaDescr conv = items[i].Repeats == null ? ConvertCommaItemString(items[i].Dtype) : ConvertCommaTuple(items[i]);
                 totalsize = unchecked(totalsize + conv.ItemSize);
+                if (conv.Descr is not null && !conv.Descr.hasobject)
+                    fields[i] = new DTypeField("f" + i.ToString(CultureInfo.InvariantCulture), conv.Descr);
+                else
+                    allSupported = false;
             }
-            return new CommaDescr(totalsize, hasFields: true, StructuredKind);
+            return allSupported ? new CommaDescr(dtype(fields, align)) : new CommaDescr(totalsize, hasFields: true, StructuredKind);
         }
     }
 }
