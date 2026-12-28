@@ -303,6 +303,12 @@ namespace NumSharp.Tests.Fuzz
                     var (unit, count) = np.datetime_data(SurfStr(p, "dtype"));
                     return "(" + PyRepr(unit) + ", " + PyRepr(count) + ")";
                 }
+                case "ndarray.bit_count":
+                case "ndarray.numerator":
+                case "ndarray.denominator":
+                case "ndarray.is_integer":
+                case "ndarray.as_integer_ratio":
+                    return ScalarNumericMember(op, p, ops[0]);
                 case "ndarray.tolist": return PyRepr(ops[0].tolist());
                 case "fromiter":
                 {
@@ -331,6 +337,33 @@ namespace NumSharp.Tests.Fuzz
             if (TrySurfaceObjectText(op, p, ops, out var objectText))
                 return objectText;
             throw new NotSupportedException($"text op '{op}' is not registered in OpRegistry");
+        }
+
+        private static string ScalarNumericMember(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray operand)
+        {
+            using NDArray scalar = NDArray.Scalar(operand.GetAtIndex(0), np.dtype(SurfStr(p, "dtype")));
+            switch (op)
+            {
+                case "ndarray.bit_count": return scalar.bit_count().ToString(CultureInfo.InvariantCulture);
+                case "ndarray.numerator":
+                {
+                    NDArray numerator = scalar.numerator;
+                    if (!ReferenceEquals(numerator, scalar))
+                    {
+                        numerator.Dispose();
+                        throw new InvalidOperationException("The numerator must be the integer scalar itself.");
+                    }
+                    return Convert.ToString(numerator.GetAtIndex(0), CultureInfo.InvariantCulture);
+                }
+                case "ndarray.denominator": return scalar.denominator.ToString(CultureInfo.InvariantCulture);
+                case "ndarray.is_integer": return scalar.is_integer() ? "True" : "False";
+                case "ndarray.as_integer_ratio":
+                {
+                    (BigInteger numerator, BigInteger denominator) = scalar.as_integer_ratio();
+                    return string.Create(CultureInfo.InvariantCulture, $"({numerator}, {denominator})");
+                }
+                default: throw new NotSupportedException(op);
+            }
         }
 
         // ---- dtype results ----------------------------------------------------------------------------------------
