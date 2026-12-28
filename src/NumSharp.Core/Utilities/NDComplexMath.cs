@@ -138,6 +138,23 @@ namespace NumSharp.Utilities
             return Math.Sqrt(Math.FusedMultiplyAdd(ratio, ratio, 1.0)) * larger;
         }
 
+        // NumPy's CFLOAT absolute loop rounds the ratio, the square root and the final product in binary32.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float Abs64(Complex64 z)
+        {
+            if (float.IsInfinity(z.Real) || float.IsInfinity(z.Imaginary))
+                return float.PositiveInfinity;
+            if (float.IsNaN(z.Real) || float.IsNaN(z.Imaginary))
+                return BitConverter.Int32BitsToSingle(0x7FC00000);
+
+            float real = MathF.Abs(z.Real), imaginary = MathF.Abs(z.Imaginary);
+            float larger = MathF.Max(real, imaginary);
+            if (larger == 0f)
+                return 0f;
+            float ratio = MathF.Min(real, imaginary) / larger;
+            return MathF.Sqrt(MathF.FusedMultiplyAdd(ratio, ratio, 1f)) * larger;
+        }
+
         /// <summary>
         /// The real part of <paramref name="z"/> (<c>z.Real</c>) — <c>np.real</c>'s complex loop
         /// (complex128 → float64). A <b>static</b> pass-by-value helper (not the instance

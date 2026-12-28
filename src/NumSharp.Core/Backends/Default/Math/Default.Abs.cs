@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Runtime.CompilerServices;
 using NumSharp.Backends.Kernels;
+using NumSharp.Utilities;
 
 namespace NumSharp.Backends
 {
@@ -8,41 +10,31 @@ namespace NumSharp.Backends
         /// <summary>
         /// Element-wise absolute value using IL-generated kernels.
         /// NumPy behavior: preserves input dtype (unlike sin/cos which promote to float).
-        /// Exception: np.abs(complex) returns float64 (the magnitude).
+        /// A complex operand returns the magnitude in its matching real dtype.
         /// </summary>
-        public override NDArray Abs(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
+        public override unsafe NDArray Abs(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "absolute", nd, null, @out, where);
             // absolute has no string loop (NumPy's class-named UFuncTypeError); checked before the dtype-specific rules.
             Strings.NDStringUfuncs.ThrowIfUnary("absolute", nd, typeCode);
-            var inputType = nd.GetTypeCode;
+            NPTypeCode inputType = nd.GetTypeCode;
 
-            // np.abs(complex) returns the float64 magnitude. NumPy registers exactly the
-            // D->d loop for complex 'absolute' (complex128 in, float64 magnitude out); the
-            // IL kernel performs the Complex→Double reduction. NumSharp's only complex dtype
-            // is complex128, so the loop output is always float64 and a dtype= request can
-            // only ever name that same float64 — every other request fails (probed 2.4.2):
-            //   • dtype=None / float64 → float64 magnitude (the D->d loop)
-            //   • dtype=complex128     → no D->D loop → "No loop matching…" (TypeError)
-            //   • any other dtype      → complex→X is never a same_kind cast →
-            //                            "Cannot cast ufunc 'absolute' input from
-            //                             dtype('complex128') to dtype('X')…" (UFuncTypeError)
-            // Resolve by VALUE, not by enum order: the NPTypeCode ints predate NEP50 and
-            // put Half=16/Decimal=15 ABOVE Single=13, so the old `typeCode < Single` guard
-            // silently accepted Half/Decimal/Single and mislabeled the integer/bool requests
-            // as "No loop" instead of NumPy's "Cannot cast" UFuncTypeError.
-            if (inputType == NPTypeCode.Complex)
+            if (inputType is NPTypeCode.Complex64 or NPTypeCode.Complex)
             {
-                if (typeCode.HasValue && typeCode.Value != NPTypeCode.Double)
-                {
-                    if (typeCode.Value == NPTypeCode.Complex)
-                        throw new IncorrectTypeException(
-                            "No loop matching the specified signature and casting was found for ufunc absolute");
+                if (typeCode is NPTypeCode.Complex64 or NPTypeCode.Complex)
+                    throw new IncorrectTypeException(
+                        "No loop matching the specified signature and casting was found for ufunc absolute");
 
-                    // complex→{real,int,bool} is never a same_kind cast, so this always
-                    // raises NumPy's verbatim "Cannot cast ufunc 'absolute' input …" text.
-                    ValidateUnaryInputCast(inputType, typeCode.Value, "absolute");
+                if (inputType == NPTypeCode.Complex64)
+                {
+                    if (typeCode is null or NPTypeCode.Single)
+                        return ExecuteComplex64Unary("absolute", nd, NPTypeCode.Single, @out, where, AbsComplex64Loop);
+                    if (typeCode == NPTypeCode.Double)
+                        return ExecuteComplex64Unary("absolute", nd, NPTypeCode.Double, @out, where, AbsComplex64WideLoop);
                 }
+
+                if (typeCode.HasValue && typeCode.Value != NPTypeCode.Double)
+                    ValidateUnaryInputCast(inputType, typeCode.Value, "absolute");
 
                 return ExecuteUnaryOp(nd, UnaryOp.Abs, NPTypeCode.Double, @out, where);
             }
@@ -54,8 +46,8 @@ namespace NumSharp.Backends
             // reports the signature-specific "did not contain a loop" form here, distinct
             // from the complex-INPUT "No loop matching the specified signature" above
             // (both probed 2.4.2).
-            if (typeCode == NPTypeCode.Complex)
-                throw new UFuncNoLoopError("absolute", 1, ((DType)inputType).Meta, DType.Complex.Meta);
+            if (typeCode is NPTypeCode.Complex64 or NPTypeCode.Complex)
+                throw new UFuncNoLoopError("absolute", 1, ((DType)inputType).Meta, ((DType)typeCode.Value).Meta);
 
             // dtype= runs the loop in that dtype: the input must reach it via
             // a same_kind cast (abs(f64, dtype=i32) raises, probed 2.4.2).
@@ -79,6 +71,30 @@ namespace NumSharp.Backends
             }
 
             return ExecuteUnaryOp(nd, UnaryOp.Abs, resultType, @out, where);
+        }
+
+        private static unsafe void AbsComplex64Loop(void** pointers, long* strides, long count, void* unused)
+        {
+            byte* source = (byte*)pointers[0];
+            byte* destination = (byte*)pointers[1];
+            for (long i = 0; i < count; i++)
+            {
+                Unsafe.WriteUnaligned(destination, NDComplexMath.Abs64(Unsafe.ReadUnaligned<Complex64>(source)));
+                source += strides[0];
+                destination += strides[1];
+            }
+        }
+
+        private static unsafe void AbsComplex64WideLoop(void** pointers, long* strides, long count, void* unused)
+        {
+            byte* source = (byte*)pointers[0];
+            byte* destination = (byte*)pointers[1];
+            for (long i = 0; i < count; i++)
+            {
+                Unsafe.WriteUnaligned(destination, NDComplexMath.Abs(Unsafe.ReadUnaligned<Complex64>(source)));
+                source += strides[0];
+                destination += strides[1];
+            }
         }
     }
 }

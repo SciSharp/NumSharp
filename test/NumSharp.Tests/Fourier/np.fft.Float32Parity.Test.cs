@@ -12,10 +12,8 @@ namespace NumSharp.Tests.Fourier
     ///        codelet-independent direct O(n²) DFT so the check survives corpus regeneration and needs no
     ///        NumPy. (The differential corpus also covers it now via the added n=49/121 sweep sizes.)
     ///
-    ///     2. The float32/float16 result-dtype divergence is dtype-ONLY: NumSharp returns complex128 where
-    ///        NumPy returns complex64 (no complex64 dtype — issue #569), but the values round-trip and sit
-    ///        within float32 precision of the double transform. The exact bit-parity with NumPy 2.4.2 is
-    ///        gated by the differential corpus (harness value-verification); this pins the local invariants.
+    ///     2. Single-precision outputs round-trip at their native dtype. The NumPy 2.5.4 differential
+    ///        corpus checks dtype and values at each transform.
     /// </summary>
     [TestClass]
     public class NpFftFloat32ParityTest : TestClass
@@ -88,21 +86,16 @@ namespace NumSharp.Tests.Fourier
         }
 
         [TestMethod]
-        [Misaligned]  // documents the dtype-only divergence (complex128 vs NumPy complex64) — issue #569
-        public void Fft_Float32_ReturnsComplex128_ValuesNearDouble()
+        public void Fft_Float32_ReturnsComplex64_ValuesNearDouble()
         {
-            // float32 input -> NumSharp complex128 (NumPy: complex64). Value bit-parity vs NumPy is gated
-            // by the differential corpus; here we pin that (a) the dtype is complex128 and (b) the values
-            // are within float32 precision of the double transform (so nothing is grossly wrong locally).
-            var xf = new float[8] { 0.5f, -0.13f, 0.64f, 1.52f, -0.23f, -0.23f, 1.57f, 0.76f };
-            var a32 = np.array(xf);                          // Single
-            a32.typecode.Should().Be(NPTypeCode.Single);
-
-            var y = np.fft.fft(a32);
-            y.typecode.Should().Be(NPTypeCode.Complex);      // complex128, the documented divergence
-
-            var yd = np.fft.fft(np.array(xf).astype(NPTypeCode.Double)).Data<Complex>();
-            var yv = y.Data<Complex>();
+            float[] xf = { 0.5f, -0.13f, 0.64f, 1.52f, -0.23f, -0.23f, 1.57f, 0.76f };
+            using NDArray a32 = np.array(xf);
+            using NDArray y = np.fft.fft(a32);
+            Assert.AreSame(DType.Complex64, y.dtype);
+            using NDArray a64 = a32.astype(NPTypeCode.Double);
+            using NDArray y64 = np.fft.fft(a64);
+            Complex[] yd = y64.ToArray<Complex>();
+            Complex64[] yv = y.ToArray<Complex64>();
             for (int k = 0; k < 8; k++)
             {
                 // float32-precision agreement with the double transform (relative ~1e-6).
@@ -115,11 +108,27 @@ namespace NumSharp.Tests.Fourier
         [TestMethod]
         public void Rfft_Irfft_Float32_RoundTrips()
         {
-            var xf = new float[6] { 1f, 2f, 3f, 4f, 3f, 2f };
-            var a = np.array(xf);                            // Single
-            var r = np.fft.irfft(np.fft.rfft(a), n: 6).Data<double>();
+            float[] xf = { 1f, 2f, 3f, 4f, 3f, 2f };
+            using NDArray a = np.array(xf);
+            using NDArray spectrum = np.fft.rfft(a);
+            using NDArray result = np.fft.irfft(spectrum, n: 6);
+            Assert.AreSame(DType.Single, result.dtype);
+            float[] r = result.ToArray<float>();
             for (int i = 0; i < 6; i++)
-                r[i].Should().BeApproximately(xf[i], 1e-4);  // float32 round-trip precision
+                r[i].Should().BeApproximately(xf[i], 1e-4f);
+        }
+
+        [TestMethod]
+        public void Fft_Float32MagnitudeAndPhaseMatchNumPy()
+        {
+            using NDArray input = np.array(new float[] { 0, 1, 0 });
+            using NDArray spectrum = np.fft.fft(input);
+            using NDArray amplitude = np.abs(spectrum);
+            using NDArray phase = np.angle(spectrum);
+            Assert.AreSame(DType.Single, amplitude.dtype);
+            Assert.AreSame(DType.Single, phase.dtype);
+            CollectionAssert.AreEqual(new[] { 1f, 0.99999994f, 0.99999994f }, amplitude.ToArray<float>());
+            CollectionAssert.AreEqual(new[] { 0f, -2.0943952f, 2.0943952f }, phase.ToArray<float>());
         }
     }
 }

@@ -26,9 +26,9 @@ namespace NumSharp
     ///     <para><b>Operands.</b> A member receives plain arrays: the <c>np.fft</c> functions decide the <c>numpy.matrix</c>
     ///     and <c>numpy.char.chararray</c> classes before they call it (NumPy's <c>asarray</c> drops both), so an override
     ///     never sees those classes from them.</para>
-    ///     <para><b>Results.</b> NumSharp has one complex dtype (complex128, issue #569): where NumPy returns complex64 /
-    ///     float32 / float16 for a float32 / float16 input, the result dtype is complex128 / float64 and the values are
-    ///     NumPy's, rounded to NumPy's precision.</para>
+    ///     <para><b>Results.</b> The complex transforms return complex64 for half, float32 and complex64 operands,
+    ///     and complex128 for other numeric operands. The inverse real transform returns the matching real dtype,
+    ///     including float16 for a half operand. An explicit output receives a same-kind cast from the selected loop.</para>
     /// </remarks>
     public abstract class FftEngine
     {
@@ -41,9 +41,9 @@ namespace NumSharp
         /// <param name="axis">The transformed axis (negative counts from the end).</param>
         /// <param name="norm">null or <c>"backward"</c> (no scaling forward), <c>"ortho"</c> (<c>1/sqrt(n)</c>) or
         ///     <c>"forward"</c> (<c>1/n</c>).</param>
-        /// <param name="out">A pre-allocated output of the result's shape (its dtype a same_kind cast of complex128), or
+        /// <param name="out">A pre-allocated output of the result's shape and a same-kind cast from the loop dtype, or
         ///     null.</param>
-        /// <returns>The transform, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex transform (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1 (<c>Invalid number of FFT data points (0)
         ///     specified.</c>), an unknown <paramref name="norm"/>, or an <paramref name="out"/> of the wrong shape or
         ///     read-only.</exception>
@@ -51,7 +51,7 @@ namespace NumSharp
         ///     <c>a.shape[axis]</c>: <c>tuple index out of range</c>).</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="DTypePromotionError">A text input (<c>result_type(a.real.dtype, 1.0)</c> has no common DType).</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype the complex128 result cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind (NumPy's UFuncTypeError text).</exception>
         public abstract NDArray Fft(NDArray a, int? n = null, int axis = -1, string norm = null, NDArray @out = null);
 
@@ -65,13 +65,13 @@ namespace NumSharp
         /// <param name="norm">null or <c>"backward"</c> (<c>1/n</c> on the inverse), <c>"ortho"</c> or <c>"forward"</c> (no
         ///     scaling on the inverse).</param>
         /// <param name="out">A pre-allocated output of the result's shape, or null.</param>
-        /// <returns>The inverse transform, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex inverse transform (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1, an unknown <paramref name="norm"/> (the inverse's
         ///     text, with a space after "backward",), or an <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype the complex128 result cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         public abstract NDArray Ifft(NDArray a, int? n = null, int axis = -1, string norm = null, NDArray @out = null);
 
@@ -85,7 +85,7 @@ namespace NumSharp
         /// <param name="norm">The normalization mode, as for <see cref="Fft"/>.</param>
         /// <param name="out">A pre-allocated output handed to every one-dimensional transform (NumPy's <c>out=out</c>), or
         ///     null.</param>
-        /// <returns>The transform, complex128.</returns>
+        /// <returns>The complex transform.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths (<c>Shape and
         ///     axes have different lengths.</c>), a length below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range (NumPy's <c>take</c> / tuple-index texts; a 0-d input:
@@ -103,7 +103,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes; null stands for <c>(-2, -1)</c>.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Ifft"/>.</param>
         /// <param name="out">A pre-allocated complex output, or null.</param>
-        /// <returns>The inverse transform, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex inverse transform (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, or an
         ///     unknown norm.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -121,7 +121,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes, or null for all of them.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Fft"/>.</param>
         /// <param name="out">A pre-allocated output handed to every one-dimensional transform, or null.</param>
-        /// <returns>The transform, complex128.</returns>
+        /// <returns>The complex transform.</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, an
         ///     unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -138,7 +138,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes, or null for all of them.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Ifft"/>.</param>
         /// <param name="out">A pre-allocated output handed to every one-dimensional transform, or null.</param>
-        /// <returns>The inverse transform, complex128.</returns>
+        /// <returns>The complex inverse transform.</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, an
         ///     unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -155,14 +155,14 @@ namespace NumSharp
         /// <param name="axis">The transformed axis.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Fft"/>.</param>
         /// <param name="out">A pre-allocated complex output of length <c>n // 2 + 1</c> on the axis, or null.</param>
-        /// <returns>The half spectrum, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex half spectrum (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="TypeError">A complex input (<c>ufunc 'rfft_n_even' not supported for the input types, ...</c>,
         ///     <c>rfft_n_odd</c> for an odd <paramref name="n"/>).</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype the complex128 result cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         public abstract NDArray Rfft(NDArray a, int? n = null, int axis = -1, string norm = null, NDArray @out = null);
 
@@ -174,15 +174,15 @@ namespace NumSharp
         /// <param name="n">The output length; null for NumPy's <c>2 * (m - 1)</c>, <c>m</c> the input's length.</param>
         /// <param name="axis">The transformed axis.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Ifft"/>.</param>
-        /// <param name="out">A pre-allocated output of length <paramref name="n"/> on the axis (float64, or a same_kind cast
-        ///     of it such as complex128), or null.</param>
-        /// <returns>The real signal, float64 (<paramref name="out"/> itself when given).</returns>
+        /// <param name="out">A pre-allocated output of length <paramref name="n"/> on the axis and a same-kind cast from the
+        ///     loop dtype, or null.</param>
+        /// <returns>The real signal (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1 (an input of length 1 with <paramref name="n"/> omitted
         ///     gives 0), an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype the float64 result cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         public abstract NDArray Irfft(NDArray a, int? n = null, int axis = -1, string norm = null, NDArray @out = null);
 
@@ -195,7 +195,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes; null stands for <c>(-2, -1)</c>.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Fft"/>.</param>
         /// <param name="out">A pre-allocated output, or null.</param>
-        /// <returns>The transform, complex128, the last axis halved.</returns>
+        /// <returns>The complex transform, the last axis halved.</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, an
         ///     unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -213,7 +213,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes, or null for all of them.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Fft"/>.</param>
         /// <param name="out">A pre-allocated output handed to every one-dimensional transform, or null.</param>
-        /// <returns>The transform, complex128, the last transformed axis halved.</returns>
+        /// <returns>The complex transform, the last transformed axis halved.</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, an
         ///     unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform (a 0-d input, an empty
@@ -232,7 +232,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes; null stands for <c>(-2, -1)</c>.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Ifft"/>.</param>
         /// <param name="out">A pre-allocated real output for the final transform, or null.</param>
-        /// <returns>The real result, float64 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The real result (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, or an
         ///     unknown norm.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform.</exception>
@@ -250,7 +250,7 @@ namespace NumSharp
         /// <param name="axes">The transformed axes, or null for all of them.</param>
         /// <param name="norm">The normalization mode, as for <see cref="Ifft"/>.</param>
         /// <param name="out">A pre-allocated real output for the final transform, or null.</param>
-        /// <returns>The real result, float64.</returns>
+        /// <returns>The real result.</returns>
         /// <exception cref="ValueError">Mismatched <paramref name="s"/> / <paramref name="axes"/>, a length below 1, an
         ///     unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform (NumPy's <c>tuple</c> / <c>list index
@@ -269,7 +269,7 @@ namespace NumSharp
         /// <param name="norm">The normalization mode, swapped before the inverse transform.</param>
         /// <param name="out">A pre-allocated real output irfft writes (NumPy 2.5; 2.4 handed irfft <c>out=None</c>), or
         ///     null.</param>
-        /// <returns>The real result, float64 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The real result (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError">A length below 1, or an unknown norm (the inverse's text).</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
@@ -286,13 +286,13 @@ namespace NumSharp
         /// <param name="axis">The transformed axis.</param>
         /// <param name="norm">The normalization mode, swapped before the forward transform.</param>
         /// <param name="out">A pre-allocated complex output, threaded through rfft and the conjugate, or null.</param>
-        /// <returns>The half spectrum's conjugate, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The conjugated half spectrum, or <paramref name="out"/> when given.</returns>
         /// <exception cref="ValueError">A length below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="TypeError">A complex input (rfft's refusal).</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype the complex128 result cannot be cast to.</exception>
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result.</exception>
         public abstract NDArray Ihfft(NDArray a, int? n = null, int axis = -1, string norm = null, NDArray @out = null);
 
         /// <summary>

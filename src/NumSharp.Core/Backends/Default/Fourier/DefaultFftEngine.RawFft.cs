@@ -11,14 +11,6 @@ namespace NumSharp.Backends
         // tuple-index used before _raw_fft). NumPy 2.5.4, the pin, is the source of truth. Until phase PE's E3
         // these were FourierModule's private statements (Fourier/np.fft.RawFft.cs); _raw_fft now ends
         // in this engine's c2c / r2c / c2r kernels instead of calling PocketFFTDriver itself.
-        //
-        // DTYPE POLICY (NumSharp has ONLY complex128 — no complex64): float64/complex128/int/bool
-        // inputs -> complex128 output for the forward/complex transforms; irfft/hfft -> float64 real
-        // output. float32/float16 promote to complex128 (compute-in-double) — a deliberate
-        // [Misaligned] divergence from NumPy 2.x's native complex64 path (it matches NumPy's own
-        // still-published "numpy.fft promotes float32 ... to ... complex128" docstring). The dtype is
-        // resolved by the kernel when it allocates the output; these statements resolve the output
-        // SHAPE (n_out along axis) for the out= validation.
         // =====================================================================================
 
         /// <summary>
@@ -126,20 +118,7 @@ namespace NumSharp.Backends
         /// <param name="isForward"><c>true</c> for the forward transforms (fft/rfft).</param>
         /// <param name="norm">One of <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated output; its shape is validated.</param>
-        /// <param name="name">The public API name (e.g. "fft"), kept for the callers' diagnostics; the statements do not
-        ///     read it.</param>
-        /// <param name="floatPrec">
-        ///     The ORIGINAL user input is float32/float16, so numpy 2.x returns complex64/float32/float16.
-        ///     NumSharp has no complex64 (issue #569), so the result dtype stays complex128/float64 but the
-        ///     VALUES are made bit-identical to numpy's. numpy computes almost all of these in DOUBLE and
-        ///     ROUNDS to complex64/float32/float16 — with ONE exception: <c>rfft</c> of a float32 input,
-        ///     which numpy runs through its single-precision <c>ff-&gt;F</c> loop (see
-        ///     <see cref="PocketFFTDriver"/>). The normalisation factor is computed in the input's
-        ///     <c>real_dtype</c> (float32/float16), matching numpy's <c>reciprocal(sqrt(n, dtype=...))</c>.
-        ///     Threaded through the N-D compositions so every 1-D leaf reproduces its own numpy loop.
-        /// </param>
-        /// <returns>The transform: complex128 for the complex and forward outputs, float64 for <c>irfft</c>
-        ///     (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The transformed array, or <paramref name="out"/> when given.</returns>
         /// <exception cref="ValueError"><c>n &lt; 1</c>, an unknown <paramref name="norm"/>, or an
         ///     <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="DTypePromotionError">A text input (<c>S</c>, <c>U</c> or <c>StringDType</c>):
@@ -149,7 +128,7 @@ namespace NumSharp.Backends
         ///     NumPy's IndexError first when <c>n</c> was omitted).</exception>
         /// <exception cref="TypeError">An <paramref name="out"/> whose dtype the kernel's result cannot be cast to
         ///     under same_kind (the kernel's refusal, NumPy's UFuncTypeError text).</exception>
-        internal NDArray RawFft(NDArray a, int n, int axis, bool isReal, bool isForward, string norm, NDArray @out, string name, bool floatPrec = false)
+        internal NDArray RawFft(NDArray a, int n, int axis, bool isReal, bool isForward, string norm, NDArray @out)
         {
             if (n < 1)
                 throw new ValueError(string.Create(CultureInfo.InvariantCulture, $"Invalid number of FFT data points ({n}) specified."));
@@ -169,15 +148,13 @@ namespace NumSharp.Backends
                 throw new InvalidOperationException($"result_type({a.dtype.ToString(true)}, float) returned for the FFT of text.");
             }
 
-            // fct = reciprocal(sqrt/n) computed in the input's real_dtype (numpy's _raw_fft:
-            // real_dtype = result_type(a.real.dtype, 1.0)). For a float32 input (or a complex64-precision
-            // N-D intermediate — a complex operand under floatPrec) this is float32; for a float16 input
-            // it is float16; otherwise double. The value is then carried as a double (upcast) — numpy
-            // itself upcasts the fct when the transform runs in double.
-            int realKind; // 0 double, 1 float32, 2 float16
-            if (floatPrec && a.typecode == NPTypeCode.Half) realKind = 2;
-            else if (floatPrec && (a.typecode == NPTypeCode.Single || a.typecode == NPTypeCode.Complex)) realKind = 1;
-            else realKind = 0;
+            // NumPy resolves the factor from result_type(a.real.dtype, 1.0) for each 1-D transform.
+            int realKind = a.typecode switch
+            {
+                NPTypeCode.Half => 2,
+                NPTypeCode.Single or NPTypeCode.Complex64 => 1,
+                _ => 0,
+            };
 
             double fct;
             if (effNorm == null || effNorm == "backward")
@@ -219,26 +196,17 @@ namespace NumSharp.Backends
             // complex input rather than silently drop its imaginary part. Fire here — after n<1, norm,
             // axis and out have all been validated — matching NumPy's ordering (the type error is raised
             // at the ufunc call). The message names the parity-selected ufunc exactly as NumPy does.
-            if (isReal && isForward && a.typecode == NPTypeCode.Complex)
+            if (isReal && isForward && a.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 throw new TypeError(
                     $"ufunc '{(n % 2 == 0 ? "rfft_n_even" : "rfft_n_odd")}' not supported for the input types, " +
                     "and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''");
 
-            // NumPy's last statement is the _pocketfft_umath ufunc of the transform's kind; here it is
-            // that kind's kernel (by default the ported pocketfft engine, PocketFFTDriver.cs). The kernel
-            // resolves the output (a.shape with axis replaced by nOut, dtype per the policy above —
-            // complex128 for the complex/forward outputs, float64 for irfft), runs the strided
-            // all-but-axis 1-D transform, and scales by fct. `name` is retained for callers' diagnostics.
-            // numpy's fft ufunc picks the SINGLE loop only when the fct operand is a float — i.e. for
-            // ortho/forward norms (fct = reciprocal(...) in real_dtype). For backward/None the Python
-            // fct is the INT 1, which nudges numpy's loop resolution to the DOUBLE loop, so even a
-            // single-eligible operand (complex64 / rfft-float32) is computed in double + rounded.
             bool effNormUnity = effNorm == null || effNorm == "backward";
             if (!isReal)
-                return C2CKernel(a, n, axis, isForward, fct, @out, floatPrec, effNormUnity);
+                return C2CKernel(a, n, axis, isForward, fct, @out, realKind != 0, effNormUnity);
             return isForward
-                ? R2CKernel(a, n, axis, fct, @out, floatPrec, effNormUnity)
-                : C2RKernel(a, n, axis, fct, @out, floatPrec, effNormUnity);
+                ? R2CKernel(a, n, axis, fct, @out, realKind != 0, effNormUnity)
+                : C2RKernel(a, n, axis, fct, @out, realKind != 0, effNormUnity);
         }
 
         /// <summary>
@@ -264,18 +232,6 @@ namespace NumSharp.Backends
                     return ortho ? 1.0 / Math.Sqrt(n) : 1.0 / n;
             }
         }
-
-        /// <summary>
-        ///     True when <paramref name="a"/> is a float32/float16 array — the inputs numpy 2.x returns as
-        ///     complex64/float32/float16. NumSharp keeps the result dtype complex128/float64 (no complex64 —
-        ///     issue #569) but reproduces numpy's VALUES: it computes in double and rounds to the numpy
-        ///     result precision, except <c>rfft(float32)</c> which numpy runs single-precision. Complex128,
-        ///     float64, integer and bool inputs are contractual double-precision (return false).
-        /// </summary>
-        /// <param name="a">The operand of the public call.</param>
-        /// <returns>True for a float32 or float16 operand.</returns>
-        internal static bool IsSinglePrecision(NDArray a)
-            => a.typecode == NPTypeCode.Single || a.typecode == NPTypeCode.Half;
 
         /// <summary>
         ///     Port of <c>_cook_nd_args</c> (numpy 2.4.2). Resolves the per-axis lengths <c>s</c> and the
@@ -368,9 +324,7 @@ namespace NumSharp.Backends
         /// <param name="a">The operand.</param>
         /// <param name="s">The caller's lengths, or null.</param>
         /// <param name="axes">The caller's axes, or null.</param>
-        /// <param name="function">The 1-D transform of each axis: <c>(operand, n, axis, norm, out)</c> to its result
-        ///     (the callers pass this engine's <see cref="RawFft"/> with the original operand's precision, where NumPy
-        ///     passes its module function).</param>
+        /// <param name="function">The 1-D transform of each axis, which resolves precision from that axis's operand.</param>
         /// <param name="norm">The normalization mode handed to every transform.</param>
         /// <param name="out">The output handed to every transform, or null.</param>
         /// <returns>The last transform's result.</returns>

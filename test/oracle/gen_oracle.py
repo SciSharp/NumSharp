@@ -15127,6 +15127,24 @@ def gen_fft():
                 try_emit("ifftshift", params, [describe(base, view)],
                          lambda view=view, np_ax=np_ax: np.fft.ifftshift(view, axes=np_ax), lname, dt)
 
+    # Native complex64 inputs exercise both pocketfft loops across layouts and directions.
+    dt = "complex64"
+    for op, (dtypes, transform) in _FFT_1D_OPS.items():
+        if dtypes is FFT_REAL_DTYPES:
+            continue
+        for layout, base, view in _fft_layouts_1d(dt) + _fft_layouts_nd(dt):
+            for npoints, norm in ((None, None), (13, "ortho"), (25, "forward"), (4, "forward")):
+                emit(op, {"n": npoints, "axis": -1, "norm": norm}, [describe(base, view)],
+                     transform(view, npoints, -1, norm), layout, dt)
+
+    for op, dtypes in _FFT_ND_OPS.items():
+        if dtypes is FFT_REAL_DTYPES:
+            continue
+        for layout, base, view in _fft_layouts_nd(dt):
+            for norm in (None, "ortho", "forward"):
+                emit(op, {"s": None, "axes": None, "norm": norm}, [describe(base, view)],
+                     _fft_nd_call(op, view, None, None, norm), layout, dt)
+
     return cases
 
 

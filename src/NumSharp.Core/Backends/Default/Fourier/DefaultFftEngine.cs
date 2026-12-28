@@ -10,8 +10,7 @@ namespace NumSharp.Backends
     /// </summary>
     /// <remarks>
     ///     <para><b>The kernels.</b> Each runs <see cref="PocketFFTDriver.Execute"/>, NumSharp's managed port of pocketfft
-    ///     (bit for bit with NumPy 2.4.2's on the double path; float32 / float16 operands reproduce NumPy's complex64 /
-    ///     float32 / float16 values in complex128 / float64).</para>
+    ///     with the output dtype and loop precision selected as in NumPy 2.5.4.</para>
     ///     <para><b>Deriving.</b> Override a kernel to compute the transforms another way (MKL, FFTW, cuFFT): the public
     ///     members keep running NumPy's statements around it, so the override receives a checked length, a normalized axis,
     ///     the normalization factor and a shape-checked <c>out=</c>, and every N-D, real and Hermitian function reaches it.
@@ -23,9 +22,7 @@ namespace NumSharp.Backends
     ///     caller; where it calls a main-namespace function (conjugate, arange, concatenate), it calls the member that
     ///     function's facade dispatches to (the operand engine's <see cref="TensorEngine.Conjugate"/>, the array object's
     ///     <c>arange</c> and <c>concatenate</c>). The N-D transforms (fft2, ifft2, fftn, ifftn, rfftn, irfftn) run this
-    ///     engine's own <c>_raw_fft</c> statements per axis where NumPy calls its module <c>fft</c> / <c>rfft</c> / ...:
-    ///     NumSharp's intermediate is complex128 where NumPy's is complex64, so only the statements can carry the original
-    ///     operand's precision to every axis.</para>
+    ///     engine's own <c>_raw_fft</c> statements per axis. Each axis resolves the dtype from its current operand.</para>
     ///     <para>The statements were the <c>np.fft</c> module's own bodies (<c>FourierModule</c>, until phase PE's E3 of the
     ///     np-layer dtype plan); P6b of that plan made them call members instead of np.* facades and moved the files under
     ///     <c>Backends/Default/Fourier/</c>, where ratchet R2 holds them at zero np.* calls. The kernels call the pocketfft

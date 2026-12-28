@@ -336,31 +336,29 @@ namespace NumSharp.Tests.Fourier
         }
 
         // =====================================================================================
-        // 7. dtype policy — float32/float16 -> complex128/float64 ([Misaligned] vs NumPy)
+        // 7. Native float32 precision
         // =====================================================================================
 
         [TestMethod]
-        [Misaligned]
-        public void Hfft_Float32Input_OutputIsFloat64_NumpyGivesFloat32()
+        public void Hfft_Float32Input_ReturnsFloat32()
         {
-            // NumSharp has only complex128, so the whole FFT family computes in double.
-            // NumPy 2.x returns float32 for a float32 hfft; values are the double result.
-            var r = np.fft.hfft(new NDArray(new float[] { 1, 2, 3, 4 }));
-            r.typecode.Should().Be(NPTypeCode.Double);   // NumPy: float32
-            AssertCloseR(r, new double[] { 15, -4, 0, -1, 0, -4 });
+            using NDArray a = np.array(new float[] { 1, 2, 3, 4 });
+            using NDArray r = np.fft.hfft(a);
+            Assert.AreSame(DType.Single, r.dtype);
+            CollectionAssert.AreEqual(new float[] { 15, -4, 0, -1, 0, -4 }, r.ToArray<float>());
         }
 
         [TestMethod]
-        [Misaligned]
-        public void Ihfft_Float32Input_OutputIsComplex128_NumpyGivesComplex64()
+        public void Ihfft_Float32Input_ReturnsComplex64()
         {
-            // NumPy 2.x returns complex64 for a float32 ihfft; NumSharp -> complex128.
-            var r = np.fft.ihfft(new NDArray(new float[] { 1, 2, 3, 4 }));
-            r.typecode.Should().Be(NPTypeCode.Complex);   // NumPy: complex64
-            AssertCloseC(r, new[]
+            using NDArray a = np.array(new float[] { 1, 2, 3, 4 });
+            using NDArray r = np.fft.ihfft(a);
+            Assert.AreSame(DType.Complex64, r.dtype);
+            CollectionAssert.AreEqual(new[]
             {
-                new Complex(2.5, -0.0), new Complex(-0.5, -0.5), new Complex(-0.5, -0.0)
-            });
+                new Complex64(2.5f, -0f), new Complex64(-0.5f, -0.5f), new Complex64(-0.5f, -0f)
+            }, r.ToArray<Complex64>());
+            Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(r.GetAtIndex<Complex64>(0).Imaginary));
         }
 
         // =====================================================================================

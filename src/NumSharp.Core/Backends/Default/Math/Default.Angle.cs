@@ -12,7 +12,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="z">The input (any dtype; text is refused as NumPy's <c>arctan2</c> refuses it).</param>
         /// <param name="deg">Return degrees instead of radians.</param>
-        /// <returns>The phase angle: float64 for complex128, else NumPy's tier of <c>arctan2(0, z)</c>
+        /// <returns>The phase angle: the matching real dtype for complex input, else NumPy's tier of <c>arctan2(0, z)</c>
         ///     (<see cref="AngleRealTier"/>).</returns>
         /// <exception cref="TypeError">Text: <c>arctan2</c> has no string loop (the <c>StringDType</c> no-loop text naming
         ///     the weak <c>_PyLongDType</c>, the legacy resolver's text for <c>S</c> / <c>U</c>).</exception>
@@ -35,13 +35,10 @@ namespace NumSharp.Backends
             if (Strings.NDStringUfuncs.IsString(z))
                 throw Strings.NDStringUfuncs.NotSupportedForInputTypes("arctan2");
             NDArray a;
-            if (z.typecode == NPTypeCode.Complex)
+            if (z.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
             {
-                // NumPy: a = arctan2(z.imag, z.real). Both lanes are float64 VIEWS onto the Complex
-                // storage (the FFT driver's strided complex->real read), so the product is float64 and
-                // bit-identical to NumPy's arctan2 (verified against NumPy 2.4.2).
-                var zimag = new NDArray(z.Storage.AliasComplexLane(imaginary: true));
-                var zreal = new NDArray(z.Storage.AliasComplexLane(imaginary: false));
+                NDArray zimag = new(z.Storage.AliasComplexLane(imaginary: true));
+                NDArray zreal = new(z.Storage.AliasComplexLane(imaginary: false));
                 a = zreal.TensorEngine.ATan2(zimag, zreal);
             }
             else

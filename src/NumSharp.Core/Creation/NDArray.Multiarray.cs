@@ -1926,7 +1926,7 @@ namespace NumSharp
         ///     <paramref name="self"/> is the caller's own array, never a copy to dispose.</remarks>
         internal static NDArray conjugate(NDArray self, NDArray @out)
         {
-            if (self.typecode == NPTypeCode.Complex)
+            if (self.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 return np.conjugate(self, @out);
 
             // PyArray_Conjugate accepts numbers only: text is "non-numeric" (NumPy's TypeError, verbatim).

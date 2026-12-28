@@ -700,12 +700,8 @@ namespace NumSharp.Tests.Fuzz
 
         // FFT (np.fft.*): the 1-D core (fft/ifft/rfft/irfft) + hermitian (hfft/ihfft) + the N-D forms
         // (fft2/ifft2/fftn/ifftn/rfft2/irfft2/rfftn/irfftn) + helpers (fftfreq/rfftfreq/fftshift/
-        // ifftshift), swept over dtype {float64/complex128/int/bool CONTRACTUAL; float32/float16 the
-        // documented complex64 divergence}, n/s {default/truncate/zero-pad/prime-13 Bluestein}, norm
-        // {backward/ortho/forward}, axis/axes, and the memory layouts {C, F, strided, reversed,
-        // transposed, broadcast-read}. The managed pocketfft engine is bit-identical to NumPy 2.4.2 on
-        // the double/complex128 path; float32/float16 promote to double (NumSharp has no complex64),
-        // excused dtype-only in MisalignedRegistry (F1) — values are the correctly-rounded double result.
+        // ifftshift), swept over dtypes, transform lengths, normalization modes, axes and layouts.
+        // The corpus checks NumPy 2.5.4's native output dtypes and the bits of the result.
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void Fft() => RunHostLibmCorpus("fft.jsonl");
