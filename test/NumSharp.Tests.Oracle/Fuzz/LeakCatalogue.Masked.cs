@@ -24,6 +24,9 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.s_", "capture", f => Box(np.s_["1:3", "::2"].Length));
             E(l, "np.index_exp", "capture", f => Box(np.index_exp["::2"].Length));
             E(l, "np.ma.mr_", "masked concatenate", f => np.ma.mr_[f.MV, f.MV]);
+            E(l, "np.ufunc.ma.add.reduce", "masked column sums", f => np.ufunc.ma.add.reduce(f.MA));
+            E(l, "np.ufunc.ma.add.reduce", "single result", f => np.ufunc.ma.add.reduce(f.MA, axis: null));
+            E(l, "np.ufunc.ma.multiply.accumulate", "masked running products", f => np.ufunc.ma.multiply.accumulate(f.MA));
 
             // ---- creation (the plain np twins are corpus-gated; these wrap them) ----
             E(l, "np.ma.arange", "int stop", f => np.ma.arange(10));

@@ -14,7 +14,7 @@ namespace NumSharp.Backends
             UfuncLoopCode(dtype);
             if (@out is not null)
                 NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
-            int ax = NormalizeUfuncSingleAxis(axis, array.ndim, "reduceat");
+            int ax = NDAxis.NormalizeUfuncSingleAxis(axis, array.ndim, "reduceat");
             long axisLength = array.Shape.dimensions[ax];
             long* offsets = (long*)starts.Address + starts.Shape.offset;
             for (long i = 0; i < starts.size; i++)

@@ -35,6 +35,29 @@ namespace NumSharp
     /// </remarks>
     public readonly struct NDAxis : IEquatable<NDAxis>
     {
+        // NumPy's _parse_axis validates every tuple entry before the ufunc checks its length.
+        internal static int NormalizeUfuncSingleAxis(NDAxis? axis, int ndim, string method)
+        {
+            const int maxNumpyDimensions = 64;
+            int count = axis?.Count ?? ndim;
+            int normalized = 0;
+            if (axis is NDAxis supplied)
+            {
+                if (count > maxNumpyDimensions)
+                    throw new ValueError("too many values for 'axis'");
+                if (ndim != 0 || supplied.IsTuple || (supplied[0] != 0 && supplied[0] != -1))
+                {
+                    for (int i = 0; i < count; i++)
+                        normalized = Shape.check_and_adjust_axis(ndim, supplied[i]);
+                }
+            }
+            if (ndim == 0)
+                throw new TypeError($"cannot {method} on a scalar");
+            if (count != 1)
+                throw new ValueError($"{method} does not allow multiple axes");
+            return normalized;
+        }
+
         /// <summary>The axes of a tuple (a private copy, never handed out), or null for a single axis and for the empty
         ///     tuple <c>default(NDAxis)</c>.</summary>
         private readonly int[] _axes;

@@ -2059,7 +2059,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="element">The element as the storage decodes it (a string, null, or the NA object).</param>
         /// <returns>The Python type name.</returns>
-        private static string ElementPythonTypeName(object element) => element switch
+        internal static string ElementPythonTypeName(object element) => element switch
         {
             string => "str",
             null => "NoneType",

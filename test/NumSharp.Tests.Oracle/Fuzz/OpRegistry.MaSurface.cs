@@ -48,6 +48,21 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (name)
             {
+                case "add.reduce":
+                case "multiply.accumulate":
+                {
+                    NDAxis? axis = p["axis"].ValueKind switch
+                    {
+                        JsonValueKind.Null => (NDAxis?)null,
+                        JsonValueKind.Array => new NDAxis(p["axis"].EnumerateArray().Select(value => value.GetInt32()).ToArray()),
+                        _ => new NDAxis(p["axis"].GetInt32())
+                    };
+                    object target = p.ContainsKey("plain") ? (object)ops[0]._data : ops[0];
+                    return name == "add.reduce"
+                        ? np.ufunc.ma.add.reduce(target, axis, SurfDType(p, "dtype"))
+                        : np.ufunc.ma.multiply.accumulate(target, axis);
+                }
+
                 // ---- creation (no operand: NumPy's _convert2ma wrappers) -------------------------------------------
                 case "arange": return MaArange(p);
                 case "zeros":

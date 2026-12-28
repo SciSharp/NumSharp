@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace NumSharp.Tests.Ma
@@ -268,6 +269,46 @@ namespace NumSharp.Tests.Ma
             Action masked = () => np.ma.alltrue(np.ma.array(x, mask: new[,] { { false, true }, { false, false } }), 0, np.int64);
             masked.Should().Throw<TypeError>()
                   .WithMessage("No loop matching the specified signature and casting was found for ufunc logical_and");
+        }
+
+        [TestMethod]
+        public void MaskedUfuncMethods_UseTheirOwnMaskRulesAndDefaultAxis()
+        {
+            using NDScope scope = NDScope.Open();
+            NDArray data = np.array(new long[,] { { 2, 3 }, { 4, 5 } });
+            NDArray mask = np.array(new bool[,] { { false, true }, { false, true } });
+            NDArray fill = NDArray.Scalar(42L);
+            NDMaskedArray source = new NDMaskedArray(data, mask, fill) { _hardmask = true };
+
+            NDMaskedArray sum = np.ufunc.ma.add.reduce(source);
+            sum._data.ToArray<long>().Should().Equal(6L, 0L);
+            sum._mask.ToArray<bool>().Should().Equal(false, true);
+            sum.hardmask.Should().BeFalse();
+            sum._fill_value.Should().BeNull();
+
+            NDMaskedArray product = np.ufunc.ma.multiply.accumulate(source);
+            product._data.ToArray<long>().Should().Equal(2L, 1L, 8L, 1L);
+            IsNomask(product).Should().BeTrue();
+            product.hardmask.Should().BeFalse();
+            product._fill_value.Should().BeNull();
+            data.ToArray<long>().Should().Equal(2L, 3L, 4L, 5L);
+            mask.ToArray<bool>().Should().Equal(false, true, false, true);
+        }
+
+        [TestMethod]
+        public void MaskedUfuncMethods_AcceptPlainSequencesAndMatrixShape()
+        {
+            using NDScope scope = NDScope.Open();
+            np.ufunc.ma.add.reduce((1L, 2L, 3L))._data.GetInt64().Should().Be(6L);
+            np.ufunc.ma.multiply.accumulate(new List<long> { 1, 2, 3 })._data.ToArray<long>().Should().Equal(1L, 2L, 6L);
+
+            NDMatrix matrix = np.matrix(new long[,] { { 1, 2 }, { 3, 4 } });
+            NDMaskedArray rows = np.ufunc.ma.add.reduce(matrix, axis: 1);
+            rows.shape.Should().Equal(1L, 2L);
+            rows._data.ToArray<long>().Should().Equal(3L, 7L);
+            NDMaskedArray all = np.ufunc.ma.add.reduce(matrix, axis: null);
+            all.shape.Should().Equal(1L, 1L);
+            all._data.ToArray<long>().Should().Equal(10L);
         }
 
         [TestMethod]
