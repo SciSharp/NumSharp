@@ -30,10 +30,9 @@ using System.Runtime.Intrinsics.X86;
 //   add/multiply:    res = nanB ? quiet(b) : nanA ? quiet(a) : fp-result
 //   subtract/divide: res = nanA ? quiet(a) : nanB ? quiet(b) : fp-result
 // with quiet(x) = x | 0x0200 (identity on qNaN, x86 "quieted" on sNaN, sign
-// kept). Non-NaN lanes take the hardware FP result untouched — 0/0 and
-// inf-inf produce the default qNaN 0xfe00, overflow saturates to ±inf through
-// the narrow, subnormals widen exactly; all instruction-level identical to the
-// wheel by construction.
+// kept). Invalid arithmetic on non-NaN inputs (0/0, inf-inf) produces
+// the wheel's 0xfe00 even on CPUs whose default NaN is positive.
+// Overflow narrows to ±inf and subnormals widen exactly.
 // =============================================================================
 
 namespace NumSharp.Backends.Kernels
@@ -542,6 +541,10 @@ namespace NumSharp.Backends.Kernels
                 BinaryOp.Multiply => fa * fb,
                 _ => fa / fb,
             };
+            // Input NaNs already returned above. Only an invalid operation
+            // can still yield a NaN. SSE already produces the pinned sign.
+            if (!Sse.IsSupported && float.IsNaN(r))
+                return 0xfe00;
             return SingleToHalfBits(r);
         }
 
@@ -625,8 +628,10 @@ namespace NumSharp.Backends.Kernels
             var odd = (v >> 13) & Vector128.Create(1);
             var normal = (v + Vector128.Create(((15 - 127) << 23) + 0xfff) + odd) >> 13;
             var small = Vector128.ConditionalSelect(Vector128.LessThan(v, Vector128.Create(113 << 23)), sub, normal);
-            var payload = (v & Vector128.Create(0x7fffff)) >> 13;
-            var large = Vector128.Create(0x7c00) | (Vector128.GreaterThan(v, Vector128.Create(255 << 23)) & payload);
+            // HalfArithVec128 restores any operand NaN from its original bits.
+            // The only NaN retained from this computation is an invalid result.
+            var large = Vector128.ConditionalSelect(Vector128.GreaterThan(v, Vector128.Create(255 << 23)),
+                Vector128.Create(0xfe00), Vector128.Create(0x7c00));
             return sign | Vector128.ConditionalSelect(Vector128.GreaterThan(v, Vector128.Create((143 << 23) - 1)),
                 large, small).AsUInt32();
         }
