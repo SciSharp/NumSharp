@@ -1,0 +1,263 @@
+using System;
+using System.Runtime.CompilerServices;
+using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Strings;
+
+namespace NumSharp.Backends
+{
+    public partial class DefaultEngine
+    {
+        [NDScoped]
+        internal override unsafe NDArray ReduceAtAdd(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out)
+        {
+            NDArray starts = ReduceAtIndices(indices);
+            UfuncLoopCode(dtype);
+            if (@out is not null)
+                NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
+            int ax = NormalizeUfuncSingleAxis(axis, array.ndim, "reduceat");
+            long axisLength = array.Shape.dimensions[ax];
+            long* offsets = (long*)starts.Address + starts.Shape.offset;
+            for (long i = 0; i < starts.size; i++)
+            {
+                long start = offsets[i];
+                if (start < 0 || start >= axisLength)
+                    throw new IndexError(FormattableString.Invariant($"index {start} out-of-bounds in add.reduceat [0, {axisLength})"));
+            }
+
+            DType loop = ReduceAtAddLoop(array.dtype, dtype, @out?.dtype);
+            return loop.GetTypeCode() switch
+            {
+                NPTypeCode.Boolean => RunReduceAt<bool>(array, starts, ax, loop, @out, &ReduceAtOr),
+                NPTypeCode.Byte => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<byte>().Reduce),
+                NPTypeCode.SByte => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<sbyte>().Reduce),
+                NPTypeCode.Int16 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<short>().Reduce),
+                NPTypeCode.UInt16 or NPTypeCode.Char => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<ushort>().Reduce),
+                NPTypeCode.Int32 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<int>().Reduce),
+                NPTypeCode.UInt32 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<uint>().Reduce),
+                NPTypeCode.Int64 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<long>().Reduce),
+                NPTypeCode.UInt64 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<ulong>().Reduce),
+                NPTypeCode.Half => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Half().Reduce),
+                NPTypeCode.Single => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Single().Reduce),
+                NPTypeCode.Double => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Double().Reduce),
+                NPTypeCode.Decimal => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Decimal().Reduce),
+                NPTypeCode.Complex => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Complex().Reduce),
+                _ => throw new NotSupportedException($"Cannot run add.reduceat with dtype {loop}.")
+            };
+        }
+
+        [NDScopedCovered]
+        private static unsafe NDArray ReduceAtIndices(object indices)
+        {
+            DType nativeIndex = DTypeRegistry.Int64.singleton;
+            NDArray indexArray = indices as NDArray;
+            if (indexArray is null)
+            {
+                // The CLR considers signed and unsigned primitive arrays equivalent in an 'is' test.
+                Type sequenceType = indices?.GetType();
+                if (sequenceType == typeof(long[]))
+                    return NDArray.asanyarray(indices, nativeIndex, 'C');
+                if (sequenceType == typeof(int[]))
+                {
+                    int[] integers = (int[])indices;
+                    NDArray widened = NDArray.ForOverwrite(nativeIndex, Shape.Vector(integers.LongLength));
+                    long* dst = (long*)widened.Address;
+                    for (int i = 0; i < integers.Length; i++)
+                        dst[i] = integers[i];
+                    return widened;
+                }
+                if (indices is Array { Rank: > 1 })
+                    throw new ValueError("object too deep for desired array");
+                if (indices is string || indices is not (ITuple or System.Collections.IEnumerable))
+                    throw new ValueError("object of too small depth for desired array");
+                object[] items = UnmanagedStorage.SequenceItems(indices);
+                foreach (object item in items)
+                {
+                    if ((item is Array && item.GetType() != typeof(byte[])) ||
+                        item is NDArray { ndim: > 0 } || UnmanagedStorage.IsSequence(item))
+                        throw new ValueError("setting an array element with a sequence. " +
+                            "The requested array would exceed the maximum number of dimension of 1.");
+                }
+                NDArray packed = NDArray.ForOverwrite(nativeIndex, Shape.Vector(items.Length));
+                long* values = (long*)packed.Address;
+                const string overflow = "Python int too large to convert to C long";
+                try
+                {
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        object value = items[i];
+                        // A C# ulong in a list is a Python int. An ndarray of uint64 takes the safe-cast check below.
+                        if (value is ulong u && u > long.MaxValue)
+                            throw new OverflowError(overflow);
+                        nativeIndex.Meta.setitem(nativeIndex, value, (byte*)(values + i), packed.Storage.InternalArray);
+                    }
+                }
+                catch (OverflowError error) when (OperatingSystem.IsWindows() && error.Message == overflow)
+                {
+                    throw new OverflowError("int too big to convert");
+                }
+                return packed;
+            }
+            if (indexArray.ndim == 0)
+                throw new ValueError("object of too small depth for desired array");
+            if (indexArray.ndim != 1)
+                throw new ValueError("object too deep for desired array");
+            if (!DTypeCasting.CanCastTypeTo(indexArray.dtype, nativeIndex, NPY_CASTING.NPY_SAFE_CASTING))
+                throw new TypeError($"Cannot cast array data from {indexArray.dtype.ToString(true)} " +
+                    "to dtype('int64') according to the rule 'safe'");
+            return indexArray.dtype == nativeIndex && indexArray.Shape.IsContiguous && indexArray.Storage.IsDataAligned
+                ? indexArray : indexArray.astype(nativeIndex, order: 'C');
+        }
+
+        private static DType ReduceAtAddLoop(DType input, DType dtype, DType output)
+        {
+            if (input.typecode == NPTypeCode.String || dtype?.typecode == NPTypeCode.String || output?.typecode == NPTypeCode.String)
+            {
+                ReduceLikeResolution resolution = NDReduceLikeResolution.Resolve("add", accumulate: true, input, output,
+                    dtype?.Meta, method: "reduceat");
+                DType descriptor = resolution.Descriptors[0];
+                if (descriptor.hasobject)
+                    throw new TypeError("reduceat currently only supports `object` dtype with references");
+                return descriptor;
+            }
+
+            DType loop = dtype ?? (output is null ? input : DTypePromotion.PromoteTypes(output, input));
+            if (dtype is null && output is null)
+            {
+                if (input.kind == 'b' || input.kind == 'i' && input.itemsize < sizeof(long))
+                    return DTypeRegistry.Int64.singleton;
+                if (input.kind == 'u' && input.itemsize < sizeof(ulong))
+                    return DTypeRegistry.UInt64.singleton;
+            }
+            return loop.isnative ? loop : loop.WithByteOrder(DType.NPY_NATIVE);
+        }
+
+        [NDScopedCovered]
+        private unsafe NDArray RunReduceAt<T>(NDArray array, NDArray starts, int axis, DType loop, NDArray @out,
+            delegate*<T, T*, long, long, T> fold)
+            where T : unmanaged
+        {
+            if (@out is null && array.ndim == 1 && array.dtype == loop && array.Storage.IsDataAligned)
+            {
+                NDArray result = NewArray(loop, Shape.Vector(starts.size), fillZeros: false);
+                if (starts.size != 0)
+                    ReduceAtLine<T>((T*)array.Address + array.Shape.offset, (T*)result.Address,
+                        ReduceAtContext.Create(array, starts, result, axis, fold));
+                return result;
+            }
+
+            int ndim = array.ndim;
+            int[] outputAxes = new int[ndim];
+            int[] inputAxes = new int[ndim];
+            int[] indexAxes = new int[ndim];
+            Array.Fill(indexAxes, -1);
+            for (int i = 0; i < ndim; i++)
+                outputAxes[i] = inputAxes[i] = i;
+            inputAxes[axis] = -1;
+            indexAxes[axis] = 0;
+            NDIterPerOpFlags[] opFlags =
+            [
+                NDIterPerOpFlags.READWRITE | NDIterPerOpFlags.NO_BROADCAST | NDIterPerOpFlags.ALLOCATE |
+                    NDIterPerOpFlags.NO_SUBTYPE | NDIterPerOpFlags.UPDATEIFCOPY | NDIterPerOpFlags.ALIGNED,
+                NDIterPerOpFlags.READONLY | NDIterPerOpFlags.COPY | NDIterPerOpFlags.ALIGNED,
+                NDIterPerOpFlags.READONLY,
+            ];
+            const NDIterGlobalFlags flags = NDIterGlobalFlags.ZEROSIZE_OK | NDIterGlobalFlags.MULTI_INDEX |
+                NDIterGlobalFlags.COPY_IF_OVERLAP;
+            NDArray[] arguments = [@out, array, starts];
+            int[][] axisMaps = [outputAxes, inputAxes, indexAxes];
+            long[] iterShape = new long[ndim];
+            NDIterRef.FillAxisDataShapePass(arguments, 3, axisMaps, null, iterShape);
+            NDIterRef.ThrowStridePassRefusals(3, arguments, opFlags, flags, iterShape, axisMaps);
+            NDIterRef iterator = NDIterRef.AdvancedNew(3, arguments, flags, NPY_ORDER.NPY_KEEPORDER,
+                NPY_CASTING.NPY_UNSAFE_CASTING, opFlags, opDtypes: null, opAxesNDim: ndim, opAxes: axisMaps,
+                iterShape: iterShape, bufferSize: 0, opDescrs: [loop, loop, null], shapeValidated: true);
+            try
+            {
+                NDArray[] operands = iterator.GetOperandArray();
+                NDArray result = operands[0];
+                NDArray source = operands[1];
+                if (iterator.IterSize != 0 && result.size != 0)
+                {
+                    ReduceAtContext ctx = ReduceAtContext.Create(source, starts, result, axis, fold);
+                    iterator.RemoveAxis(axis);
+                    iterator.RemoveMultiIndex();
+                    iterator.EnableExternalLoop();
+                    iterator.ExecuteGeneric(new ReduceAtKernel<T>(ctx));
+                }
+                return @out ?? result;
+            }
+            catch (Exception) when (iterator.MarkFailed())
+            {
+                throw;
+            }
+            finally
+            {
+                iterator.Dispose();
+            }
+        }
+
+        private static unsafe bool ReduceAtOr(bool acc, bool* values, long stride, long count)
+        {
+            for (long i = 0; !acc && i < count; i++)
+                acc = values[i * stride];
+            return acc;
+        }
+
+        private readonly unsafe struct ReduceAtContext
+        {
+            internal readonly long* Starts;
+            internal readonly long Count;
+            internal readonly long AxisLength;
+            internal readonly long InputStride;
+            internal readonly long OutputStride;
+            internal readonly nint Fold;
+
+            private ReduceAtContext(long* starts, long count, long axisLength, long inputStride, long outputStride, nint fold)
+            {
+                Starts = starts;
+                Count = count;
+                AxisLength = axisLength;
+                InputStride = inputStride;
+                OutputStride = outputStride;
+                Fold = fold;
+            }
+
+            internal static ReduceAtContext Create<T>(NDArray source, NDArray starts, NDArray target, int axis,
+                delegate*<T, T*, long, long, T> fold)
+                where T : unmanaged
+                => new((long*)starts.Address + starts.Shape.offset, starts.size, source.Shape.dimensions[axis],
+                    source.Shape.strides[axis], target.Shape.strides[axis], (nint)fold);
+        }
+
+        private readonly unsafe struct ReduceAtKernel<T>(ReduceAtContext ctx) : INDInnerLoop where T : unmanaged
+        {
+            public void Execute(void** p, long* s, long count)
+            {
+                byte* input = (byte*)p[1];
+                byte* output = (byte*)p[0];
+                for (long i = 0; i < count; i++)
+                {
+                    ReduceAtLine((T*)input, (T*)output, ctx);
+                    input += s[1];
+                    output += s[0];
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void ReduceAtLine<T>(T* input, T* output, ReduceAtContext ctx) where T : unmanaged
+        {
+            delegate*<T, T*, long, long, T> fold = (delegate*<T, T*, long, long, T>)ctx.Fold;
+            for (long i = 0; i < ctx.Count; i++)
+            {
+                long start = ctx.Starts[i];
+                long end = i + 1 < ctx.Count ? ctx.Starts[i + 1] : ctx.AxisLength;
+                T* first = input + start * ctx.InputStride;
+                *output = end - start > 1
+                    ? fold(*first, first + ctx.InputStride, ctx.InputStride, end - start - 1)
+                    : *first;
+                output += ctx.OutputStride;
+            }
+        }
+    }
+}

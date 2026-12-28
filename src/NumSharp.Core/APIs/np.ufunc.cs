@@ -6,7 +6,7 @@ namespace NumSharp
     {
         /// <summary>Method forms of NumPy's universal functions.</summary>
         /// <remarks>C# keeps the callable form on <see cref="np"/> and exposes the method forms here.</remarks>
-        public static class ufunc
+        public static partial class ufunc
         {
             /// <summary>Method forms of <see cref="np.maximum"/>.</summary>
             public static class maximum

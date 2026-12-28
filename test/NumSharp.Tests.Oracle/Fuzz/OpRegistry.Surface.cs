@@ -46,6 +46,7 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ufunc.add.reduceat":
                 case "ufunc.maximum.accumulate":
                 case "ufunc.minimum.accumulate":
                 {
@@ -58,6 +59,8 @@ namespace NumSharp.Tests.Fuzz
                     };
                     DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
                     NDArray output = ops.Length > 1 ? ops[1] : null;
+                    if (op == "ufunc.add.reduceat")
+                        return np.ufunc.add.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output);
                     return op == "ufunc.maximum.accumulate"
                         ? np.ufunc.maximum.accumulate(ops[0], axis, dtype, output)
                         : np.ufunc.minimum.accumulate(ops[0], axis, dtype, output);

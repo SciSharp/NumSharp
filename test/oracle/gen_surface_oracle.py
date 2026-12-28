@@ -2468,9 +2468,45 @@ def gen_ufunc_extrema_accumulate():
             scan(f"scalar_axis:{ax}", [scalar], ax)
 
 
+def gen_ufunc_add_reduceat():
+    def scan(layout, descs, indices, axis, dtype=None):
+        params = {"indices": indices, "axis": axis}
+        if dtype is not None:
+            params["dtype"] = dtype
+        emit("ufunc_reduceat", "ufunc.add.reduceat", layout, descs, params, "array",
+             lambda ops: np.add.reduceat(ops[0], indices, axis=axis, dtype=dtype,
+                                         out=ops[1] if len(ops) > 1 else None))
+
+    for dt in ALL13:
+        data = values((4, 4, 4), dt, seed=1)
+        if dt == "bool":
+            data = np.arange(64).reshape((4, 4, 4)) % 3 != 0
+        for layout, desc in kinds_of(data, ["c", "f", "permuted", "strided_neg", "bcast_offset", "readonly"]):
+            for ax in (0, -1, (1,)):
+                scan(f"{dt}:{layout}:{ax}", [desc], [0, 2, 2, 1], ax)
+        _, line = operand(data.ravel(), "c")
+        scan(f"{dt}:none", [line], [0, 3], None)
+        scan(f"{dt}:empty_indices", [line], [], 0)
+
+    _, source = operand(np.array([2.25, 0.0, -0.0, 4.0], dtype=np.float64), "c")
+    for dt in ("int16", "float16", "float32", "complex128", "bool"):
+        _, output = operand(np.zeros(3, dtype=dt), "c")
+        scan(f"dtype:{dt}", [source], [0, 1, 2], 0, dt)
+        scan(f"out:{dt}", [source, output], [0, 1, 2], 0)
+    for outshape in ((), (1,), (2, 2), (4,)):
+        _, output = operand(np.zeros(outshape, dtype=np.float64), "c")
+        scan(f"out_shape:{outshape}", [source, output], [0, 2], 0)
+    for ax in ((), (0, 0), (0, 2), 2):
+        scan(f"axis:{ax}", [source], [0], ax)
+    for starts in ([-1], [4], [1, 4]):
+        scan(f"bounds:{starts}", [source], starts, 0)
+    _, scalar = operand(np.array(1, dtype=np.int64), "c")
+    scan("scalar", [scalar], [0], 0)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate]
+            gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat]
 
 
 def write_jsonl(path, cases):

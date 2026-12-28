@@ -610,6 +610,7 @@ _SHAPE_RULED_UFUNC_METHODS = frozenset({"reduce", "accumulate", "reduceat", "out
 
 # Per-export method facades that carry NumPy's object protocols alongside the callable np functions.
 _UFUNC_METHOD_OWNERS = {
+    "numpy.add.reduceat": "NumSharp.np+ufunc+add",
     "numpy.maximum.accumulate": "NumSharp.np+ufunc+maximum",
     "numpy.minimum.accumulate": "NumSharp.np+ufunc+minimum",
 }

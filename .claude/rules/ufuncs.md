@@ -65,6 +65,9 @@ paths:
   or identical to it is written directly. A partly overlapping `out=` receives the completed scan from a temporary.
 - The `StringDType` path uses its existing cell comparison and allocator with the NA descriptor chosen by the loop.
   Fixed-width text requires an explicit numeric loop, which parses the input and a text `out=` before the scan.
+- `np.ufunc.add.reduceat` seeds each segment with its first indexed element, then runs one add reduction over the
+  rest of that segment. Decreasing and repeated starts select one element. Its iterator remaps the segment-index
+  axis independently of the source axis and handles casts, output aliases and writeback.
 
 ## The result layout: NumPy's trivial loop, else K order
 

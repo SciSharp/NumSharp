@@ -918,6 +918,7 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="l">The entry list.</param>
         private static void AddObjects(List<LeakCase> l)
         {
+            E(l, "np.ufunc.add.reduceat", "sum indexed ranges in each row", f => np.ufunc.add.reduceat(f.M, new[] { 0, 2 }, 1));
             E(l, "np.ufunc.maximum.accumulate", "column scan", f => np.ufunc.maximum.accumulate(f.M, 0));
             E(l, "np.ufunc.minimum.accumulate", "row scan in a cast dtype", f => np.ufunc.minimum.accumulate(f.M, 1, np.float32));
             E(l, "NDMemmap.flush", "flush a writable mapping", f =>
