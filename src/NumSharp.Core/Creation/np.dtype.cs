@@ -375,7 +375,7 @@ namespace NumSharp
         ///     <list type="bullet">
         ///       <item>NumPy types NumSharp doesn't implement (V/O, structured) throw NotSupportedException; the fixed-width
         ///             string names (<c>str</c>, <c>str_</c>, <c>unicode</c>) resolve to <c>U</c>, <c>bytes</c>/<c>bytes_</c>/<c>a</c> to <c>S</c>.</item>
-        ///       <item>complex64 ('F'/'c8'/'complex64') throws NotSupportedException — NumSharp only has complex128.</item>
+        ///       <item>complex64 ('F'/'c8'/'complex64') stores two float32 components.</item>
         ///       <item>'l'/'L'/'long'/'ulong' are platform-detected to match NumPy's C-long convention:
         ///             32-bit on Windows (MSVC), 64-bit on 64-bit Linux/Mac (gcc LP64).</item>
         ///       <item>'int'/'int_'/'intp' → int64 on 64-bit (matches NumPy 2.x where int_ == intp).</item>
@@ -422,9 +422,8 @@ namespace NumSharp
             Add("f",  typeof(float));
             Add("d",  typeof(double));
             Add("g",  typeof(double));   // long double: the float64 lane; CTypeClassOf gives its own class
-            // complex — NumSharp only has complex128 (System.Numerics.Complex = 2 × float64).
-            // complex64 ('F', 'c8', 'complex64') is NOT supported and throws NotSupportedException
-            // via _unsupported_numpy_typechars / _unsupported_numpy_names below — users must explicitly opt into complex128.
+            // complex
+            Add("F",  typeof(Complex64));
             Add("D",  typeof(Complex));
             Add("G",  typeof(Complex));  // long-double complex: the complex128 lane; CTypeClassOf gives its own class
 
@@ -445,8 +444,8 @@ namespace NumSharp
             Add("float64",    typeof(double));
             Add("double",     typeof(double));
             Add("float",      typeof(double)); // NumPy: np.dtype('float') → float64
-            // Note: "complex64" is NOT in the map — it's in _unsupported_numpy_names so
-            // accessing it throws NotSupportedException. NumSharp only has complex128.
+            Add("complex64",  typeof(Complex64));
+            Add("csingle",    typeof(Complex64));
             Add("complex128", typeof(Complex));
             Add("cdouble",    typeof(Complex));  // np.cdouble, the C name of complex128 (in NumPy's sctypeDict)
             Add("complex",    typeof(Complex));
@@ -550,25 +549,25 @@ namespace NumSharp
 
         /// <summary>
         ///     The one-character type codes NumPy's <c>PyArray_DescrFromType</c> accepts (<c>LETTER_TO_NUM</c>) whose class
-        ///     NumSharp has no storage for: complex64 (<c>'F'</c>), object (<c>'O'</c>) and the unsized void (<c>'V'</c>).
+        ///     NumSharp has no storage for object (<c>'O'</c>) and the unsized void (<c>'V'</c>).
         ///     They are valid dtypes, so the refusal says "not supported" rather than NumPy's "not understood". A byte-order
-        ///     prefix does not change that, because NumPy strips the prefix before it reads a type code (<c>'&lt;F'</c> is
-        ///     <c>dtype('complex64')</c> there). The string codes - <c>'S'</c>, <c>'U'</c>, <c>'c'</c> (<c>S1</c>) and
+        ///     prefix does not change that, because NumPy strips the prefix before it reads a type code.
+        ///     The string codes <c>'S'</c>, <c>'U'</c>, <c>'c'</c> (<c>S1</c>) and
         ///     NEP 55's <c>'T'</c> - are NumSharp's own classes and parse in <see cref="ConvertFromStr"/>.
         ///     <para>
-        ///     Each code maps to NumPy's item size of its descriptor (complex64 8, object a pointer wide, the unsized void 0),
+        ///     Each code maps to NumPy's item size of its descriptor (object a pointer wide, the unsized void 0),
         ///     which the refusal carries for the comma-string conversion (<see cref="NumPyOnlyDType"/>): <c>'()V'</c> is
         ///     NumPy's "invalid itemsize in generic type tuple" because the void is unsized.
         ///     </para>
         /// </summary>
         private static readonly FrozenDictionary<char, int> _unsupported_numpy_typechars = new Dictionary<char, int>
         {
-            ['F'] = 8, ['O'] = IntPtr.Size, ['V'] = 0,
+            ['O'] = IntPtr.Size, ['V'] = 0,
         }.ToFrozenDictionary();
 
         /// <summary>
         ///     The names of NumPy's <c>typeDict</c> (<c>np.sctypeDict</c>'s string keys) whose class NumSharp has no storage
-        ///     for: complex64, void, object, and the host's long double width where it is not 8 bytes (<c>'float128'</c>,
+        ///     for: void, object, and the host's long double width where it is not 8 bytes (<c>'float128'</c>,
         ///     <c>'complex256'</c> on 64-bit Linux). NumPy looks a name up by the WHOLE string, so only the bare name is a valid
         ///     dtype (<c>'object'</c>); with a byte-order prefix (<c>'&lt;object'</c>) it is NumPy's "not understood". The
         ///     string classes' names are NumSharp's own: <c>'str'</c> / <c>'str_'</c> / <c>'unicode'</c> resolve through the
@@ -586,13 +585,12 @@ namespace NumSharp
         ///     <c>'float96'</c> / <c>'complex192'</c> on 32-bit x86). NumPy registers a <c>float{bits}</c> name only for the
         ///     width it has, so on Windows those names stay "not understood", as in NumPy.
         /// </summary>
-        /// <returns>The frozen map of name to NumPy's item size (complex64 8, object a pointer wide, the unsized void 0, the
+        /// <returns>The frozen map of name to NumPy's item size (object a pointer wide, the unsized void 0, the
         ///     long double's width and twice it).</returns>
         private static FrozenDictionary<string, int> UnsupportedNumPyNames()
         {
             var names = new Dictionary<string, int>(StringComparer.Ordinal)
             {
-                ["complex64"] = 8, ["csingle"] = 8, // complex64 - NumSharp has no 32-bit complex
                 ["object"] = IntPtr.Size, ["object_"] = IntPtr.Size,
                 ["void"] = 0,
             };
@@ -647,7 +645,7 @@ namespace NumSharp
         ///     parser reads it. A null string gives the float64 singleton (NumPy's <c>np.dtype(None)</c>).
         /// </returns>
         /// <exception cref="NotSupportedException">
-        ///     A valid NumPy dtype NumSharp does not implement — void, object, complex64, the sub-array and structured dtypes
+        ///     A valid NumPy dtype NumSharp does not implement — void, object, the sub-array and structured dtypes
         ///     a comma string builds (<c>"3f8"</c>, <c>"(2,3)i4"</c>, <c>"i4,f8"</c>): "is not supported by NumSharp". NumPy
         ///     accepts these, so the refusal is NumSharp's limit, not one of NumPy's errors, and it is raised only where NumPy
         ///     returns a dtype.
@@ -787,7 +785,7 @@ namespace NumSharp
                 // NPY_NTYPES_LEGACY (24) as a TYPE NUMBER, not a letter: a lone control character is a builtin dtype
                 // ('\x00' is bool, '\x0c' float64, '\x12' the unsized bytes S, '\x13' the unsized str U, '\x17' float16).
                 // DType.From(NPY_TYPES) is that lookup for NumSharp's classes, and refuses the numbers NumSharp has no class
-                // for (complex64, object, void).
+                // for (object, void).
                 if (code < (char)NPY_TYPES.NPY_NTYPES_LEGACY)
                 {
                     numbered = DType.From((NPY_TYPES)code);
@@ -1016,7 +1014,7 @@ namespace NumSharp
         /// <param name="dtype">The WHOLE string the caller passed (byte-order prefix included).</param>
         /// <returns>The exception to throw.</returns>
         /// <remarks>
-        ///     Only strings NumPy itself rejects take this exception. A valid NumPy dtype NumSharp has no class for (complex64,
+        ///     Only strings NumPy itself rejects take this exception. A valid NumPy dtype NumSharp has no class for (
         ///     object, void, sub-array, structured) is a <see cref="NotSupportedException"/> "is not supported by NumSharp"
         ///     instead (<see cref="NumPyOnlyDType"/>), so a caller can tell "not a dtype" (NumPy's error) from "a dtype
         ///     NumSharp lacks" (NumSharp's limit).
@@ -1173,7 +1171,7 @@ namespace NumSharp
         /// <summary>
         ///     NumPy's <c>PyArray_TypestrConvert</c> restricted to NumSharp's types: kind letter + byte size → type.
         ///     Sizes with no NumSharp type return null ("not understood"); NumPy-valid-but-unsupported ones
-        ///     (<c>c8</c> complex64, <c>O8</c> object, and the host's long double widths <c>f16</c> / <c>c32</c> where
+        ///     (<c>O8</c> object, and the host's long double widths <c>f16</c> / <c>c32</c> where
         ///     <see cref="DTypeRegistry.CLongDoubleSize"/> is 16) raise <see cref="NotSupportedException"/>.
         /// </summary>
         /// <param name="itemsize">The byte size read after the kind letter.</param>
@@ -1222,7 +1220,7 @@ namespace NumSharp
                 case 'c':
                     switch (itemsize)
                     {
-                        case 8: throw NumPyOnlyDType(type, itemsize); // complex64
+                        case 8: return typeof(Complex64);
                         case 16: return typeof(Complex);
                         default:
                             // Twice the host's long double: NumPy's clongdouble ('c32' is complex256 on 64-bit Linux).
@@ -1310,8 +1308,8 @@ namespace NumSharp
     /// </para>
     /// <para>
     ///     <b>Members NumSharp has no dtype for are still present</b> (for byte-identity and for
-    ///     <see cref="DType.From(NPY_TYPES)"/> to reject them precisely): <see cref="NPY_CFLOAT"/> (complex64 —
-    ///     unsupported), <see cref="NPY_OBJECT"/>, <see cref="NPY_VOID"/>. <see cref="NPY_CHAR"/> (24) is NumPy's
+    ///     <see cref="DType.From(NPY_TYPES)"/> to reject them precisely): <see cref="NPY_OBJECT"/> and
+    ///     <see cref="NPY_VOID"/>. <see cref="NPY_CHAR"/> (24) is NumPy's
     ///     <i>deprecated</i> byte-char and is NOT NumSharp's <c>char</c> dtype (which is a NumSharp extension at
     ///     <see cref="NUMSHARP_CHAR"/> in the user range).
     /// </para>
@@ -1347,7 +1345,7 @@ namespace NumSharp
         NPY_DOUBLE = 12,
         /// <summary>C <c>long double</c>: the lane-sharing <c>LongDoubleDType</c> class of <c>np.longdouble</c>, stored in the float64 lane — 8 bytes on every host, as on NumPy's win-amd64 build (Linux NumPy's is the 16-byte x87 extended type).</summary>
         NPY_LONGDOUBLE = 13,
-        /// <summary>complex64 — <b>unsupported in NumSharp</b> (single complex width is complex128); no descriptor reports this num.</summary>
+        /// <summary>complex64, two float32 components.</summary>
         NPY_CFLOAT = 14,
         /// <summary>complex128 (NumSharp <see cref="NPTypeCode.Complex"/>) — platform-independent.</summary>
         NPY_CDOUBLE = 15,
@@ -1418,7 +1416,7 @@ namespace NumSharp
     ///     than fixed pairs.
     /// </para>
     /// <para>
-    ///     A character naming a dtype NumSharp cannot store (<see cref="NPY_CFLOATLTR"/> complex64, the void kind,
+    ///     A character naming a dtype NumSharp cannot store (the void kind,
     ///     <see cref="NPY_OBJECTLTR"/>) is still a member, so code ported from NumPy compiles and the refusal happens where
     ///     NumSharp meets the dtype (<see cref="np.dtype(string, bool, bool, System.Collections.Generic.IReadOnlyDictionary{string, object})"/>).
     ///     The string characters (<see cref="NPY_STRINGLTR"/>, <see cref="NPY_UNICODELTR"/>, <see cref="NPY_CHARLTR"/>,
@@ -1460,7 +1458,7 @@ namespace NumSharp
         NPY_DOUBLELTR = 'd',
         /// <summary><c>'g'</c>: C <c>long double</c>; NumSharp stores it as float64 (<see cref="NPTypeCode.Double"/>), Windows' form on every host.</summary>
         NPY_LONGDOUBLELTR = 'g',
-        /// <summary><c>'F'</c>: complex64. NumSharp has no complex64, so <c>np.dtype('F')</c> refuses it.</summary>
+        /// <summary><c>'F'</c>: complex64.</summary>
         NPY_CFLOATLTR = 'F',
         /// <summary><c>'D'</c>: complex128 (<see cref="NPTypeCode.Complex"/>).</summary>
         NPY_CDOUBLELTR = 'D',

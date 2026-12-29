@@ -239,6 +239,7 @@ namespace NumSharp
                 case float v: return FromPython(PyScalar.Float(v));   // a C# float is a Python float (house rule), widened exactly
                 case double v: return FromPython(PyScalar.Float(v));
                 case Complex v: return FromPython(PyScalar.Cplx(v));
+                case Complex64 v: return FromScalar(v);
                 case Half v: return FromScalar(v);                    // no Python literal: np.float16
                 case char v: return FromScalar(v);
                 case decimal v: return FromScalar(v);
@@ -258,11 +259,11 @@ namespace NumSharp
         ///     Callers use it to skip an <see cref="NDScope"/> when no intermediate array can appear.
         /// </summary>
         /// <param name="o">The value.</param>
-        /// <returns>True for bool, the integer primitives, BigInteger, float, double, Complex, Half, char, decimal, and a
+        /// <returns>True for bool, the integer primitives, BigInteger, float, double, Complex, Complex64, Half, char, decimal, and a
         ///     boxed scalar-kind <see cref="PolyNumber"/> (a Python or NumPy scalar the series classes pass on).</returns>
         public static bool IsScalarValue(object o)
             => o is bool or sbyte or byte or short or ushort or int or uint or long or ulong or BigInteger
-                 or float or double or Complex or Half or char or decimal
+                 or float or double or Complex or Complex64 or Half or char or decimal
                || o is PolyNumber { Kind: not PolyNumberKind.Array };
 
         /// <summary>
@@ -293,6 +294,7 @@ namespace NumSharp
             if (typeof(T) == typeof(Complex)) return FromPython(PyScalar.Cplx(Unsafe.As<T, Complex>(ref v)));
             // NumPy scalars (strong): no Python literal exists for these.
             if (typeof(T) == typeof(Half)) return FromScalar(Unsafe.As<T, Half>(ref v));
+            if (typeof(T) == typeof(Complex64)) return FromScalar(Unsafe.As<T, Complex64>(ref v));
             if (typeof(T) == typeof(char)) return FromScalar(Unsafe.As<T, char>(ref v));
             if (typeof(T) == typeof(decimal)) return FromScalar(Unsafe.As<T, decimal>(ref v));
             return FromObject(v);

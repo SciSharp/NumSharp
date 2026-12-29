@@ -43,8 +43,8 @@ namespace NumSharp.IO
     ///       <item><c>Char</c> (2-byte UTF-16, no NumPy analog) is WRITTEN as NumPy's <c>'&lt;U1'</c> (4-byte
     ///             UCS-4); a <c>'&lt;U1'</c> file reads back as NumPy's own <c>'&lt;U1'</c> string array, not as
     ///             <c>Char</c> (the mapping it had before the string dtypes existed).</item>
-    ///       <item><c>'&lt;c8'</c> (complex64) widens to <see cref="System.Numerics.Complex"/> on read;
-    ///             writing always emits <c>'&lt;c16'</c>.</item>
+    ///       <item><c>'&lt;c8'</c> and <c>'&lt;c16'</c> use their own complex storage widths. On a byte-order
+    ///             change the two components are swapped independently.</item>
     ///       <item><c>Decimal</c> has no NumPy dtype and cannot be written.</item>
     ///       <item>A NEP 55 <c>StringDType</c> array is written as NumPy writes it: the header says <c>'|O'</c>
     ///             and the data is NumPy's protocol-4 pickle of the array, byte for byte; such a file (and NumPy's)
@@ -158,20 +158,6 @@ namespace NumSharp.IO
 
         #region dtype descriptors
 
-        /// <summary>
-        ///     How a file's elements must be transformed to become NumSharp elements. Everything except
-        ///     <see cref="None"/> exists because NumSharp's type has a different width than NumPy's.
-        /// </summary>
-        internal enum ElementConversion
-        {
-            /// <summary>File bytes are NumSharp bytes (after any byte-swap) — every dtype but complex64, the
-            ///     fixed-width strings included (a <c>U</c> element is UCS-4 code points in both).</summary>
-            None,
-
-            /// <summary>NumPy <c>'c8'</c> (two float32) → <see cref="System.Numerics.Complex"/> (two float64).</summary>
-            Complex64,
-        }
-
         /// <summary>A parsed <c>descr</c>: what the file holds, and what NumSharp will hold.</summary>
         internal readonly struct DtypeInfo
         {
@@ -190,8 +176,6 @@ namespace NumSharp.IO
             /// <summary>The file's byte order. Native for <c>'|'</c> and <c>'='</c>.</summary>
             public readonly bool LittleEndian;
 
-            public readonly ElementConversion Conversion;
-
             /// <summary>True for <c>'|O'</c>, whose data is a Python pickle rather than raw elements.</summary>
             public readonly bool HasObject;
 
@@ -207,17 +191,15 @@ namespace NumSharp.IO
             /// <param name="fileItemSize">Bytes per element in the file.</param>
             /// <param name="swapUnit">Bytes per byte-swappable unit (1 when nothing swaps).</param>
             /// <param name="littleEndian">The file's byte order.</param>
-            /// <param name="conversion">How file elements become NumSharp elements.</param>
             /// <param name="hasObject">True for an object (pickled) array.</param>
             /// <param name="descr">The string descriptor, for a fixed-width string file.</param>
             public DtypeInfo(NPTypeCode typeCode, int fileItemSize, int swapUnit, bool littleEndian,
-                             ElementConversion conversion = ElementConversion.None, bool hasObject = false, DType descr = null)
+                             bool hasObject = false, DType descr = null)
             {
                 TypeCode = typeCode;
                 FileItemSize = fileItemSize;
                 SwapUnit = swapUnit;
                 LittleEndian = littleEndian;
-                Conversion = conversion;
                 HasObject = hasObject;
                 Descr = descr;
             }
@@ -260,6 +242,7 @@ namespace NumSharp.IO
                 case NPTypeCode.Half: return "<f2";
                 case NPTypeCode.Single: return "<f4";
                 case NPTypeCode.Double: return "<f8";
+                case NPTypeCode.Complex64: return "<c8";
                 case NPTypeCode.Complex: return "<c16";
                 case NPTypeCode.Char: return "<U1"; // 2-byte UTF-16 widened to 4-byte UCS-4 on write
                 case NPTypeCode.Decimal:
@@ -363,7 +346,7 @@ namespace NumSharp.IO
 
             // Object: parses fine; read_array decides based on allow_pickle.
             if (kind == 'O')
-                return new DtypeInfo(NPTypeCode.Empty, 0, 1, littleEndian, ElementConversion.None, hasObject: true);
+                return new DtypeInfo(NPTypeCode.Empty, 0, 1, littleEndian, hasObject: true);
 
             // datetime64/timedelta64 carry a unit suffix, e.g. '<M8[ns]'.
             if (kind == 'M' || kind == 'm')
@@ -390,7 +373,7 @@ namespace NumSharp.IO
                 DType native = (unicode ? DTypeRegistry.Str : DTypeRegistry.Bytes).Descr(chars);
                 // A U element swaps per 4-byte code point (a '>U3' file); an S element is single bytes.
                 return new DtypeInfo(NPTypeCode.String, native.itemsize, unicode ? 4 : 1, littleEndian,
-                                     ElementConversion.None, descr: native);
+                                     descr: native);
             }
 
             if (kind == 'V')
@@ -419,7 +402,7 @@ namespace NumSharp.IO
                         "float128 ('" + s + "') is not supported — .NET has no 128-bit float. " +
                         "Convert to float64 in NumPy before saving.");
                 // Complex byte-swaps per component: '>c16' is two 8-byte units, not one 16-byte unit.
-                case 'c' when size == 8: return new DtypeInfo(NPTypeCode.Complex, 8, 4, littleEndian, ElementConversion.Complex64);
+                case 'c' when size == 8: return new DtypeInfo(NPTypeCode.Complex64, 8, 4, littleEndian);
                 case 'c' when size == 16: return new DtypeInfo(NPTypeCode.Complex, 16, 8, littleEndian);
                 case 'c' when size == 32:
                     throw new NotSupportedException(
@@ -728,7 +711,7 @@ namespace NumSharp.IO
             /// <summary>
             ///     The header's <c>descr</c> string as the file spells it (<c>'&gt;f4'</c>, <c>'&lt;c8'</c>, <c>'|O'</c>):
             ///     what NumPy's <c>read_array_header_*</c> turns into its dtype (<c>np.lib.format</c> does the same).
-            ///     <see cref="Dtype"/> is the storage plan instead, which folds a byte order and complex64 into
+            ///     <see cref="Dtype"/> is the storage plan instead, which folds byte order into
             ///     NumSharp's lanes.
             /// </summary>
             public readonly string DescrText;
@@ -1043,37 +1026,12 @@ namespace NumSharp.IO
                 if (dtype.NeedsSwap)
                     SwapBytes(buffer, got, dtype.SwapUnit);
 
-                written += ConvertChunk(buffer, got, dst + written, dtype);
+                Marshal.Copy(buffer, 0, (IntPtr)(dst + written), got);
+                written += got;
                 remaining -= got;
             }
 
             GC.KeepAlive(array);
-        }
-
-        // Copy one chunk of file bytes into the array, converting where NumPy's element width differs
-        // from NumSharp's. Returns the number of destination bytes written.
-        private static unsafe long ConvertChunk(byte[] buffer, int length, byte* dst, DtypeInfo dtype)
-        {
-            switch (dtype.Conversion)
-            {
-                case ElementConversion.None:
-                    Marshal.Copy(buffer, 0, (IntPtr)dst, length);
-                    return length;
-
-                case ElementConversion.Complex64:
-                {
-                    // Two float32 -> two float64 (System.Numerics.Complex is real-then-imaginary, the
-                    // same order NumPy stores).
-                    int n = length / 4; // float32 components, not elements
-                    double* d = (double*)dst;
-                    for (int i = 0; i < n; i++)
-                        d[i] = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i * 4)));
-                    return (long)n * 8;
-                }
-
-                default:
-                    throw new NotSupportedException($"Unknown element conversion {dtype.Conversion}.");
-            }
         }
 
         // Reverse each `unit`-sized group in place. The unit is a component, not an element: '>c16' is
@@ -1108,8 +1066,7 @@ namespace NumSharp.IO
         /// </returns>
         /// <exception cref="NotSupportedException">
         ///     The dtype cannot be zero-copy mapped: NumSharp byte-swaps big-endian files (a <c>'&gt;U3'</c> file
-        ///     included) and widens <c>&lt;c8</c> on read, none of which a shared view allows. A native fixed-width
-        ///     string file maps like any other dtype.
+        ///     included) on read. Native fixed-width strings and complex64 can be mapped directly.
         /// </exception>
         public static NDArray OpenMemmap(string path, string mode, long maxHeaderSize = MaxHeaderSize)
         {
@@ -1141,13 +1098,6 @@ namespace NumSharp.IO
                     throw new NotSupportedException(
                         "Big-endian .npy files cannot be memory-mapped: NumSharp byte-swaps to native on read, " +
                         "which a zero-copy view rules out. Load without mmap_mode.");
-                if (header.Dtype.Conversion != ElementConversion.None)
-                {
-                    // complex64 is the one dtype whose file width differs from its NumSharp width.
-                    throw new NotSupportedException(
-                        "'<c8' (complex64) is stored at a different width than its NumSharp type and is converted on read, " +
-                        "so it cannot be memory-mapped. Load without mmap_mode.");
-                }
                 foreach (long dim in header.Shape)
                     if (dim < 0)
                         throw new FormatException("negative dimensions are not allowed");
@@ -1327,8 +1277,7 @@ namespace NumSharp.IO
             return new NDArray(new Backends.UnmanagedStorage(new StringArraySlice(new ArraySlice<byte>(block), descr), shape));
         }
 
-        // Type-dispatch to a typed block over the mapped pointer. complex64 (`<c8`) never reaches here — it is
-        // rejected in OpenMemmap because its file width differs from NumSharp's; strings go to WrapMappedStrings.
+        // Type-dispatch to a typed block over the mapped pointer.
         private static unsafe NDArray WrapMappedBlock(NPTypeCode typeCode, void* dataPtr, long count, Action free, Shape shape)
         {
             switch (typeCode)
@@ -1345,6 +1294,7 @@ namespace NumSharp.IO
                 case NPTypeCode.Half:    return WrapAs<Half>(dataPtr, count, free, shape);
                 case NPTypeCode.Single:  return WrapAs<float>(dataPtr, count, free, shape);
                 case NPTypeCode.Double:  return WrapAs<double>(dataPtr, count, free, shape);
+                case NPTypeCode.Complex64: return WrapAs<Complex64>(dataPtr, count, free, shape);
                 case NPTypeCode.Complex: return WrapAs<System.Numerics.Complex>(dataPtr, count, free, shape);
                 default:
                     throw new NotSupportedException($"{typeCode} cannot be memory-mapped.");

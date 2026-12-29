@@ -602,7 +602,7 @@ namespace NumSharp.Tests.Fuzz
         // the string oracle's dtype section (Strings/corpus/strings_dtype.jsonl: descriptors, promotion, casts).
         private static readonly HashSet<string> DtypesKnownProperties = new()
         {
-            "BoolDType", "ByteDType", "BytesDType", "CLongDoubleDType", "CharDType", "Complex128DType",
+            "BoolDType", "ByteDType", "BytesDType", "CLongDoubleDType", "CharDType", "Complex64DType", "Complex128DType",
             "DateTime64DType", "DecimalDType", "Float16DType", "Float32DType", "Float64DType",
             "Int16DType", "Int32DType", "Int64DType", "Int8DType", "IntDType", "LongDType",
             "LongDoubleDType", "LongLongDType", "ShortDType", "StrDType", "TimeDelta64DType", "UByteDType",

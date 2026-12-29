@@ -934,6 +934,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single:
                 case NPTypeCode.Double:
                 case NPTypeCode.Decimal:
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex:
                     return true;
                 default:

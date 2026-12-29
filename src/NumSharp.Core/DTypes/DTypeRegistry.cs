@@ -134,6 +134,8 @@ namespace NumSharp
         public static LegacyBuiltinDTypeMeta Single { get; }
         public static LegacyBuiltinDTypeMeta Double { get; }
         public static LegacyBuiltinDTypeMeta Complex128 { get; }
+        /// <summary><c>np.dtypes.Complex64DType</c>.</summary>
+        public static LegacyBuiltinDTypeMeta Complex64 { get; }
         /// <summary>
         ///     <c>np.dtypes.LongDoubleDType</c> — NumPy's C <c>long double</c> class (type number 13, char <c>'g'</c>,
         ///     scalar class <c>numpy.longdouble</c>), a lane-sharing class over the <see cref="NPTypeCode.Double"/> lane: 8
@@ -289,6 +291,7 @@ namespace NumSharp
             Double = Legacy("Float64DType", numpy, 12, NPTypeCode.Double, typeof(double), "float64", 'f', 'd', 8, 8, builtin, null);
             // NumSharp has no extended precision: long double is the 8-byte double of NumPy's win-amd64 build everywhere.
             LongDouble = Legacy("LongDoubleDType", numpy, 13, NPTypeCode.Double, typeof(double), "longdouble", 'f', 'g', 8, 8, builtin, null, ownsLane: false);
+            Complex64 = Legacy("Complex64DType", numpy, 14, NPTypeCode.Complex64, typeof(Complex64), "complex64", 'c', 'F', 8, 4, builtin, null);
             Complex128 = Legacy("Complex128DType", numpy, 15, NPTypeCode.Complex, typeof(Complex), "complex128", 'c', 'D', 16, 8, builtin, null);
             CLongDouble = Legacy("CLongDoubleDType", numpy, 16, NPTypeCode.Complex, typeof(Complex), "clongdouble", 'c', 'G', 16, 8, builtin, null, ownsLane: false);
             Half = Legacy("Float16DType", numpy, 23, NPTypeCode.Half, typeof(System.Half), "float16", 'f', 'e', 2, 2, builtin, null);
@@ -315,7 +318,7 @@ namespace NumSharp
                 numericStorage.Add(CLongLong);
                 numericStorage.Add(CULongLong);
             }
-            numericStorage.AddRange(new[] { Half, Single, Double, LongDouble, Complex128, CLongDouble, Decimal, Char });
+            numericStorage.AddRange(new[] { Half, Single, Double, LongDouble, Complex64, Complex128, CLongDouble, Decimal, Char });
             NumericStorage = numericStorage.AsReadOnly();
 
             // The two fixed-width string classes. Their singletons are NumPy's UNSIZED builtins `S0` (byte order '|') and

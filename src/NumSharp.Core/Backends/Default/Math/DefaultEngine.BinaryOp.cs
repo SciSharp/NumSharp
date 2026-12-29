@@ -119,7 +119,13 @@ namespace NumSharp.Backends
             var rhsType = rhs.GetTypeCode;
 
             // Determine result type using NumPy type promotion rules
-            var resultType = np._FindCommonType(lhs, rhs);
+            NPTypeCode resultType = np._FindCommonType(lhs, rhs);
+            if (op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide
+                && ((lhsType is NPTypeCode.Half or NPTypeCode.Single && rhsType == NPTypeCode.Complex && rhs.WasPythonLiteral && !lhs.WasPythonLiteral)
+                    || (rhsType is NPTypeCode.Half or NPTypeCode.Single && lhsType == NPTypeCode.Complex && lhs.WasPythonLiteral && !rhs.WasPythonLiteral)))
+            {
+                resultType = NPTypeCode.Complex64;
+            }
 
             // NumPy: true division (/) always returns float64 for integer types
             // This matches Python 3 / NumPy 2.x semantics where / is "true division"
@@ -253,6 +259,11 @@ namespace NumSharp.Backends
                                                        NPTypeCode rhsType, NPTypeCode resultType, NDArray @out, NDArray where,
                                                        bool kOrderResolved = false)
         {
+            if ((lhsType == NPTypeCode.Complex64 || rhsType == NPTypeCode.Complex64 || resultType == NPTypeCode.Complex64)
+                && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide)
+            {
+                return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where, hasComplex64: true);
+            }
 
             // ufunc out=/where= path (Wave 2.1): the loop dtype above is final
             // (NumPy resolves the loop from the INPUTS; out only constrains the

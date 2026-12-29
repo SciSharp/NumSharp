@@ -132,9 +132,9 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void EveryClass_DefinesTheSlotsItsStorageNeeds()
         {
-            var classes = CoreClasses();
-            classes.Should().HaveCount(27,
-                "19 numeric classes, S and U, the datetime pair, StringDType and three abstract Python scalar classes; a new class decides its slots, then updates this count");
+            DTypeMeta[] classes = CoreClasses();
+            classes.Should().HaveCount(28,
+                "20 numeric classes, S and U, the datetime pair, StringDType and three abstract Python scalar classes");
             foreach (var m in classes)
             {
                 var type = m.GetType();
@@ -736,6 +736,12 @@ namespace NumSharp.Tests.DTypes
                     return np.array(new[] { 0f, -0f, float.NaN, float.Epsilon, 1f, float.NegativeInfinity }).astype(d);
                 case NPTypeCode.Double:
                     return np.array(new[] { 0.0, -0.0, double.NaN, double.Epsilon, 1.0 }).astype(d);
+                case NPTypeCode.Complex64:
+                    return np.array(new[]
+                    {
+                        new Complex64(0, 0), new Complex64(0, -0f), new Complex64(-0f, 0),
+                        new Complex64(0, 1), new Complex64(float.NaN, 0),
+                    });
                 case NPTypeCode.Complex:
                     return np.array(new[]
                     {
@@ -782,6 +788,7 @@ namespace NumSharp.Tests.DTypes
                     case NPTypeCode.Half: indices.Should().Equal(new long[] { 2, 3, 4, 5, 6 }, m.Name); break;
                     case NPTypeCode.Single: indices.Should().Equal(new long[] { 2, 3, 4, 5 }, m.Name); break;
                     case NPTypeCode.Double: indices.Should().Equal(new long[] { 2, 3, 4 }, m.Name); break;
+                    case NPTypeCode.Complex64:
                     case NPTypeCode.Complex: indices.Should().Equal(new long[] { 3, 4 }, m.Name); break;
                     case NPTypeCode.Decimal: indices.Should().Equal(new long[] { 2, 4 }, m.Name); break;
                 }

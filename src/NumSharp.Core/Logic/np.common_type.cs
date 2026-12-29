@@ -64,68 +64,14 @@ namespace NumSharp
         /// <exception cref="TypeError">A type is <see cref="NPTypeCode.Boolean"/> (not numeric for <c>common_type</c>).</exception>
         /// <remarks>
         /// NumPy common_type rules:
-        /// - Any Complex input -> Complex (complex128).
+        /// - A complex input makes the result complex, with a minimum of complex64.
+        /// - A float64, integer or complex128 array raises a complex result to complex128.
         /// - Any Decimal input (NumSharp extension) -> Decimal.
         /// - Any integer/bool/char input -> Double (any int presence forces float64).
         /// - Otherwise (all float16/float32/float64): return max-precision float — float16 when there is no input at
         ///   all, because NumPy's loop starts from precision 0 (<c>half</c>) and never raises it.
         /// </remarks>
         public static NPTypeCode common_type_code(params NPTypeCode[] types)
-        {
-            if (types == null)
-                throw new ArgumentNullException(nameof(types));
-
-            bool hasComplex = false;
-            bool hasDecimal = false;
-            bool hasInt = false;
-            // Rank pure floats: Half=1, Single=2, Double=3.
-            int maxFloatRank = 0;
-
-            foreach (var t in types)
-            {
-                switch (t)
-                {
-                    case NPTypeCode.Boolean:
-                    case NPTypeCode.String:
-                        // NumPy parity: np.common_type rejects bool and text as "non-numeric" (neither is an np.integer
-                        // nor in its array_precision table). Text used to fall through to the integer case: float64.
-                        throw new TypeError("can't get common type for non-numeric array");
-                    case NPTypeCode.Complex:
-                        hasComplex = true;
-                        break;
-                    case NPTypeCode.Decimal:
-                        hasDecimal = true;
-                        break;
-                    case NPTypeCode.Half:
-                        if (maxFloatRank < 1) maxFloatRank = 1;
-                        break;
-                    case NPTypeCode.Single:
-                        if (maxFloatRank < 2) maxFloatRank = 2;
-                        break;
-                    case NPTypeCode.Double:
-                        if (maxFloatRank < 3) maxFloatRank = 3;
-                        break;
-                    // byte/sbyte, int16/uint16, int32/uint32, int64/uint64, char
-                    default:
-                        hasInt = true;
-                        break;
-                }
-            }
-
-            if (hasComplex) return NPTypeCode.Complex;
-            if (hasDecimal) return NPTypeCode.Decimal;
-            // NumPy parity: any integer presence promotes to at least float64, overriding
-            // smaller float precision seen elsewhere in the inputs.
-            if (hasInt) return NPTypeCode.Double;
-
-            // All pure floats. Pick max precision. Rank 0 means no input at all: NumPy's `precision = 0` start, which
-            // indexes array_type[0][0] = half.
-            return maxFloatRank switch
-            {
-                0 or 1 => NPTypeCode.Half,
-                2 => NPTypeCode.Single,
-                _ => NPTypeCode.Double,
-            };
-        }
+            => DTypePromotion.CommonType(types);
     }
 }

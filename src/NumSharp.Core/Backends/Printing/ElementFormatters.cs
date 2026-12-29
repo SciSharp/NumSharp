@@ -381,28 +381,47 @@ namespace NumSharp.Backends.Printing
     {
         private readonly FloatingFormat _real;
         private readonly FloatingFormat _imag;
+        private readonly bool _single;
 
-        public ComplexFloatingFormat(IReadOnlyList<object> values, PrintOptions opts, char sign)
+        public ComplexFloatingFormat(IReadOnlyList<object> values, PrintOptions opts, char sign, bool single = false)
         {
-            var reals = new List<object>(values.Count);
-            var imags = new List<object>(values.Count);
-            foreach (var v in values)
+            _single = single;
+            List<object> reals = new List<object>(values.Count);
+            List<object> imags = new List<object>(values.Count);
+            foreach (object value in values)
             {
-                var c = (Complex)v;
-                reals.Add(c.Real);
-                imags.Add(c.Imaginary);
+                GetComponents(value, out object real, out object imaginary);
+                reals.Add(real);
+                imags.Add(imaginary);
             }
 
-            // complex128 -> double parts (finfo precision 15). imag always uses sign '+'.
-            _real = new FloatingFormat(reals, FloatKind.Double, 15, opts, sign);
-            _imag = new FloatingFormat(imags, FloatKind.Double, 15, opts, '+');
+            FloatKind kind = single ? FloatKind.Single : FloatKind.Double;
+            int precision = single ? 6 : 15;
+            _real = new FloatingFormat(reals, kind, precision, opts, sign);
+            _imag = new FloatingFormat(imags, kind, precision, opts, '+');
+        }
+
+        private void GetComponents(object value, out object real, out object imaginary)
+        {
+            if (_single)
+            {
+                Complex64 z = (Complex64)value;
+                real = z.Real;
+                imaginary = z.Imaginary;
+            }
+            else
+            {
+                Complex z = (Complex)value;
+                real = z.Real;
+                imaginary = z.Imaginary;
+            }
         }
 
         public string Format(object value)
         {
-            var c = (Complex)value;
-            string r = _real.Format(c.Real);
-            string i = _imag.Format(c.Imaginary);
+            GetComponents(value, out object real, out object imaginary);
+            string r = _real.Format(real);
+            string i = _imag.Format(imaginary);
 
             // insert 'j' just before the trailing whitespace of the imaginary part.
             int sp = i.Length;

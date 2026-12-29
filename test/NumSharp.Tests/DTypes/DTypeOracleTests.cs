@@ -259,7 +259,6 @@ namespace NumSharp.Tests.DTypes
         /// </summary>
         private static readonly Dictionary<string, string> AbsentClasses = new(StringComparer.Ordinal)
         {
-            ["Complex64DType"] = "NumSharp has one complex width (complex128)",
             ["ObjectDType"] = "no object storage",
             ["VoidDType"] = "no void / structured storage",
             ["register_dlpack_dtype"] = "a function (NumPy 2.5) that registers a user dtype's DLPack type code; NumSharp has no DLPack exchange (no np.from_dlpack, no __dlpack__), so there is nothing to register with",
@@ -1237,6 +1236,7 @@ namespace NumSharp.Tests.DTypes
             if (t == typeof(Half)) return "float16";
             if (t == typeof(float)) return "float32";
             if (t == typeof(double)) return "float64";
+            if (t == typeof(Complex64)) return "complex64";
             if (t == typeof(Complex)) return "complex128";
             return t.Name;
         }

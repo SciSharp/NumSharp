@@ -144,6 +144,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: return GetFieldAlias<float>(offset);
                 case NPTypeCode.Double: return GetFieldAlias<double>(offset);
                 case NPTypeCode.Decimal: return GetFieldAlias<decimal>(offset);
+                case NPTypeCode.Complex64: return GetFieldAlias<Complex64>(offset);
                 case NPTypeCode.Complex: return GetFieldAlias<System.Numerics.Complex>(offset);
                 default:
                     throw new NotSupportedException($"Type code {typeCode} is not supported.");

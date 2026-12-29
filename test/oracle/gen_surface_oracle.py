@@ -2389,9 +2389,43 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_complex64_storage():
+    z = (np.arange(12, dtype=np.float32).reshape(3, 4) / 3).astype(np.complex64)
+    z.imag = np.array([0., -0., -3.5, np.inf], dtype=np.float32)
+    for layout, desc in kinds_of(z, ["c", "f", "c_offset", "permuted", "strided", "strided_neg", "readonly", "bcast", "empty_view"]):
+        for api, fn in [("real", np.real), ("imag", np.imag)]:
+            emit("complex64_storage", api, layout, [desc], {}, "array", lambda ops, fn=fn: fn(ops[0]))
+        cast_targets = ("complex128", "float32", "bool")
+        for dtype in cast_targets:
+            emit("complex64_storage", "astype", f"{layout}:to:{dtype}", [desc], {"dtype": dtype}, "array",
+                 lambda ops, dtype=dtype: ops[0].astype(dtype))
+    for dtype in ["float16", "float32", "float64", "int32", "complex128"]:
+        source = z.astype(dtype)
+        for layout, desc in kinds_of(source, ["c", "f", "strided_neg", "bcast"]):
+            emit("complex64_storage", "astype", f"{layout}:from:{dtype}", [desc], {"dtype": "complex64"}, "array",
+                 lambda ops: ops[0].astype("complex64"))
+
+
+def gen_complex64_arithmetic():
+    rng = np.random.default_rng(715)
+    z = np.array(rng.uniform(-1, 1, (2, 3, 5)) + 1j * rng.uniform(-1, 1, (2, 3, 5)), dtype="c8")
+    layouts = ["c", "f", "c_offset", "permuted", "strided", "strided_neg", "bcast", "empty_view"]
+    for layout, lhs in kinds_of(z, layouts):
+        for right in (z * np.complex64(.3-.2j), z.real, z.real.astype("f8"), np.array(2-1j, dtype="c8")):
+            rhs = operand(right, "c")[1]
+            for op in ("add", "subtract", "multiply", "divide"):
+                fn = getattr(np, op)
+                emit("complex64_arithmetic", op, f"{layout}:rhs:{right.dtype}:{right.ndim}", [lhs, rhs], {},
+                     "array", lambda ops, fn=fn: fn(*ops))
+    z = np.array([complex(.1, .2), complex(-.5, .8660253882408142), complex(-0., -0.), complex(np.inf, np.nan)],
+                 dtype="c8")
+    for layout, lhs in kinds_of(z, ["c", "strided", "strided_neg", "reversed"]):
+        emit("complex64_arithmetic", "abs", layout, [lhs], {}, "array", lambda ops: np.abs(ops[0]))
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7]
+            gen_batch7, gen_complex64_storage, gen_complex64_arithmetic]
 
 
 def write_jsonl(path, cases):

@@ -4,7 +4,6 @@
 # path<TAB>text<TAB>numeric[<TAB># reason]
 APIs/np.evaluate.Subclass.cs	0	1	# stays (no dtype test): a switch over the reduction a node stands for (NDExprReduceKind), which picks the np function that NumPy's statement calls on a matrix
 APIs/np.expressions.cs	0	1	# stays (no dtype test): np.iscomplex over an expression, whose node is made by the factory NDExpr.IsComplex
-APIs/np.finfo.cs	1	11	# stays (D): finfo describes a dtype - each float class's parameters
 APIs/np.flatiter.cs	1	1	# stays (D): the flat setter's same-type scalar store and its S / U element store
 APIs/np.iinfo.cs	1	21	# stays (D): iinfo describes a dtype - each integer class's range
 APIs/np.memoryview.cs	2	16	# stays (D): the buffer protocol's format characters of each dtype
@@ -21,7 +20,6 @@ DTypes/np.dtypes.cs	2	0	# stays (D): the np.dtypes module names the S and U clas
 Indexing/np.ndenumerate.cs	0	1	# stays (C): ndenumerate<T>'s C# element-type check
 Indexing/np.take.FancyAxis.cs	0	1	# stays (index kind): a contiguous 1-D int64 index takes the tiled gather
 Logic/np.can_cast.cs	1	1	# stays (D): a dtype routine - from_'s dispatch (a string array's descriptor, a NumPy scalar's dtype; Python numbers refused under NEP 50)
-Logic/np.common_type.cs	1	6	# stays (D): a dtype routine
 Logic/np.find_common_type.cs	2	5	# stays (D): a dtype routine (NumPy 1.26.4's search)
 Logic/np.isreal_iscomplex.cs	0	2	# stays (D): isrealobj / iscomplexobj test the dtype itself
 Logic/np.min_scalar_type.cs	1	0	# stays (D): a dtype routine

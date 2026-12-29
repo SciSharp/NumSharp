@@ -14,8 +14,7 @@ using System.Runtime.InteropServices;
 // table combined in double then narrowed, exactly as sincos_2pibyn<float>'s
 // operator[] does with Thigh==double), and the norm factor fct is applied in
 // float (numpy reads it as *(float*)fp). Operation ORDER is preserved verbatim so
-// the result is bit-identical to numpy's complex64 (upcast into complex128 by the
-// driver — NumSharp has no complex64, issue #569).
+// the result is bit-identical to NumPy's complex64 loop before the output cast.
 // =============================================================================
 
 namespace NumSharp.Fourier

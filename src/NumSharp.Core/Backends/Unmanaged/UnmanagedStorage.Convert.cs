@@ -43,6 +43,7 @@ namespace NumSharp.Backends
 	            case NPTypeCode.Double: return nd.ToMuliDimArray<double>();
 	            case NPTypeCode.Single: return nd.ToMuliDimArray<float>();
 	            case NPTypeCode.Decimal: return nd.ToMuliDimArray<decimal>();
+	            case NPTypeCode.Complex64: return nd.ToMuliDimArray<Complex64>();
 	            case NPTypeCode.Complex: return nd.ToMuliDimArray<System.Numerics.Complex>();
 	            // Text: a C# array of the decoded elements (string for U, byte[] for S) in the array's own shape.
 	            case NPTypeCode.String: return TextToManagedArray(nd);

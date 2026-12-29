@@ -77,32 +77,20 @@ namespace NumSharp.Tests.Interop
             }
         }
 
-        // ==============================  complex64 (<c8) read -> widen to complex128  ===========
-
         [TestMethod]
-        public void Npy_NumpyComplex64_NumSharpReads_WidensToComplex128()
+        [DataRow("<c8")]
+        [DataRow(">c8")]
+        public void Npy_NumpyComplex64_ReadsBothByteOrdersAtNativeWidth(string descriptor)
         {
             using (Py.GIL())
-            {
-                // NumSharp has a single complex width; a '<c8' file is widened to Complex on load.
                 WithNpy(path =>
                 {
-                    NumpySave(path, "np.array([1+2j, 3+4j, -5-6j], dtype='<c8')");
-                    using NDArray nd = np.load_npy(path);
-                    nd.typecode.Should().Be(NPTypeCode.Complex, "complex64 widens to complex128");
-                    using PyObject twin = Python.np.eval("np.array([1+2j, 3+4j, -5-6j], dtype='<c16')");
-                    ByteContract.AssertSameBytes(nd, twin, "<c8 widens byte-exact to the <c16 twin");
+                    NumpySave(path, $"np.array([1+2j, 3+4j, -5-6j], dtype='{descriptor}')");
+                    using NDArray array = np.load_npy(path);
+                    array.typecode.Should().Be(NPTypeCode.Complex64);
+                    using PyObject native = Python.np.eval("np.array([1+2j, 3+4j, -5-6j], dtype='<c8')");
+                    ByteContract.AssertSameBytes(array, native, "NumPy complex64 payload in native byte order");
                 });
-
-                // big-endian complex64: widen AND swap in one pass.
-                WithNpy(path =>
-                {
-                    NumpySave(path, "np.array([1+2j, 3+4j], dtype='>c8')");
-                    using NDArray nd = np.load_npy(path);
-                    using PyObject twin = Python.np.eval("np.array([1+2j, 3+4j], dtype='<c16')");
-                    ByteContract.AssertSameBytes(nd, twin, ">c8 widens-and-swaps to native complex128");
-                });
-            }
         }
 
         // ==============================  mmap_mode over numpy-written files  =====================

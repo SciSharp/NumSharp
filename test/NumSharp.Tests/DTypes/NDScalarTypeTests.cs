@@ -247,7 +247,7 @@ namespace NumSharp.Tests.DTypes
                 "numpy.complex64", "numpy.complexfloating", "numpy.inexact", "numpy.number", "numpy.generic", "object");
             Names(np.object_.__mro__).Should().Equal("numpy.object_", "numpy.generic", "object");
             Names(np.@void.__mro__).Should().Equal("numpy.void", "numpy.flexible", "numpy.generic", "object");
-            foreach (var cls in new[] { np.complex64, np.object_, np.@void })
+            foreach (NDScalarType cls in new[] { np.object_, np.@void })
             {
                 cls.IsAbstract.Should().BeFalse();
                 cls.IsBuiltin.Should().BeFalse();
@@ -255,8 +255,7 @@ namespace NumSharp.Tests.DTypes
                 new Action(() => _ = (DType)cls).Should().Throw<NotSupportedException>();
             }
 
-            new Action(() => np.dtype(np.complex64)).Should().Throw<NotSupportedException>()
-                .WithMessage("*complex64*").WithMessage("*complex128*");
+            np.dtype(np.complex64).Should().BeSameAs(DType.Complex64);
             new Action(() => np.dtype(np.object_)).Should().Throw<NotSupportedException>().WithMessage("*object dtype*");
             new Action(() => np.dtype(np.@void)).Should().Throw<NotSupportedException>().WithMessage("*void dtype*");
         }
@@ -786,10 +785,11 @@ namespace NumSharp.Tests.DTypes
             ReferenceEquals(np.sctypeDict["datetime64"], np.dtype("M")).Should().BeTrue();
             ReferenceEquals(np.sctypeDict["long"], np.@long).Should().BeTrue();
             np.sctypeDict["int"].Should().Be(np.intp);
-            np.sctypeDict.ContainsKey("complex64").Should().BeFalse();
+            np.sctypeDict["complex64"].Should().BeSameAs(DType.Complex64);
+            np.sctypeDict["csingle"].Should().BeSameAs(DType.Complex64);
             np.sctypeDict.ContainsKey("object").Should().BeFalse();
             np.sctypeDict.Keys.Take(5).Should().Equal("bool", "float16", "float32", "float64", "longdouble");
-            np.sctypeDict.Keys.Skip(7).Take(3).Should().Equal("bytes_", "str_", "datetime64");
+            np.sctypeDict.Keys.Skip(8).Take(3).Should().Equal("bytes_", "str_", "datetime64");
             np.sctypeDict.Keys.TakeLast(4).Should().Equal("bytes", "int", "str", "unicode");
             np.sctypeDict.ContainsKey("a").Should().BeFalse("NumPy 2.5 removed the 'a' alias");
             foreach (var name in new[] { "bytes_", "bytes" })

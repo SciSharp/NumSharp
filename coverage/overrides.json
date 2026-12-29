@@ -9,11 +9,11 @@
     },
     "numpy.complex64": {
       "status": "partial",
-      "notes": "A scalar class (NDScalarType, also np.csingle): the hierarchy, np.issubdtype / np.isdtype / np.finfo / isinstance / issubclass work, but NumSharp has no complex64 storage dtype, so np.dtype(np.complex64) raises NotSupportedException."
+      "notes": "An eight-byte storage dtype with a scalar class, dtype promotion, casts, float32 component views and NPY round trips. Native loops include addition, subtraction, multiplication, division and FFT. Other loops are being ported."
     },
     "numpy.csingle": {
       "status": "partial",
-      "notes": "NumPy's other name for numpy.complex64, the same NDScalarType: the type tests work, but NumSharp has no complex64 storage dtype, so np.dtype(np.csingle) raises NotSupportedException."
+      "notes": "The scalar class alias for numpy.complex64, with the same storage, cast and arithmetic support."
     },
     "numpy.object_": {
       "status": "partial",

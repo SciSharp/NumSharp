@@ -57,7 +57,7 @@ var big = (NDArray)np.load("huge.npy", mmap_mode: "r");   // read-only view
 var rw  = (NDArray)np.load("huge.npy", mmap_mode: "r+");  // read-write, flushes to disk
 ```
 
-Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-write), `"c"` (copy-on-write). mmap needs a real file **path** (a stream/`byte[]` cannot be mapped), and NumSharp refuses to map files it would otherwise transform on read (big-endian, `<c8`) with a clear `NotSupportedException`. Fixed-width string files (`|S5`, `<U3`) map like numeric ones. A `StringDType` file holds a pickle, which has no fixed-size elements to map: NumPy and NumSharp raise `ValueError: Array can't be memory-mapped: Python objects in dtype.`
+Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-write), `"c"` (copy-on-write). mmap needs a real file **path** (a stream/`byte[]` cannot be mapped), and NumSharp refuses to map files it would otherwise transform on read (big-endian) with a clear `NotSupportedException`. Fixed-width string files (`|S5`, `<U3`) map like numeric ones. A `StringDType` file holds a pickle, which has no fixed-size elements to map: NumPy and NumSharp raise `ValueError: Array can't be memory-mapped: Python objects in dtype.`
 
 ### The dtype map
 
@@ -65,7 +65,8 @@ Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-
 |------------------|----------------|-------|
 | `\|b1`, `\|i1`, `\|u1` | Boolean, SByte, Byte | single-byte types use the `\|` prefix |
 | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | Int16…UInt64, Half, Single, Double | direct |
-| `<c16` | Complex | `<c8` (complex64) widens to Complex on read |
+| `<c8` | Complex64 | Two float32 components |
+| `<c16` | Complex | Two float64 components |
 | `\|S5`, `<U3`, `>U3` | fixed-width strings (`S`, `U`) | byte for byte; a `>U3` file is byte-swapped per code point |
 | `<U1` (written) | Char | a `Char` array is written as `<U1` (2-byte UTF-16 → 4-byte UCS-4; non-BMP rejected) |
 | `\|O` with NumPy's pickle | `StringDType` (`T`) | NumPy's protocol-4 pickle of the array, byte for byte; loading needs `allow_pickle: true` (see [`.npy` files](strings-and-bytes.md#npy-files)) |

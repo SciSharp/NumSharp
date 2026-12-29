@@ -44,11 +44,9 @@ namespace NumSharp.Tests.Logic
         }
 
         [TestMethod]
-        public void Case4b_c8_ThrowsNotSupported()
+        public void Case4b_RealAndComplex64_PromoteToComplex64()
         {
-            // Explicit: NumSharp rejects complex64.
-            Action act = () => np.find_common_type(new[] {"f4"}, new[] {"c8"});
-            act.Should().Throw<NotSupportedException>();
+            np.find_common_type(new[] {"f4"}, new[] {"c8"}).Should().Be(DType.Complex64);
         }
 
         [TestMethod]

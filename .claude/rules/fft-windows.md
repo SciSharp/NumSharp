@@ -153,21 +153,15 @@ has no operand to choose another) and keep the cephes `BesselI0` port behind kai
   before anything rolls), then ONE `np.roll(x, shift, axes)` (repeats accumulate; `()` is a copy; a 0-d input is roll's
   `ValueError "not enough values to unpack (expected 2, got 0)"`, NumPy's own; a subclass operand gives a plain array:
   NumPy's `asarray`).
-- `[Misaligned]` F1, dtype only: NumSharp has one complex type (complex128) and no complex64, so a float32/float16 input
-  returns complex128/float64 where NumPy returns complex64/float32/float16. The VALUES are bit-identical, because
-  NumSharp reproduces NumPy's per-loop precision: NumPy's fft ufuncs have a single (`Ff->F`/`ff->F`) and a double
-  (`Dd->D`/`dd->D`) loop chosen by operand shape. A real float32/float16 input to fft/ifft/irfft promotes real →
-  complex128 → the double loop, then rounds to the complex64/float32/float16 output (`PocketFFTDriver.RoundInPlace`);
-  rfft of a float32 real input and fft/ifft/irfft of a complex64-precision N-D intermediate hit the SINGLE loop, but only
-  when the norm factor is a float (ortho/forward: backward/None's int `fct = 1` resolves to the double loop). A
-  single-precision pocketfft engine (`Fourier/PocketFFT.{Complex,Real,Bluestein,Plan}.Single.cs`, `CmplxF`,
-  `TwiddleF.At`) serves those, gated in `PocketFFTDriver.Execute` on `floatPrec && !effNormUnity && (complex operand ||
-  rfft-float32)`; the norm factor is computed in the input's real dtype (`FftFct`, `DefaultFftEngine.RawFft.cs`). The
-  harness value-verifies these cells (it up-casts NumPy's complex64/float32/float16 and bit-compares:
-  `FuzzCorpusTests.Kinds.FftFloatValuesMatch`).
+- FFT of half, float32 or complex64 produces complex64, as does rfft of half or float32. The inverse real transform from
+  complex64 or float32 produces float32, and from half produces half. Each axis resolves the norm factor from its
+  current operand's real dtype. Float32 rfft and complex64 fft/ifft/irfft use the single-precision pocketfft engine
+  when the effective norm supplies a floating factor. The effective backward norm supplies the integer factor 1
+  and selects the double loop. Gather and scatter convert each lane directly. A wider `out` receives the value from
+  the selected loop at its precision.
 - Gates: `Fuzz/corpus/fft.jsonl` (the n sweep includes the perfect squares 9/25/49/64/121/169, which reach every
   mixed-radix codelet's ido > 1 branch: pass3/5/7/8/11/passg), `OpRegistry`'s 16 transforms and 4 helpers,
-  `gen_oracle.gen_fft`, `MisalignedRegistry` F1, and the `Fourier`-namespace unit tests (`FftSubEngineTests` for the
+  `gen_oracle.gen_fft`, and the `Fourier`-namespace unit tests (`FftSubEngineTests` for the
   sub-engine). Sources: `Fourier/np.fft.{cs,Standard,Real,Hermitian,Helper}.cs` (the facades),
   `Backends/Default/Fourier/DefaultFftEngine{,.Standard,.Real,.Hermitian,.Helper,.RawFft,.Kernels}.cs`,
   `Backends/FftEngine.cs`, `Fourier/PocketFFT*.cs`.

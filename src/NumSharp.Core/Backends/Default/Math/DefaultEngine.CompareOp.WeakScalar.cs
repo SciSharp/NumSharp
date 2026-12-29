@@ -225,7 +225,7 @@ namespace NumSharp.Backends
         /// </remarks>
         private NDArray RepackWeakIntForFloatLoop(NDArray operand, NPTypeCode loop)
         {
-            if ((loop != NPTypeCode.Half && loop != NPTypeCode.Single) || operand is null || operand.ndim != 0)
+            if (loop is not (NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Complex64) || operand is null || operand.ndim != 0)
                 return null;
             // A strong 0-d integer is cast into the loop like any array: only a C# literal is NumPy's Python int.
             if (!operand.WasPythonLiteral)
@@ -238,7 +238,8 @@ namespace NumSharp.Backends
             bool pastExact = type == NPTypeCode.Int64
                 ? (long)value is < -Exact or > Exact
                 : (ulong)value > Exact;
-            return pastExact ? PackPythonScalarForFloatLoop(value, loop) : null;
+            // A packed integer contributes only the real component of a complex64 operand.
+            return pastExact ? PackPythonScalarForFloatLoop(value, loop == NPTypeCode.Complex64 ? NPTypeCode.Single : loop) : null;
         }
 
         /// <summary>

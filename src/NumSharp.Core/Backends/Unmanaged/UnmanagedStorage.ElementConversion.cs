@@ -84,6 +84,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double: return Converts.ChangeType<double, T>(*((double*)Address + offset));
                 case NPTypeCode.Single: return Converts.ChangeType<float, T>(*((float*)Address + offset));
                 case NPTypeCode.Decimal: return Converts.ChangeType<decimal, T>(*((decimal*)Address + offset));
+                case NPTypeCode.Complex64: return Converts.ChangeType<Complex64, T>(*((Complex64*)Address + offset));
                 case NPTypeCode.Complex: return Converts.ChangeType<System.Numerics.Complex, T>(*((System.Numerics.Complex*)Address + offset));
                 // A text element decodes through its slice (string / byte[] / the StringDType NA object); the object path
                 // parses it the way NumPy's float(np.str_('1.5')) does.
@@ -118,6 +119,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double: *((double*)Address + offset) = Converts.ChangeType<T, double>(value); return;
                 case NPTypeCode.Single: *((float*)Address + offset) = Converts.ChangeType<T, float>(value); return;
                 case NPTypeCode.Decimal: *((decimal*)Address + offset) = Converts.ChangeType<T, decimal>(value); return;
+                case NPTypeCode.Complex64: *((Complex64*)Address + offset) = Converts.ChangeType<T, Complex64>(value); return;
                 case NPTypeCode.Complex: *((System.Numerics.Complex*)Address + offset) = Converts.ChangeType<T, System.Numerics.Complex>(value); return;
                 // NumPy's STRING_setitem / UNICODE_setitem / stringdtype_setitem store the value's str() in the cell.
                 case NPTypeCode.String: InternalArray.SetIndex(offset, value); return;

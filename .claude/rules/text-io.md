@@ -232,7 +232,7 @@ Stream, sep="", format="%s")`. The facades (`APIs/np.{fromstring,fromfile,tofile
 - NumPy bugs not reproduced: the uninitialized tail of a counted `fromstring`; a non-native dtype's text read (NumPy
   byte-swaps the value its scanner wrote in native order): NumSharp returns the native dtype with the right values.
   Divergences: the result of a non-native request has the native dtype (no non-native storage); an unsized `S` / `U` read
-  with `count ≥ 0` is `NotSupportedException` (NumPy builds zero-width elements); `complex64` has no dtype.
+  with `count ≥ 0` is `NotSupportedException` (NumPy builds zero-width elements).
 - The speed floor is the file system's: `CREATE_ALWAYS` (Python's `open('wb')`) plus one `WriteFile` costs as much as the
   whole contiguous binary `tofile` on both sides. (Opening with `OPEN_ALWAYS` and truncating after the write would be 2×
   faster for a file that exists, but it is not `'wb'`: a hidden file would open instead of failing, and an interrupted

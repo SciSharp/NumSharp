@@ -79,11 +79,10 @@ namespace NumSharp
     /// </para>
     /// <para>
     ///     <b>Deliberately narrowed to NumSharp's capability</b> (the same narrowing as <see cref="np.dtype(string, bool, bool, System.Collections.Generic.IReadOnlyDictionary{string, object})"/>):
-    ///     only NumSharp's <b>15 element types</b> and the two fixed-width string classes (<c>S</c> bytes, <c>U</c>
-    ///     Unicode — one <see cref="NPTypeCode.String"/> storage lane, see <see cref="StringDTypeMeta"/>) can back an array.
-    ///     Three consequences differ from NumPy and are intentional — (1) <b>complex64</b> (<c>'F'</c>, <c>"c8"</c>,
-    ///     <c>"complex64"</c>) is rejected with <see cref="NotSupportedException"/> (NumSharp has only complex128), as are
-    ///     structured / void / object dtypes; (2) NumSharp additionally accepts a <b>superset</b> of NumPy's
+    ///     NumSharp's 16 primitive element types and its string classes can back an array. The string classes share
+    ///     one <see cref="NPTypeCode.String"/> storage lane.
+    ///     Three consequences differ from NumPy: (1) structured, void and object dtypes raise
+    ///     <see cref="NotSupportedException"/>; (2) NumSharp additionally accepts a <b>superset</b> of NumPy's
     ///     casing — the C# / <see cref="NPTypeCode"/> PascalCase names (<c>"Int32"</c>, <c>"Single"</c>,
     ///     <c>"Boolean"</c>, <c>"SByte"</c>, <c>"Decimal"</c>, <c>"Char"</c>) that NumPy 2.4.2 rejects — as a
     ///     convenience for C# callers; (3) <c>datetime64</c>/<c>timedelta64</c> descriptors exist (parse, format,
@@ -127,6 +126,7 @@ namespace NumSharp
         /// </summary>
         internal static readonly FrozenDictionary<NPTypeCode, char> _kind_list_map = new Dictionary<NPTypeCode, char>()
         {
+            {NPTypeCode.Complex64, 'c'},
             {NPTypeCode.Complex, 'c'},
             {NPTypeCode.Boolean, '?'},
             {NPTypeCode.SByte, 'i'},
@@ -716,19 +716,18 @@ namespace NumSharp
         ///     <see cref="NPY_TYPES.NPY_LONG"/>'s <c>int64</c>, so the returned descriptor's <see cref="num"/> is always the
         ///     number asked for. <see cref="NPY_TYPES.NPY_LONGDOUBLE"/> / <see cref="NPY_TYPES.NPY_CLONGDOUBLE"/> are NumSharp's
         ///     8 / 16-byte <c>longdouble</c> / <c>clongdouble</c>. Numbers with NO NumSharp class
-        ///     (<see cref="NPY_TYPES.NPY_CFLOAT"/> complex64, <see cref="NPY_TYPES.NPY_OBJECT"/>, <see cref="NPY_TYPES.NPY_VOID"/>,
+        ///     (<see cref="NPY_TYPES.NPY_OBJECT"/>, <see cref="NPY_TYPES.NPY_VOID"/>,
         ///     the sentinels) are rejected, matching how the parser refuses a dtype NumSharp cannot represent.
         /// </summary>
         /// <param name="type_num">A NumPy type number.</param>
         /// <returns>The class's canonical instance (for the datetime pair, the generic-unit descriptor).</returns>
-        /// <exception cref="NotSupportedException">NumSharp has no class of this number (complex64, object, void, or a sentinel).</exception>
+        /// <exception cref="NotSupportedException">NumSharp has no class of this number (object, void, or a sentinel).</exception>
         public static DType From(NPY_TYPES type_num)
         {
             var meta = DTypeRegistry.FromTypeNum((int)type_num);
             if (meta == null)
                 throw new NotSupportedException(
-                    string.Create(CultureInfo.InvariantCulture, $"NumPy type number {(int)type_num} (NPY_TYPES.{type_num}) has no NumSharp dtype class: ") +
-                    "NumSharp has no complex64/object/void types, a single complex width, and no void storage.");
+                    string.Create(CultureInfo.InvariantCulture, $"NumPy type number {(int)type_num} (NPY_TYPES.{type_num}) has no NumSharp dtype class."));
             return meta.singleton;
         }
 
@@ -780,6 +779,8 @@ namespace NumSharp
         public static DType Double => DTypeRegistry.Double.singleton;
         /// <summary>The <see cref="System.Decimal"/> descriptor.</summary>
         public static DType Decimal => DTypeRegistry.Decimal.singleton;
+        /// <summary>The <see cref="NumSharp.Complex64"/> descriptor.</summary>
+        public static DType Complex64 => DTypeRegistry.Complex64.singleton;
         /// <summary>The <see cref="System.Numerics.Complex"/> (complex128) descriptor.</summary>
         public static DType Complex => DTypeRegistry.Complex128.singleton;
 
@@ -813,8 +814,8 @@ namespace NumSharp
         ///     A NumPy type number (<see cref="NPY_TYPES"/>) converts to its canonical descriptor — the fifth dtype
         ///     spelling, so <c>np.zeros(3, NPY_TYPES.NPY_DOUBLE)</c> binds the one <c>DType</c> overload like the others.
         ///     Delegates to <see cref="From(NPY_TYPES)"/>, so a number with no NumSharp class on this platform
-        ///     (e.g. <see cref="NPY_TYPES.NPY_CFLOAT"/>) throws <see cref="NotSupportedException"/> — the same
-        ///     throw-on-invalid the string conversion has (a bad <c>"complex64"</c> string). Unlike the reference-type
+        ///     (e.g. <see cref="NPY_TYPES.NPY_VOID"/>) throws <see cref="NotSupportedException"/> — the same
+        ///     throw-on-invalid the string conversion has. Unlike the reference-type
         ///     spellings there is no <see langword="null"/> case: <see cref="NPY_TYPES"/> is a value type, which is also
         ///     why it cannot meet the <c>null</c>-literal binding hazard that the <c>==(DType, string)</c> operators answer
         ///     by reading a null string as the null descriptor. The reverse direction is the <see cref="type_num"/> property (not an operator, to keep

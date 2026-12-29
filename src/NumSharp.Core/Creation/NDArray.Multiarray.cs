@@ -1200,21 +1200,20 @@ namespace NumSharp
             // through the requested descriptor (NumPy's PyArray_Pack: 300 into int8 raises).
             if (HoldsPythonObjects(array))
                 return ArrayFromPythonList(array, dtype, ndmin, order);
-            // A string dtype over a TYPED numeric C# array: the array is an ndarray of its element dtype (the house rule for
-            // typed arrays), so NumPy's np.array(arr, dtype='U') casts it — the unsized class adapted to the array
-            // (PyArray_AdaptDescriptorToArray: int32 -> <U11), each number written as its scalar's str().
-            if (Backends.Strings.NDStringStorage.IsString(dtype))
+            Type arrType = array.ResolveElementType();
+            // Typed arrays use the ndarray cast for strings and for conversions involving complex64.
+            bool complex64Cast = dtype is not null && !dtype.Equals(arrType)
+                && (arrType == typeof(Complex64) || dtype.typecode == NPTypeCode.Complex64);
+            if (Backends.Strings.NDStringStorage.IsString(dtype) || complex64Cast)
             {
-                using var numbers = np.array(array, null, 0, true, order);
-                var text = numbers.astype(dtype, copy: true, order: 'K', casting: "unsafe");
-                if (ndmin <= text.ndim)
-                    return text;
-                var raised = AtLeastNdView(text, ndmin);
-                text.Dispose();
+                using NDArray source = np.array(array, null, 0, copy: !complex64Cast, order);
+                NDArray cast = source.astype(dtype, copy: true, order: 'K', casting: "unsafe");
+                if (ndmin <= cast.ndim)
+                    return cast;
+                NDArray raised = AtLeastNdView(cast, ndmin);
+                cast.Dispose();
                 return raised;
             }
-
-            var arrType = array.ResolveElementType();
 
             // A jagged array is NumPy's nested lists: its shape is NumPy's discovery, every child checked (a ragged one is
             // the inhomogeneous-shape ValueError; Shape.ExtractShape below reads only the first child at each level, which
@@ -1529,12 +1528,13 @@ namespace NumSharp
                 case IEnumerable<float> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
                 case IEnumerable<double> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
                 case IEnumerable<decimal> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
+                case IEnumerable<Complex64> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
                 case IEnumerable<Complex> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
 
                 default:
-                    var type = a.GetType();
+                    Type type = a.GetType();
                     //is it a scalar
-                    if (type.IsPrimitive || type == typeof(decimal) || type == typeof(Half) || type == typeof(System.Numerics.Complex))
+                    if (type.IsPrimitive || a is decimal or Half or Complex64 or Complex)
                     {
                         // With a dtype, NumPy's PyArray_FromAny stores a PYTHON scalar (a C# bool, integer, float, double or
                         // Complex in the boundary map) with the dtype's setitem (PyArray_Pack): a Python int is range-checked
@@ -1609,12 +1609,14 @@ namespace NumSharp
         /// <returns>The new array, or its cast to <paramref name="dtype"/>.</returns>
         /// <exception cref="NotSupportedException"><paramref name="dtype"/> has no cast from <typeparamref name="T"/>'s
         ///     dtype.</exception>
-        /// <remarks>The array built from <paramref name="data"/> is left to the garbage collector when it is cast.</remarks>
         internal static NDArray array<T>(T[] data, DType dtype) where T : unmanaged
         {
-            var arr = new NDArray(ArraySlice.FromArray(data, true), Shape.Vector(data.Length));
+            NDArray arr = new(ArraySlice.FromArray(data, true), Shape.Vector(data.Length));
             if (dtype != null && dtype.GetTypeCode() != InfoOf<T>.NPTypeCode)
-                return arr.astype(dtype);
+            {
+                using (arr)
+                    return arr.astype(dtype);
+            }
             return arr;
         }
 
@@ -1628,12 +1630,14 @@ namespace NumSharp
         /// <returns>The new array, or its cast to <paramref name="dtype"/>.</returns>
         /// <exception cref="NotSupportedException"><paramref name="dtype"/> has no cast from <typeparamref name="T"/>'s
         ///     dtype.</exception>
-        /// <remarks>The array built from <paramref name="data"/> is left to the garbage collector when it is cast.</remarks>
         internal static NDArray array<T>(T[,] data, DType dtype) where T : unmanaged
         {
-            var arr = new NDArray(ArraySlice.FromArray(data, true), new Shape(data.GetLength(0), data.GetLength(1)));
+            NDArray arr = new(ArraySlice.FromArray(data, true), new Shape(data.GetLength(0), data.GetLength(1)));
             if (dtype != null && dtype.GetTypeCode() != InfoOf<T>.NPTypeCode)
-                return arr.astype(dtype);
+            {
+                using (arr)
+                    return arr.astype(dtype);
+            }
             return arr;
         }
 
@@ -2118,7 +2122,7 @@ namespace NumSharp
         ///     <paramref name="self"/> is the caller's own array, never a copy to dispose.</remarks>
         private static NDArray conjugate(NDArray self, NDArray @out)
         {
-            if (self.typecode == NPTypeCode.Complex)
+            if (self.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 return np.conjugate(self, @out);
 
             // PyArray_Conjugate accepts numbers only: text is "non-numeric" (NumPy's TypeError, verbatim).

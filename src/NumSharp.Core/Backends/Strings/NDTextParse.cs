@@ -160,7 +160,7 @@ namespace NumSharp.Backends.Strings
             NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.UInt32 or NPTypeCode.UInt64 or NPTypeCode.Char => Family.Unsigned,
             NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double => Family.Float,
             NPTypeCode.Decimal => Family.Decimal,
-            NPTypeCode.Complex => Family.Complex,
+            NPTypeCode.Complex64 or NPTypeCode.Complex => Family.Complex,
             _ => throw new NotSupportedException($"{target} is not a parse target."),
         };
 

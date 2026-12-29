@@ -234,42 +234,13 @@ namespace NumSharp.Tests.Fuzz
             var empty = Array.Empty<BitDiff.Diff>();
             string at = slot == null ? "" : $" {slot}";
 
-            // NumPy can produce a dtype NumSharp has no NPTypeCode for — complex64, from an fft over
-            // a float32/float16 input (NumSharp promotes to double and returns complex128). That
-            // unnameable dtype IS the divergence: route it as a Dtype difference for the registry to
-            // excuse, exactly as a mappable dtype mismatch would be. No other tier records an
-            // unmappable dtype (verified), so this only fires for the fft float32/float16 cells.
             NPTypeCode tc;
             try { tc = FuzzCorpus.DtypeToTC(exp.Dtype); }
-            catch (NotSupportedException) when ((OpRegistry.IsPolynomialOp(c.Op) || IsGeevOp(c.Op)) && exp.Dtype == "complex64")
-            {
-                // np.linalg.eig / eigvals of a float32 operand are complex64 in NumPy 2.5 (always complex: geev in double,
-                // then astype(complex64)); NumSharp rounds each component to float32 and keeps complex128, so the same
-                // value check holds them to NumPy's complex64 values exactly.
-                // numpy.polynomial makes complex64 values under NEP 50 (a float16/float32 value meeting a Python
-                // complex, or a complex64 NumPy scalar meeting a narrow value): complex64 SCALARS in its scalar code and
-                // complex64 ARRAY loops in mapdomain's `off + scl*x`. NumSharp emulates both in float32 exactly (the
-                // scalar engine; the mapdomain complex64 kernels) and carries the value in its one complex dtype,
-                // complex128 (#569). The generator records exactly those results, so the VALUES must match NumPy's:
-                // up-cast NumPy's complex64 (exact) and compare, NaN tokenized as for every binary op. The polynomial
-                // tiers take no registry excuse, so this is the one documented divergence they report — dtype-only,
-                // never a value.
-                if (result.typecode == NPTypeCode.Complex && Complex64ValuesMatch(exp, result))
-                    Bump(documented, "complex64 result carried as complex128 (#569: no complex64 dtype; values exact)");
-                else
-                    failures.Add($"{c.Id} [{c.Layout}]{at}: NumPy complex64 result, NumSharp {result.typecode}{result.Shape}: " +
-                                 "VALUES diverge after up-cast (not dtype-only)");
-                return;
-            }
             catch (NotSupportedException)
             {
                 var dr = MisalignedRegistry.Classify(c, DivergenceKind.Dtype, null, null, default, empty);
                 if (dr == null)
                     failures.Add($"{c.Id} [{c.Layout}]{at}: NumPy dtype '{exp.Dtype}' has no NumSharp analog");
-                // F1 excuses the complex64 dtype — but the VALUES must still be bit-exact (the divergence
-                // is dtype-ONLY, not a compute gap). Up-cast NumPy's complex64 and bit-compare.
-                else if (IsFftFloatCell(c, exp, result) && !FftFloatValuesMatch(exp, result))
-                    failures.Add($"{c.Id} [{c.Layout}]{at}: fft {exp.Dtype} VALUES diverge from NumPy after up-cast (not dtype-only)");
                 else Bump(documented, dr);
                 return;
             }
@@ -277,13 +248,18 @@ namespace NumSharp.Tests.Fuzz
             // NEP50: result dtype must match NumPy exactly (the headline promotion failure).
             if (result.typecode != tc)
             {
+                if (tc == NPTypeCode.Complex64 && result.typecode == NPTypeCode.Complex &&
+                    (OpRegistry.IsPolynomialOp(c.Op) || IsGeevOp(c.Op)))
+                {
+                    if (Complex64ValuesMatch(exp, result))
+                        Bump(documented, "complex64 result stored as complex128 in polynomial or eigenvalue code; values exact");
+                    else
+                        failures.Add($"{c.Id} [{c.Layout}]{at}: NumPy complex64 values diverge after up-cast");
+                    return;
+                }
                 var reason = MisalignedRegistry.Classify(c, DivergenceKind.Dtype, null, null, tc, empty);
                 if (reason == null)
                     failures.Add($"{c.Id} [{c.Layout}]{at}: result dtype {result.typecode} != NumPy {exp.Dtype}");
-                // As above (irfft/hfft returning float64 where NumPy returns float32/float16): the excused
-                // dtype divergence must still carry bit-exact values.
-                else if (IsFftFloatCell(c, exp, result) && !FftFloatValuesMatch(exp, result))
-                    failures.Add($"{c.Id} [{c.Layout}]{at}: fft {exp.Dtype} VALUES diverge from NumPy after up-cast (not dtype-only)");
                 else Bump(documented, reason);
                 return;
             }
@@ -378,48 +354,6 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="op">The case's op key.</param>
         /// <returns>True for <c>eig</c> and <c>eigvals</c>.</returns>
         private static bool IsGeevOp(string op) => op is "eig" or "eigvals";
-
-        /// <summary>
-        ///     An fft transform cell where NumSharp promoted the result (complex128/float64) because it
-        ///     has no complex64 dtype, while NumPy returned complex64/float32/float16 — the F1 divergence.
-        ///     Helpers (fftfreq/rfftfreq/fftshift/ifftshift) never promote, so they are excluded.
-        /// </summary>
-        private static bool IsFftFloatCell(FuzzCorpus.Case c, FuzzCorpus.Expected exp, NDArray result)
-            => c.Op.Contains("fft") && !c.Op.Contains("freq") && !c.Op.Contains("shift")
-               && (exp.Dtype == "complex64" || exp.Dtype == "float32" || exp.Dtype == "float16")
-               && (result.typecode == NPTypeCode.Complex || result.typecode == NPTypeCode.Double);
-
-        /// <summary>
-        ///     Verify the fft float32/float16 VALUES are bit-identical to NumPy despite the dtype
-        ///     divergence: up-cast NumPy's complex64/float32/float16 result bytes to NumSharp's
-        ///     complex128/float64 precision (an exact widening) and bit-compare. True == dtype-only.
-        /// </summary>
-        private static bool FftFloatValuesMatch(FuzzCorpus.Expected exp, NDArray result)
-        {
-            byte[] want = FuzzCorpus.FromHex(exp.Buffer);   // NumPy complex64 / float32 / float16
-            byte[] got = FuzzCorpus.ResultBytes(result);    // NumSharp complex128 / float64
-            byte[] up;
-            switch (exp.Dtype)
-            {
-                case "complex64":                            // 2 float32 -> 2 float64 per element
-                case "float32":                              // float32 -> float64
-                    up = new byte[want.Length * 2];
-                    for (int i = 0; i + 4 <= want.Length; i += 4)
-                        BitConverter.GetBytes((double)BitConverter.ToSingle(want, i)).CopyTo(up, i * 2);
-                    break;
-                case "float16":                              // float16 -> float64
-                    up = new byte[want.Length * 4];
-                    for (int i = 0; i + 2 <= want.Length; i += 2)
-                        BitConverter.GetBytes((double)BitConverter.Int16BitsToHalf(BitConverter.ToInt16(want, i))).CopyTo(up, i * 4);
-                    break;
-                default:
-                    return false;
-            }
-            if (up.Length != got.Length) return false;
-            for (int i = 0; i < up.Length; i++)
-                if (up[i] != got[i]) return false;
-            return true;
-        }
 
         /// <summary>
         ///     Whether NumSharp's complex128 <paramref name="result"/> holds exactly NumPy's complex64 values: the

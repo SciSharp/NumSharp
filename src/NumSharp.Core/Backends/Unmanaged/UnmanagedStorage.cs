@@ -60,6 +60,7 @@ namespace NumSharp.Backends
             [FieldOffset(0)] public ArraySlice<float> Single;
             [FieldOffset(0)] public ArraySlice<decimal> Decimal;
             [FieldOffset(0)] public ArraySlice<System.Numerics.Complex> Complex;
+            [FieldOffset(0)] public ArraySlice<Complex64> Complex64;
         }
 
         private TypedSlices _slices;
@@ -1147,6 +1148,13 @@ namespace NumSharp.Backends
                     Count = _slices.Complex.Count;
                     break;
                 }
+                case NPTypeCode.Complex64:
+                {
+                    InternalArray = _slices.Complex64 = ArraySlice.FromArray((Complex64[])array);
+                    Address = (byte*)_slices.Complex64.Address;
+                    Count = _slices.Complex64.Count;
+                    break;
+                }
 
                 default:
                     throw new NotSupportedException();
@@ -1292,6 +1300,13 @@ namespace NumSharp.Backends
                     InternalArray = _slices.Complex = (ArraySlice<System.Numerics.Complex>)array;
                     Address = (byte*)_slices.Complex.Address;
                     Count = _slices.Complex.Count;
+                    break;
+                }
+                case NPTypeCode.Complex64:
+                {
+                    InternalArray = _slices.Complex64 = (ArraySlice<Complex64>)array;
+                    Address = (byte*)_slices.Complex64.Address;
+                    Count = _slices.Complex64.Count;
                     break;
                 }
 
@@ -1862,6 +1877,11 @@ namespace NumSharp.Backends
                     CopyTo<System.Numerics.Complex>((System.Numerics.Complex*)address);
                     break;
                 }
+                case NPTypeCode.Complex64:
+                {
+                    CopyTo((Complex64*)address);
+                    break;
+                }
 
                 default:
                     throw new NotSupportedException();
@@ -1992,6 +2012,11 @@ namespace NumSharp.Backends
                 case NPTypeCode.Complex:
                 {
                     CopyTo<System.Numerics.Complex>((System.Numerics.Complex*)block.Address);
+                    break;
+                }
+                case NPTypeCode.Complex64:
+                {
+                    CopyTo((Complex64*)block.Address);
                     break;
                 }
 

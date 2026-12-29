@@ -44,7 +44,7 @@ namespace NumSharp.Tests.Documentation
             np.issubdtype(NDScalarType.PyBool, NDScalarType.PyInt).Should().BeFalse();
             np.issubdtype(np.complex64, np.complexfloating).Should().BeTrue();
             np.finfo(np.complex64).dtype.Should().Be(np.float32);
-            new Action(() => np.dtype(np.complex64)).Should().Throw<NotSupportedException>();
+            np.dtype(np.complex64).Should().BeSameAs(DType.Complex64);
         }
 
         /// <summary>The page's rules: an abstract class is not a dtype, a string is a dtype string, isdtype compares identity, a C# value is a scalar.</summary>

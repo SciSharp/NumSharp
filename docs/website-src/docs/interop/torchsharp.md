@@ -176,7 +176,7 @@ Where the bridge differs from `t.numpy()`:
   of autograd - and Copy gives an independent array.
 - **An expanded tensor is a read-only broadcast view**, NumPy's rule for stride-0 lanes: NumSharp marks every broadcast
   read-only, whoever made it.
-- **NumSharp has no complex64 or bfloat16**, so those widen, exactly: complex64's float pairs become complex128, and
+- **The TorchSharp bridge widens complex64 and bfloat16 on import:** complex64's float pairs become complex128, and
   bfloat16's 16 bits move into the top half of a float32. The values are the tensor's, bit for bit.
 - **Auto never copies twice.** The private CPU copy of a CUDA tensor, or the resolved copy of a conjugated one, is itself
   viewed rather than copied again; Copy always returns an owning, C-contiguous array.
@@ -229,7 +229,7 @@ using NDArray wdv = wd.AsNDArray();                       // writeable: autograd
 
 An explicit `dtype` on `AsTensor` / `ToTensor` converts through NumSharp's `np.copyto` and its `casting` check, so the
 ten shared dtypes are the targets. The default rule is `"same_kind"`: float64 to float32 is allowed, float64 to int32
-throws NumPy's `InvalidCastException`, and `casting: "unsafe"` allows it. BFloat16 and complex64 are not targets NumSharp
+throws NumPy's `InvalidCastException`, and `casting: "unsafe"` allows it. BFloat16 and complex64 are not targets the TorchSharp bridge
 can write: cross the array as it is and convert on the torch side (`t.to_type(ScalarType.BFloat16)`).
 
 ```csharp

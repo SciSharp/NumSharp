@@ -21,7 +21,7 @@ namespace NumSharp
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">A pre-allocated real output that irfft writes and returns (NumPy 2.5; 2.4 ignored it), or
         ///     null.</param>
-        /// <returns>The real result, float64 (<paramref name="out"/> itself when given); a plain array for a
+        /// <returns>The real result (<paramref name="out"/> itself when given); a plain array for a
         ///     <c>numpy.matrix</c> or <c>numpy.char.chararray</c> operand too.</returns>
         /// <exception cref="ValueError">A length below 1, or an unknown <paramref name="norm"/> (the inverse
         ///     transforms' text).</exception>
@@ -53,14 +53,14 @@ namespace NumSharp
         /// <param name="axis">Axis over which to compute the inverse FFT (default the last axis).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output (threaded into rfft and the conjugate).</param>
-        /// <returns>The conjugated half spectrum, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex conjugated half spectrum (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError">A length below 1, an unknown <paramref name="norm"/>, or an
         ///     <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="TypeError">A complex input (rfft's refusal).</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype complex128 cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.fft.ihfft.html

@@ -656,6 +656,8 @@ namespace NumSharp.Backends.Printing
                     return new FloatingFormat(reduced, FloatKind.Double, 15, opts, opts.sign);
                 case NPTypeCode.Decimal:
                     return new FloatingFormat(reduced, FloatKind.Double, 15, opts, opts.sign);
+                case NPTypeCode.Complex64:
+                    return new ComplexFloatingFormat(reduced, opts, opts.sign, single: true);
                 case NPTypeCode.Complex:
                     return new ComplexFloatingFormat(reduced, opts, opts.sign);
                 // NumPy's 'numpystr' formatter: repr() of each str / bytes scalar, never padded.
@@ -778,6 +780,7 @@ namespace NumSharp.Backends.Printing
                 NPTypeCode.String => Strings.NDPyObject.Repr(value),
                 NPTypeCode.Half => PythonFloatRepr((double)(Half)value, FloatKind.Double),
                 NPTypeCode.Single => PythonFloatRepr((double)(float)value, FloatKind.Double),
+                NPTypeCode.Complex64 => PythonComplexRepr((Complex)(Complex64)value),
                 _ => ScalarStr(value, _tc),
             };
         }
@@ -807,6 +810,8 @@ namespace NumSharp.Backends.Printing
                     return PythonFloatRepr(value, FloatKind.Double);
                 case NPTypeCode.Decimal:
                     return PythonFloatRepr((double)(decimal)value, FloatKind.Double);
+                case NPTypeCode.Complex64:
+                    return PythonComplexRepr((Complex64)value, single: true);
                 case NPTypeCode.Complex:
                     return PythonComplexRepr((Complex)value);
                 // str() of NumPy's string scalars: np.str_ prints its text raw (no quotes, no escapes); np.bytes_ has no
@@ -864,30 +869,30 @@ namespace NumSharp.Backends.Printing
 
         // str() of a 0d complex array, matching Python's complex repr "(a+bj)". Internal: numpy.polynomial's error texts
         // (PolyIndexArgument.Format) interpolate a Python complex with the same repr.
-        internal static string PythonComplexRepr(Complex c)
+        internal static string PythonComplexRepr(Complex c, bool single = false)
         {
             // Pure-imaginary form when the real part is +0.0: just "<imag>j" carrying the imaginary's
             // OWN sign (no forced '+'). Python: str(0j)='0j', str(1j)='1j', str(-1j)='-1j', str(0-0j)='-0j'.
             // A negative-zero real (-0.0) is NOT this case — it falls through to the parenthesized form
             // ("(-0+0j)"), matching CPython's complex_repr.
             if (c.Real == 0.0 && !double.IsNegative(c.Real))
-                return PythonFloatPart(c.Imaginary) + "j";
+                return PythonFloatPart(c.Imaginary, single) + "j";
 
             // Parenthesized "(a±bj)": the imaginary part always carries an explicit sign.
-            string im = PythonFloatPart(c.Imaginary);
+            string im = PythonFloatPart(c.Imaginary, single);
             if (!(im.StartsWith("-") || im.StartsWith("+")))
                 im = "+" + im;
 
-            return "(" + PythonFloatPart(c.Real) + im + "j)";
+            return "(" + PythonFloatPart(c.Real, single) + im + "j)";
         }
 
         // float repr used inside a complex: like Python's, integers drop the ".0".
-        private static string PythonFloatPart(double d)
+        private static string PythonFloatPart(double d, bool single)
         {
             if (double.IsNaN(d)) return "nan";
             if (double.IsPositiveInfinity(d)) return "inf";
             if (double.IsNegativeInfinity(d)) return "-inf";
-            string s = PythonFloatRepr(d, FloatKind.Double);
+            string s = single ? PythonFloatRepr((float)d, FloatKind.Single) : PythonFloatRepr(d, FloatKind.Double);
             if (s.EndsWith(".0"))
                 s = s.Substring(0, s.Length - 2);
             return s;

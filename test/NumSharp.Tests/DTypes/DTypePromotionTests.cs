@@ -292,13 +292,10 @@ namespace NumSharp.Tests.DTypes
         }
 
         [TestMethod]
-        [Misaligned]
-        public void ResultType_WeakComplexWithFloat32_IsComplex128()
+        public void ResultType_WeakComplexWithHalfOrFloat32_IsComplex64()
         {
-            // NumPy: result_type(float32, 1j) is complex64 and result_type(float16, 1j) is complex64. NumSharp has a single
-            // complex width (System.Numerics.Complex), so both collapse onto complex128 — the same collapse np.dtype('c8') documents.
-            np.result_type(np.dtype("f4"), Complex.ImaginaryOne).name.Should().Be("complex128");
-            np.result_type(np.dtype("f2"), Complex.ImaginaryOne).name.Should().Be("complex128");
+            np.result_type(np.dtype("f4"), Complex.ImaginaryOne).Should().BeSameAs(DType.Complex64);
+            np.result_type(np.dtype("f2"), Complex.ImaginaryOne).Should().BeSameAs(DType.Complex64);
         }
 
         // ---- the class-level engine ------------------------------------------------------------------------------------
@@ -315,7 +312,7 @@ namespace NumSharp.Tests.DTypes
             DTypePromotion.CommonDType(DTypeRegistry.PyFloat, np.dtypes.Int8DType).Should().BeSameAs(np.dtypes.Float64DType);
             DTypePromotion.CommonDType(DTypeRegistry.PyFloat, DTypeRegistry.PyLong).Should().BeSameAs(DTypeRegistry.PyFloat);
             DTypePromotion.CommonDType(DTypeRegistry.PyComplex, DTypeRegistry.PyFloat).Should().BeSameAs(DTypeRegistry.PyComplex);
-            DTypePromotion.CommonDType(np.dtypes.Float32DType, DTypeRegistry.PyComplex).Should().BeSameAs(np.dtypes.Complex128DType);
+            DTypePromotion.CommonDType(np.dtypes.Float32DType, DTypeRegistry.PyComplex).Should().BeSameAs(np.dtypes.Complex64DType);
             Action act = () => DTypePromotion.CommonDType(np.dtypes.DateTime64DType, np.dtypes.Float64DType);
             act.Should().Throw<DTypePromotionError>();
             // NotImplemented in both directions is null at the slot level

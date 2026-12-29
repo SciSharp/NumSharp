@@ -99,6 +99,8 @@ namespace NumSharp.Backends.Kernels
         public static CastKernel TryGetCastKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Enabled) return null;
+            if (srcType == NPTypeCode.Complex64 || dstType == NPTypeCode.Complex64)
+                return TryGetComplex64CastKernel(srcType, dstType);
             // Boolean SOURCE: a bool's numeric value is exactly 0 or 1, never its raw storage byte. The
             // SIMD subword/widen/xToHalf paths below reinterpret the byte, which corrupts bool buffers
             // holding non-0/1 bytes (np.frombuffer is a zero-copy VIEW; interop wraps foreign buffers) —
@@ -180,6 +182,7 @@ namespace NumSharp.Backends.Kernels
         public static unsafe StridedCastKernel TryGetStridedCastKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Enabled) return null;
+            if (srcType == NPTypeCode.Complex64 || dstType == NPTypeCode.Complex64) return null;
             // Only the dedicated Boolean kernel normalizes noncanonical storage bytes.
             if (srcType == NPTypeCode.Boolean)
                 return dstType == NPTypeCode.Half ? StridedBoolToHalf : null;

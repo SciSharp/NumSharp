@@ -381,66 +381,20 @@ public class AuditV2_NDArrayCreation
     }
 
     // -----------------------------------------------------------------------
-    // T1.54 — np.frombuffer('F' / 'c8' / 'complex64') silently widens to
-    //   complex128.
-    //   File: src/NumSharp.Core/Creation/np.frombuffer.cs:720
-    //         (ParseDtypeString)
-    //
-    //   The comment at line 717-719 acknowledges: "NumSharp only ships
-    //   complex128. 'c8'/'F' (single-precision complex) map to complex128
-    //   rather than throwing so the round-trip still works on the common
-    //   path; the storage widens but values are exact."
-    //
-    //   This is inconsistent with np.dtype.cs which explicitly REJECTS
-    //   'F' / 'c8' / 'complex64' via _unsupported_numpy_codes. The two
-    //   surfaces disagree.
-    //
-    //   Worse: feeding genuine complex64 bytes (8 bytes per element) to
-    //   frombuffer('c8') hits the "buffer size must be a multiple of
-    //   element size" check (16 bytes), because the reader expects
-    //   complex128.
+    // T1.54 — np.frombuffer preserves both float32 components and the element count.
     // -----------------------------------------------------------------------
     [TestMethod]
-    public void T1_54_FromBuffer_c8_AlignsWith_npDtype_AndRejects()
+    [DataRow("c8")]
+    [DataRow("F")]
+    [DataRow("complex64")]
+    public void T1_54_FromBuffer_ReadsEightByteComplexElements(string dtype)
     {
-        // 16 bytes — accepted as Complex128 today. Should be rejected (c8 = complex64).
-        var bytes = new byte[16];
-
-        // np.dtype("c8") raises NotSupportedException — keep that contract.
-        // np.frombuffer should not silently widen it to Complex128.
-        Action c8 = () => np.frombuffer(bytes, "c8");
-        c8.Should().Throw<NotSupportedException>(
-            "'c8' (complex64) is not a NumSharp dtype; frombuffer must be consistent with np.dtype()");
-    }
-
-    [TestMethod]
-    public void T1_54_FromBuffer_F_AlignsWith_npDtype_AndRejects()
-    {
-        // 16 bytes — accepted as Complex128 today. Should be rejected ('F' = complex64).
-        var bytes = new byte[16];
-
-        Action f = () => np.frombuffer(bytes, "F");
-        f.Should().Throw<NotSupportedException>(
-            "'F' (complex64 typechar) is not a NumSharp dtype; frombuffer must be consistent with np.dtype()");
-    }
-
-    [TestMethod]
-    public void T1_54_FromBuffer_c8_RealBytes_AreSilentlyWidened()
-    {
-        // Build 16 bytes that, if interpreted as complex64 (2 floats), encode
-        // 1.0 + 2.0i — under the OLD behavior np.frombuffer read them as a single
-        // complex128 (2 doubles), silently halving the element count (2 -> 1) and
-        // turning the float bit pattern into garbage.
-        var floats = new float[] { 1.0f, 2.0f, 3.0f, 4.0f };
-        var bytes = new byte[floats.Length * 4]; // 16 bytes (genuine complex64 array of length 2)
+        float[] floats = { 1f, 2f, 3f, 4f };
+        byte[] bytes = new byte[floats.Length * sizeof(float)];
         Buffer.BlockCopy(floats, 0, bytes, 0, bytes.Length);
-
-        // Resolution (see the two sibling *_AndRejects tests): frombuffer now REJECTS 'c8'
-        // (complex64) to stay consistent with np.dtype(), rather than silently reinterpreting
-        // the buffer as complex128. This is the "this call should throw" branch the audit noted.
-        Action c8 = () => np.frombuffer(bytes, "c8");
-        c8.Should().Throw<NotSupportedException>(
-            "'c8' (complex64) is not a NumSharp dtype; frombuffer must not silently widen it to complex128");
+        using NDArray array = np.frombuffer(bytes, dtype);
+        array.dtype.Should().BeSameAs(np.dtype(dtype));
+        array.ToArray<Complex64>().Should().Equal(new Complex64(1, 2), new Complex64(3, 4));
     }
 
     // -----------------------------------------------------------------------

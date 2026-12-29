@@ -71,6 +71,8 @@ namespace NumSharp.Tests.Fuzz
                     Half v = BitConverter.ToHalf(b, off);
                     return Half.IsNaN(v) && !nanBitExact ? "NaN" : Hex(b, off, 2);
                 }
+                case NPTypeCode.Complex64:
+                    return Token(b, off, NPTypeCode.Single, nanBitExact) + ":" + Token(b, off + 4, NPTypeCode.Single, nanBitExact);
                 case NPTypeCode.Complex:
                 {
                     double re = BitConverter.ToDouble(b, off);
@@ -117,6 +119,9 @@ namespace NumSharp.Tests.Fuzz
                     return UlpSingle(BitConverter.ToSingle(exp, index * 4), BitConverter.ToSingle(act, index * 4)) <= maxUlp;
                 case NPTypeCode.Half:
                     return UlpHalf(BitConverter.ToHalf(exp, index * 2), BitConverter.ToHalf(act, index * 2)) <= maxUlp;
+                case NPTypeCode.Complex64:
+                    return WithinUlp(exp, act, index * 2, NPTypeCode.Single, maxUlp)
+                        && WithinUlp(exp, act, index * 2 + 1, NPTypeCode.Single, maxUlp);
                 case NPTypeCode.Complex:
                 {
                     int o = index * 16;
@@ -148,6 +153,9 @@ namespace NumSharp.Tests.Fuzz
                     return UlpSingle(BitConverter.ToSingle(a, index * 4), BitConverter.ToSingle(b, index * 4));
                 case NPTypeCode.Half:
                     return UlpHalf(BitConverter.ToHalf(a, index * 2), BitConverter.ToHalf(b, index * 2));
+                case NPTypeCode.Complex64:
+                    return Math.Max(UlpDistance(a, b, index * 2, NPTypeCode.Single),
+                        UlpDistance(a, b, index * 2 + 1, NPTypeCode.Single));
                 case NPTypeCode.Complex:
                 {
                     int o = index * 16;

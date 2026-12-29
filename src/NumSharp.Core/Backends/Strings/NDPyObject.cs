@@ -688,6 +688,12 @@ namespace NumSharp.Backends.Strings
                     // NumSharp's decimal prints as the float64 scalar it converts to (ArrayFormatter.ScalarStr's rule).
                     text = FormatFloat(Converts.ToDouble(m), FloatKind.Double);
                     return true;
+                case Complex64 z:
+                {
+                    Span<char> buf = stackalloc char[NDTextFormat.MaxTextLength];
+                    text = buf.Slice(0, NDTextFormat.FormatComplex(z, buf, FloatKind.Single)).ToString();
+                    return true;
+                }
                 case Complex z:
                 {
                     Span<char> buf = stackalloc char[NDTextFormat.MaxTextLength];
