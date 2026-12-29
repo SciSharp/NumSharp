@@ -2389,9 +2389,36 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_dlpack():
+    class CapsuleProducer:
+        def __init__(self, array):
+            self.array = array
+
+        def __dlpack__(self, **kwargs):
+            return self.array.__dlpack__()
+
+    for dt in ALL13:
+        data = values((3, 4), dt, seed=2)
+        for layout, desc in kinds_of(data, ["c", "f", "reversed", "strided_neg", "bcast_offset", "readonly"]):
+            for copy in (None, False, True):
+                emit("dlpack", "from_dlpack", f"{dt}:{layout}:{copy}", [desc], {"copy": copy}, "array",
+                     lambda ops: np.from_dlpack(ops[0], copy=copy))
+            emit("dlpack", "ndarray.__dlpack__", f"{dt}:{layout}", [desc], {}, "array",
+                 lambda ops: np.from_dlpack(CapsuleProducer(ops[0])))
+    _, desc = operand(np.array(1, dtype=np.int64), "c")
+    emit("dlpack", "ndarray.__dlpack_device__", "cpu", [desc], {}, "text",
+         lambda ops: repr(ops[0].__dlpack_device__()))
+
+    for dtype, layout in (("float32", "f"), ("bool", "reversed"), ("uint16", "empty"), ("complex128", "c")):
+        data = np.arange(6).reshape(2, 3).astype(dtype)
+        _, desc = operand(data, layout)
+        emit("dlpack", "ndarray.__dlpack_device__", f"{dtype}:{layout}", [desc], {}, "text",
+             lambda ops: repr(ops[0].__dlpack_device__()))
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7]
+            gen_batch7, gen_dlpack]
 
 
 def write_jsonl(path, cases):

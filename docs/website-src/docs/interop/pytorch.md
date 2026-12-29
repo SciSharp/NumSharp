@@ -339,7 +339,7 @@ package's data protocol:
 | PyTorch CPU tensors | built-in adapter → ordinary `AsNDArray` / `ToNDArray`; `TorchInterop` aliases remain | zero-copy view or explicit copy according to the ordinary bridge verb |
 | Pandas `DataFrame` / `Series` / `Index` / extension arrays | built-in adapter → ordinary `AsNDArray` / `ToNDArray`; see the [Pandas page](pandas.md) | verified view or explicit/Auto copy according to Pandas storage |
 | polars/OpenCV APIs accepting NumPy | pass `nd.ToNumpy()` | library may retain, view, or copy according to its own API |
-| GPU/device arrays (PyTorch CUDA, CuPy, JAX, TensorFlow) | device-specific transfer or DLPack | NumSharp currently has no device-memory/DLPack object; a CPU crossing copies |
+| GPU/device arrays (PyTorch CUDA, CuPy, JAX, TensorFlow) | transfer to CPU before exchanging | the device-to-CPU transfer copies. DLPack exchanges CPU storage |
 
 See [Any library via `np.frombuffer`](np-frombuffer.md) for the PEP 3118 consumer route and
 [Python & numpy](pythonnet-numpy.md) for the general four-verb/lifetime contract.

@@ -342,6 +342,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             "__bool__": ("alias", "op_Explicit"), "__str__": ("alias", "ToString"), "__repr__": ("alias", "ToString"),
             "__getitem__": ("exact", "__getitem__"), "__setitem__": ("exact", "__setitem__"),
             "__len__": ("exact", "__len__"), "__iter__": ("exact", "__iter__"), "__contains__": ("exact", "__contains__"),
+            "__dlpack__": ("exact", "__dlpack__"), "__dlpack_device__": ("exact", "__dlpack_device__"),
         }
         for name, (availability, member) in expected.items():
             row = self.by_id[f"numpy.ndarray.{name}"]
@@ -351,7 +352,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["numsharp_source_paths"], name)
             self.assertEqual("ndarray", row["surface"], name)
         for name in ("__iadd__", "__imul__", "__itruediv__", "__floordiv__", "__pow__", "__matmul__", "__abs__",
-                     "__index__", "__divmod__", "__array__", "__array_interface__", "__dlpack__", "__copy__"):
+                     "__index__", "__divmod__", "__array__", "__array_interface__", "__copy__"):
             self.assertEqual("missing", self.by_id[f"numpy.ndarray.{name}"]["status"], name)
         # A protocol NumPy fills only to refuse, and one NumPy declares absent.
         self.assertEqual("not_applicable", self.by_id["numpy.ndarray.__delitem__"]["applicability"])

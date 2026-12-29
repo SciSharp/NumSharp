@@ -523,6 +523,7 @@ namespace NumSharp.Tests.Fuzz
             // buffer it allocates through the pool like np.empty and is not a bypass.
             ["ndarray"] = "by design — a result over a caller's buffer is a zero-copy view of it; no allocation occurs",
             ["fromfile"] = "by design — result constructed from the parsed managed array (no native alloc)",
+            ["np.from_dlpack"] = "by design: the result borrows the producer's buffer until the last view releases it",
             ["loadtxt"] = "by design — result constructed from the parsed managed array (no native alloc)",
         };
 

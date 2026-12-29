@@ -1398,9 +1398,15 @@ namespace NumSharp.Backends.Unmanaged
                         Pooling.SizeBucketedBufferPool.AccountForeignRelease(_bytesCount);
                         return;
                     case AllocationType.External:
-                        _dispose();
-                        if (_bytesCount > 0)
-                            GC.RemoveMemoryPressure(_bytesCount);
+                        try
+                        {
+                            _dispose();
+                        }
+                        finally
+                        {
+                            if (_bytesCount > 0)
+                                GC.RemoveMemoryPressure(_bytesCount);
+                        }
                         return;
                     case AllocationType.GCHandle:
                         _gcHandle.Free();

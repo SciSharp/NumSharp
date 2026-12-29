@@ -46,6 +46,13 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "from_dlpack":
+                    return np.from_dlpack(ops[0], copy: p["copy"].ValueKind == JsonValueKind.Null ? null : p["copy"].GetBoolean());
+                case "ndarray.__dlpack__":
+                {
+                    using NumSharp.Interop.DLPackCapsule capsule = ops[0].__dlpack__();
+                    return np.from_dlpack(capsule);
+                }
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -258,6 +265,7 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ndarray.__dlpack_device__": return ops[0].__dlpack_device__().ToString();
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),
