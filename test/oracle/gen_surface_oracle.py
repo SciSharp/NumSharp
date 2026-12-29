@@ -3052,12 +3052,43 @@ def gen_ufunc_outer_methods():
                    for slot in (expected if name == "divmod" else (expected,))]
         check(name, "masked_out", [left, right, *outputs, mask], out=True, mask=True)
 
+def gen_ufunc_nan_extrema_methods():
+    def check(ufunc, method, label, descs, **params):
+        def call(ops):
+            kw = {key: value for key, value in params.items() if key not in ("indices", "mask")}
+            if params.get("mask"):
+                kw["where"] = ops[1]
+            args = (ops[0], params["indices"]) if method == "reduceat" else (ops[0],)
+            return getattr(ufunc, method)(*args, **kw)
+
+        emit("ufunc_nan_extrema", f"ufunc.{ufunc.__name__}.{method}", label, descs, params, "array", call)
+
+    for ufunc in (np.fmax, np.fmin):
+        for dtype in ("bool", "int8", "uint64", "float16", "float32", "float64", "complex128"):
+            if dtype in ("float16", "float32", "float64", "complex128"):
+                data = np.array([[np.nan, 2, np.nan, -1], [np.nan, np.nan, 4, 0],
+                                 [np.nan, np.nan, np.nan, np.nan]], dtype=dtype)
+            else:
+                data = values((3, 4), dtype, seed=1)
+            for layout, desc in kinds_of(data, ["c", "f", "strided_neg", "bcast_offset"]):
+                tag = f"{dtype}:{layout}"
+                check(ufunc, "reduce", tag, [desc], axis=1)
+                check(ufunc, "accumulate", tag, [desc], axis=-1)
+                check(ufunc, "reduceat", tag, [desc], axis=(1,), indices=[0, 2, 2, 1])
+        mask = operand(np.array([True, False, True, False]), "c")[1]
+        check(ufunc, "reduce", "seeded_mask", [desc, mask], axis=1, dtype="float32", initial=3, mask=True)
+        check(ufunc, "reduce", "unseeded_mask", [desc, mask], axis=1, mask=True)
+        empty = operand(np.empty((0, 4), dtype="float32"), "c")[1]
+        check(ufunc, "reduce", "empty", [empty], axis=0)
+        check(ufunc, "accumulate", "empty", [empty], axis=0)
+        check(ufunc, "reduceat", "empty", [empty], axis=0, indices=[])
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
-            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods]
+            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods]
 
 
 def write_jsonl(path, cases):

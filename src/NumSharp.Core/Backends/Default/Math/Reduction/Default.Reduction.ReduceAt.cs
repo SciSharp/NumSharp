@@ -24,6 +24,8 @@ namespace NumSharp.Backends
                 BinaryOp.Multiply => "multiply",
                 BinaryOp.Maximum => "maximum",
                 BinaryOp.Minimum => "minimum",
+                BinaryOp.FMax => "fmax",
+                BinaryOp.FMin => "fmin",
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
             long axisLength = array.Shape.dimensions[ax];
@@ -40,7 +42,7 @@ namespace NumSharp.Backends
             NDArray result = loop.GetTypeCode() switch
             {
                 NPTypeCode.Boolean => RunReduceAt(array, starts, ax, loop, @out,
-                    NumPyMinMaxLoops.Bool(operation is BinaryOp.Add or BinaryOp.Maximum).Reduce),
+                    NumPyMinMaxLoops.Bool(operation is BinaryOp.Add or BinaryOp.Maximum or BinaryOp.FMax).Reduce),
                 NPTypeCode.Byte => RunIntegerReduceAt<byte>(array, starts, ax, loop, @out, operation),
                 NPTypeCode.SByte => RunIntegerReduceAt<sbyte>(array, starts, ax, loop, @out, operation),
                 NPTypeCode.Int16 => RunIntegerReduceAt<short>(array, starts, ax, loop, @out, operation),
@@ -54,6 +56,8 @@ namespace NumSharp.Backends
                     BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Half().Reduce),
                     BinaryOp.Multiply => RunReduceAt(array, starts, ax, loop, @out, NumPyMultiplyLoops.Half().Reduce),
                     BinaryOp.Maximum => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<Half, HalfMaxRule>().Reduce),
+                    BinaryOp.FMax => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<Half, HalfFMaxRule>().Reduce),
+                    BinaryOp.FMin => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<Half, HalfFMinRule>().Reduce),
                     _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<Half, HalfMinRule>().Reduce)
                 },
                 NPTypeCode.Single => RunFloatingReduceAt(array, starts, ax, loop, @out, operation, NumPyAddLoops.Single()),
@@ -62,7 +66,7 @@ namespace NumSharp.Backends
                 {
                     BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Decimal().Reduce),
                     BinaryOp.Multiply => RunReduceAt(array, starts, ax, loop, @out, NumPyMultiplyLoops.Decimal().Reduce),
-                    BinaryOp.Maximum => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMaxRule>().Reduce),
+                    BinaryOp.Maximum or BinaryOp.FMax => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMaxRule>().Reduce),
                     _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMinRule>().Reduce)
                 },
                 NPTypeCode.Complex => operation switch
@@ -70,6 +74,8 @@ namespace NumSharp.Backends
                     BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Complex().Reduce),
                     BinaryOp.Multiply => RunReduceAt(array, starts, ax, loop, @out, NumPyMultiplyLoops.Complex().Reduce),
                     BinaryOp.Maximum => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.ComplexLoop<ComplexMaxRule>().Reduce),
+                    BinaryOp.FMax => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.ComplexLoop<ComplexFMaxRule>().Reduce),
+                    BinaryOp.FMin => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.ComplexLoop<ComplexFMinRule>().Reduce),
                     _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.ComplexLoop<ComplexMinRule>().Reduce)
                 },
                 _ => throw new NotSupportedException($"Cannot run {name}.reduceat with dtype {loop}.")
@@ -86,7 +92,7 @@ namespace NumSharp.Backends
             {
                 BinaryOp.Add => NumPyIntegerAddMulLoops.Add<T>().Reduce,
                 BinaryOp.Multiply => NumPyIntegerAddMulLoops.Multiply<T>().Reduce,
-                BinaryOp.Maximum => NumPyMinMaxLoops.IntLane<T, MaxLane<T>>().Reduce,
+                BinaryOp.Maximum or BinaryOp.FMax => NumPyMinMaxLoops.IntLane<T, MaxLane<T>>().Reduce,
                 _ => NumPyMinMaxLoops.IntLane<T, MinLane<T>>().Reduce
             });
 
@@ -99,6 +105,8 @@ namespace NumSharp.Backends
                 BinaryOp.Add => addLoop.Reduce,
                 BinaryOp.Multiply => NumPyMultiplyLoops.Float<T>().Reduce,
                 BinaryOp.Maximum => NumPyMinMaxLoops.Lane<T, MaxLane<T>>().Reduce,
+                BinaryOp.FMax => NumPyMinMaxLoops.Lane<T, FMaxLane<T>>().Reduce,
+                BinaryOp.FMin => NumPyMinMaxLoops.Lane<T, FMinLane<T>>().Reduce,
                 _ => NumPyMinMaxLoops.Lane<T, MinLane<T>>().Reduce
             });
 
@@ -194,12 +202,12 @@ namespace NumSharp.Backends
         private static DType ResolveIndexedExtremumTextLoop(string operation, DType input, DType dtype, DType output)
         {
             DType first = dtype ?? output ?? input;
-            if (dtype is null && first.Meta is VStringDTypeMeta && input.Meta is VStringDTypeMeta)
+            if ((operation is "maximum" or "minimum") && dtype is null && first.Meta is VStringDTypeMeta && input.Meta is VStringDTypeMeta)
                 throw new TypeError("reduceat currently only supports `object` dtype with references");
             if (first.typecode != NPTypeCode.String && dtype is not null && input.Meta is not VStringDTypeMeta)
                 return dtype;
             if (first.Meta is VStringDTypeMeta || input.Meta is VStringDTypeMeta || dtype is not null)
-                throw NDStringUfuncs.VStringNoLoop(operation, [first.Meta, input.Meta], dtype?.Meta);
+                throw NDStringUfuncs.VStringNoLoop(operation, [dtype?.Meta ?? output?.Meta, input.Meta], dtype?.Meta);
             throw NDStringUfuncs.NoLoop(operation, first, input);
         }
 

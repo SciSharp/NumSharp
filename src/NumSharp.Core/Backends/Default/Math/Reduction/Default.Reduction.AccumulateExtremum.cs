@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Strings;
 using static NumSharp.Backends.NumPyMinMaxReduce;
 
@@ -9,17 +10,21 @@ namespace NumSharp.Backends
     public partial class DefaultEngine
     {
         [NDAnchored]
-        internal override NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool maximum)
+        internal override NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
         {
             UfuncLoopCode(dtype);
-            if (@out is not null)
-                NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
+            ReductionArguments.ValidateParsedArguments(@out, null);
             int ax = NDAxis.NormalizeUfuncSingleAxis(axis, array.ndim, "accumulate");
 
-            string name = maximum ? "maximum" : "minimum";
+            MinMaxOp op = ExtremumReductionOperation(operation);
+            string name = NumPyMinMaxReduce.UfuncName(op);
+            bool maximum = IsMaxLike(op);
+            bool ignoreNaN = op is MinMaxOp.FMax or MinMaxOp.FMin;
             DType inputType = array.dtype;
             DType first = dtype ?? @out?.dtype ?? inputType;
-            if (dtype is null && inputType.Meta is VStringDTypeMeta && first.Meta is VStringDTypeMeta)
+            if (ignoreNaN && (inputType.Meta is VStringDTypeMeta || first.Meta is VStringDTypeMeta))
+                throw NDStringUfuncs.VStringNoLoop(name, [dtype?.Meta ?? @out?.dtype.Meta, inputType.Meta], dtype?.Meta);
+            if (!ignoreNaN && dtype is null && inputType.Meta is VStringDTypeMeta && first.Meta is VStringDTypeMeta)
                 return AccumulateTextExtremum(array, ax, @out, name, maximum);
             if (inputType.Meta is VStringDTypeMeta || first.GetTypeCode() == NPTypeCode.String ||
                 (dtype is null && inputType.GetTypeCode() == NPTypeCode.String))
@@ -49,7 +54,7 @@ namespace NumSharp.Backends
             try
             {
                 if (result.size != 0)
-                    RunExtremumScan(input.Storage, result.Storage, ax, maximum);
+                    RunExtremumScan(input.Storage, result.Storage, ax, maximum, ignoreNaN);
                 if (@out is null || direct)
                     return result;
                 UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING);
@@ -90,7 +95,7 @@ namespace NumSharp.Backends
             }
         }
 
-        private static void RunExtremumScan(UnmanagedStorage input, UnmanagedStorage output, int axis, bool maximum)
+        private static void RunExtremumScan(UnmanagedStorage input, UnmanagedStorage output, int axis, bool maximum, bool ignoreNaN)
         {
             switch (output.TypeCode)
             {
@@ -104,13 +109,32 @@ namespace NumSharp.Backends
                 case NPTypeCode.Int64: RunOrdinaryExtremumScan<long>(input, output, axis, maximum); break;
                 case NPTypeCode.UInt64: RunOrdinaryExtremumScan<ulong>(input, output, axis, maximum); break;
                 case NPTypeCode.Char: RunExtremumScan<char, CharMaxRule, CharMinRule>(input, output, axis, maximum); break;
-                case NPTypeCode.Half: RunExtremumScan<Half, HalfMaxRule, HalfMinRule>(input, output, axis, maximum); break;
-                case NPTypeCode.Single: RunOrdinaryExtremumScan<float>(input, output, axis, maximum); break;
-                case NPTypeCode.Double: RunOrdinaryExtremumScan<double>(input, output, axis, maximum); break;
+                case NPTypeCode.Half:
+                    if (ignoreNaN)
+                        RunExtremumScan<Half, HalfFMaxRule, HalfFMinRule>(input, output, axis, maximum);
+                    else
+                        RunExtremumScan<Half, HalfMaxRule, HalfMinRule>(input, output, axis, maximum);
+                    break;
+                case NPTypeCode.Single: RunFloatingExtremumScan<float>(input, output, axis, maximum, ignoreNaN); break;
+                case NPTypeCode.Double: RunFloatingExtremumScan<double>(input, output, axis, maximum, ignoreNaN); break;
                 case NPTypeCode.Decimal: RunExtremumScan<decimal, DecimalMaxRule, DecimalMinRule>(input, output, axis, maximum); break;
-                case NPTypeCode.Complex: RunExtremumScan<Complex, ComplexMaxRule, ComplexMinRule>(input, output, axis, maximum); break;
+                case NPTypeCode.Complex:
+                    if (ignoreNaN)
+                        RunExtremumScan<Complex, ComplexFMaxRule, ComplexFMinRule>(input, output, axis, maximum);
+                    else
+                        RunExtremumScan<Complex, ComplexMaxRule, ComplexMinRule>(input, output, axis, maximum);
+                    break;
                 default: throw new NotSupportedException($"Cannot accumulate extrema with dtype {output.Descr}.");
             }
+        }
+
+        private static void RunFloatingExtremumScan<T>(UnmanagedStorage input, UnmanagedStorage output, int axis,
+            bool maximum, bool ignoreNaN) where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            if (ignoreNaN)
+                RunExtremumScan<T, LaneScan<T, FMaxLane<T>>, LaneScan<T, FMinLane<T>>>(input, output, axis, maximum);
+            else
+                RunOrdinaryExtremumScan<T>(input, output, axis, maximum);
         }
 
         private static void RunOrdinaryExtremumScan<T>(UnmanagedStorage input, UnmanagedStorage output, int axis, bool maximum)

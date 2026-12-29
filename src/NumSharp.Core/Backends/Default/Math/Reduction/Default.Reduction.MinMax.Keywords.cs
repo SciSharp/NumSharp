@@ -1488,7 +1488,7 @@ namespace NumSharp.Backends
             if (dtype is not null && (Strings.NDStringUfuncs.IsText(a) || Strings.NDStringUfuncs.IsText(@out)
                 || Strings.NDStringUfuncs.IsTextRequest(dtype)))
             {
-                string name = op == MinMaxOp.Max ? "max" : "min";
+                string name = op switch { MinMaxOp.Max => "max", MinMaxOp.Min => "min", MinMaxOp.FMax => "nanmax", _ => "nanmin" };
                 if (!Strings.NDStringUfuncs.IsText(@out) &&
                     Strings.NDStringUfuncs.ParseForNumericReduce(name, a, TextAxis(axis, flags), dtype) is { } parsed)
                     return Strings.NDStringUfuncs.ReduceParsed(parsed, p => MaxMinNumPy(p, axis, @out, keepdims, initial, @where, op, dtype, treatTrueScalarAsNoMask));

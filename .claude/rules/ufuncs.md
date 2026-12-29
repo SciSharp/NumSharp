@@ -63,6 +63,8 @@ paths:
   regular ufunc over the pair. The default layout, mask, casting into out and alias protection are the elementwise
   engine's. `divmod.outer` uses the fused two-output kernel and accepts independent destination arrays. Matrix
   operands and combined ranks above NumPy's limit are refused before computation.
+- `fmax` and `fmin` expose `reduce`, `accumulate` and `reduceat` through the existing NaN-skipping typed loops.
+  The reductions require an initial value with a mask and have no identity for an empty reduced axis.
 - The `reduce` methods of `add`, `multiply`, `maximum` and `minimum` default to axis 0. An axis tuple reduces
   all its axes together, and `axis: null` reduces every axis. Omitting `initial` uses the loop identity where
   available. Passing `initial: null` seeds each output from its first element and requires a nonempty reduced axis

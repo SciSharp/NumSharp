@@ -162,6 +162,8 @@ namespace NumSharp.Tests.Fuzz
                         _ => throw new InvalidOperationException($"Unregistered ufunc outer operation '{op}'.")
                     };
                 }
+                case "ufunc.fmax.reduce":
+                case "ufunc.fmin.reduce":
                 case "ufunc.add.reduce":
                 case "ufunc.multiply.reduce":
                 case "ufunc.maximum.reduce":
@@ -176,16 +178,22 @@ namespace NumSharp.Tests.Fuzz
                     bool keepdims = ParseKeepdims(p);
                     return op switch
                     {
+                        "ufunc.fmax.reduce" => np.ufunc.fmax.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.fmin.reduce" => np.ufunc.fmin.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
                         "ufunc.add.reduce" => np.ufunc.add.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
                         "ufunc.multiply.reduce" => np.ufunc.multiply.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
                         "ufunc.maximum.reduce" => np.ufunc.maximum.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
                         _ => np.ufunc.minimum.reduce(ops[0], axis, dtype, output, keepdims, initial, mask)
                     };
                 }
+                case "ufunc.fmax.reduceat":
+                case "ufunc.fmin.reduceat":
                 case "ufunc.add.reduceat":
                 case "ufunc.multiply.reduceat":
                 case "ufunc.maximum.reduceat":
                 case "ufunc.minimum.reduceat":
+                case "ufunc.fmax.accumulate":
+                case "ufunc.fmin.accumulate":
                 case "ufunc.add.accumulate":
                 case "ufunc.multiply.accumulate":
                 case "ufunc.maximum.accumulate":
@@ -196,10 +204,14 @@ namespace NumSharp.Tests.Fuzz
                     NDArray output = ops.Length > 1 ? ops[1] : null;
                     return op switch
                     {
+                        "ufunc.fmax.reduceat" => np.ufunc.fmax.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.fmin.reduceat" => np.ufunc.fmin.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
                         "ufunc.add.reduceat" => np.ufunc.add.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
                         "ufunc.multiply.reduceat" => np.ufunc.multiply.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
                         "ufunc.maximum.reduceat" => np.ufunc.maximum.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
                         "ufunc.minimum.reduceat" => np.ufunc.minimum.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.fmax.accumulate" => np.ufunc.fmax.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.fmin.accumulate" => np.ufunc.fmin.accumulate(ops[0], axis, dtype, output),
                         "ufunc.add.accumulate" => np.ufunc.add.accumulate(ops[0], axis, dtype, output),
                         "ufunc.multiply.accumulate" => np.ufunc.multiply.accumulate(ops[0], axis, dtype, output),
                         "ufunc.maximum.accumulate" => np.ufunc.maximum.accumulate(ops[0], axis, dtype, output),

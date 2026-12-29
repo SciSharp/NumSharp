@@ -1,4 +1,5 @@
 using System;
+using NumSharp.Backends.Kernels;
 
 namespace NumSharp
 {
@@ -24,7 +25,7 @@ namespace NumSharp
 
                 /// <summary>Computes the running maximum with NumPy's axis, dtype and output arguments.</summary>
                 public static NDArray accumulate(NDArray array, NDAxis? axis, DType dtype = null, NDArray @out = null)
-                    => AccumulateExtremum(array, axis, dtype, @out, maximum: true);
+                    => AccumulateExtremum(array, axis, dtype, @out, BinaryOp.Maximum);
             }
 
             /// <summary>Method forms of <see cref="np.minimum"/>.</summary>
@@ -40,14 +41,14 @@ namespace NumSharp
 
                 /// <summary>Computes the running minimum with NumPy's axis, dtype and output arguments.</summary>
                 public static NDArray accumulate(NDArray array, NDAxis? axis, DType dtype = null, NDArray @out = null)
-                    => AccumulateExtremum(array, axis, dtype, @out, maximum: false);
+                    => AccumulateExtremum(array, axis, dtype, @out, BinaryOp.Minimum);
             }
 
             [ArrayWrap(nameof(array))]
-            private static NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool maximum)
+            private static NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
             {
                 ArgumentNullException.ThrowIfNull(array);
-                return array.TensorEngine.AccumulateExtremum(array, axis, dtype, @out, maximum);
+                return array.TensorEngine.AccumulateExtremum(array, axis, dtype, @out, operation);
             }
 
             private static void UpdateAt(NDArray a, object indices, object b, bool maximum)

@@ -32,7 +32,7 @@ namespace NumSharp
         internal virtual NDArray ReduceAt(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
             => throw new NotSupportedException("This tensor engine does not implement ufunc indexed reductions.");
 
-        internal virtual NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool maximum)
+        internal virtual NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
             => throw new NotSupportedException("This tensor engine does not implement ufunc accumulations.");
 
         internal virtual void UpdateAt(NDArray a, object indices, object b, bool maximum)

@@ -28,10 +28,10 @@ namespace NumSharp.Backends
                 else
                     result = base.ReduceUfunc(array, axis, dtype, @out, keepdims, initial, @where, operation);
             }
-            else if (dtype is not null || IsTrueScalarMask(@where))
+            else if (operation is BinaryOp.FMax or BinaryOp.FMin || dtype is not null || IsTrueScalarMask(@where))
             {
                 result = MaxMinNumPy(array, axis, @out, keepdims, initial == Missing.Value ? null : initial, @where,
-                    operation == BinaryOp.Maximum ? MinMaxOp.Max : MinMaxOp.Min, dtype, treatTrueScalarAsNoMask: false);
+                    ExtremumReductionOperation(operation), dtype, treatTrueScalarAsNoMask: false);
             }
             else
             {
@@ -39,6 +39,16 @@ namespace NumSharp.Backends
             }
             return PreserveReductionDescriptor(result, array, dtype, @out);
         }
+
+        private static MinMaxOp ExtremumReductionOperation(BinaryOp operation)
+            => operation switch
+            {
+                BinaryOp.Maximum => MinMaxOp.Max,
+                BinaryOp.Minimum => MinMaxOp.Min,
+                BinaryOp.FMax => MinMaxOp.FMax,
+                BinaryOp.FMin => MinMaxOp.FMin,
+                _ => throw new ArgumentOutOfRangeException(nameof(operation))
+            };
 
         private static bool NeedsBufferedArithmeticOut(NDArray array, DType dtype, NDArray @out)
         {
