@@ -413,23 +413,39 @@ namespace NumSharp
                 return BinaryUfuncSignature.ParseTypeString(name, signature, outputs, ReadSignatureTypeChar);
             }
 
-            private static DTypeMeta ReadSignatureTypeChar(char type)
+            // A signature contains legacy type codes. Resolve the class directly, without parsing a
+            // one-character dtype string or constructing a flexible descriptor just to read its class.
+            private static DTypeMeta ReadSignatureTypeChar(char type) => type switch
             {
-                // PyArray_DescrFromType accepts legacy type codes rather than the entire dtype string language.
-                if (type == 'O')
-                    return NDScalarType.Object_.ToDescriptor().Meta;
-                if (type is 'n' or 'p')
-                    return IntPtr.Size == 8 ? DTypeRegistry.Int64 : DTypeRegistry.Int32;
-                if (type is 'N' or 'P')
-                    return IntPtr.Size == 8 ? DTypeRegistry.UInt64 : DTypeRegistry.UInt32;
-                if (type == 'c')
-                    return DTypeRegistry.Bytes;
-                if (type == 'T')
-                    return DTypeRegistry.VString;
-                if (!"?bBhHiIlLqQefdgFDGmMSUV".Contains(type, StringComparison.Ordinal))
-                    throw new ValueError("Invalid data-type for array");
-                return dtype(type.ToString()).Meta;
-            }
+                '?' => DTypeRegistry.Bool,
+                'b' => DTypeRegistry.Int8,
+                'B' => DTypeRegistry.UInt8,
+                'h' => DTypeRegistry.Int16,
+                'H' => DTypeRegistry.UInt16,
+                'i' => DTypeRegistry.CInt,
+                'I' => DTypeRegistry.CUInt,
+                'l' => DTypeRegistry.CLongIs32Bit ? DTypeRegistry.Int32 : DTypeRegistry.Int64,
+                'L' => DTypeRegistry.CLongIs32Bit ? DTypeRegistry.UInt32 : DTypeRegistry.UInt64,
+                'q' => DTypeRegistry.CLongLong,
+                'Q' => DTypeRegistry.CULongLong,
+                'n' or 'p' => IntPtr.Size == 8 ? DTypeRegistry.Int64 : DTypeRegistry.Int32,
+                'N' or 'P' => IntPtr.Size == 8 ? DTypeRegistry.UInt64 : DTypeRegistry.UInt32,
+                'e' => DTypeRegistry.Half,
+                'f' => DTypeRegistry.Single,
+                'd' => DTypeRegistry.Double,
+                'g' => DTypeRegistry.LongDouble,
+                'F' => DTypeRegistry.Complex64,
+                'D' => DTypeRegistry.Complex128,
+                'G' => DTypeRegistry.CLongDouble,
+                'm' => DTypeRegistry.TimeDelta64,
+                'M' => DTypeRegistry.DateTime64,
+                'c' or 'S' => DTypeRegistry.Bytes,
+                'U' => DTypeRegistry.Str,
+                'V' => DTypeRegistry.Void,
+                'T' => DTypeRegistry.VString,
+                'O' => NDScalarType.Object_.ToDescriptor().Meta,
+                _ => throw new ValueError("Invalid data-type for array"),
+            };
 
             private static DTypeMeta ReadSignatureDType(object value, bool input)
             {

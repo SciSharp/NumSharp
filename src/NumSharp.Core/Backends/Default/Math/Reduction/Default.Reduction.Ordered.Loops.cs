@@ -133,7 +133,7 @@ namespace NumSharp.Backends
 
         private readonly struct PowerComplex64Fold : ISequentialNanRule<Complex64>
         {
-            public static Complex64 Fold(Complex64 acc, Complex64 next) => PowerComplex64(acc, next);
+            public static Complex64 Fold(Complex64 acc, Complex64 next) => NDComplexMath.Power64(acc, next);
         }
 
         private readonly struct DivideComplexFold : ISequentialNanRule<Complex>

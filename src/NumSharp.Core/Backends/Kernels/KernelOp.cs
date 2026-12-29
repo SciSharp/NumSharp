@@ -64,7 +64,9 @@ namespace NumSharp.Backends.Kernels
         Gcd,
         /// <summary>Lowest common multiple of |x1| and |x2| (np.lcm): 0 if either is 0, else |x1|/gcd*|x2|
         /// (divide-before-multiply; the product WRAPS the dtype on overflow, matching NumPy).</summary>
-        Lcm
+        Lcm,
+        // Uses Power's numeric kernel with float_power's distinct loop resolution.
+        FloatPower
     }
 
     /// <summary>

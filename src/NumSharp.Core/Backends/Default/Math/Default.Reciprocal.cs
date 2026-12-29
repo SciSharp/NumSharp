@@ -26,10 +26,8 @@ namespace NumSharp.Backends
             if (typeCode.HasValue)
                 ValidateUnaryInputCast(nd.GetTypeCode, typeCode.Value, "reciprocal");
 
-            var loopType = typeCode ?? nd.GetTypeCode;
             // NumPy resolves reciprocal(bool) to the int8 loop.
-            if (loopType == NPTypeCode.Boolean)
-                loopType = NPTypeCode.SByte;
+            NPTypeCode loopType = PromoteBooleanArithmeticLoop(typeCode ?? nd.GetTypeCode);
 
             // Char is a 16-bit unsigned integer (NumSharp's uint16 masquerade): NumPy
             // reciprocal(uint16) takes the integer loop (1//x, 0 for |x|>=2), NOT a float
@@ -72,7 +70,7 @@ namespace NumSharp.Backends
         {
             var s = nd.Shape;
             var shape = dense ? CanonicalResultShape(s, !s.IsContiguous) : new Shape(s.dimensions, copy: false);
-            var result = NewArray(nd.GetTypeCode == NPTypeCode.Boolean ? NPTypeCode.SByte : nd.GetTypeCode, shape, false);
+            NDArray result = NewArray(PromoteBooleanArithmeticLoop(nd.GetTypeCode), shape, false);
             if (s.size == 0) return result;
 
             if (dense)

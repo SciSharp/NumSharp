@@ -43,7 +43,7 @@ namespace NumSharp.Tests.Fuzz
     ///          simd_cmul), and power by an INTEGER exponent (ComplexPowNumPy ports npy_cpow's
     ///          integer branch). Every other complex-binary op is gated bit-exact.
     /// </summary>
-    public static class MisalignedRegistry
+    public static partial class MisalignedRegistry
     {
         private static readonly System.Collections.Generic.HashSet<string> ReduceOps = new()
         {
@@ -463,6 +463,8 @@ namespace NumSharp.Tests.Fuzz
             // included (every case carries valueclass "surface"). Its op keys are API names other tiers also use
             // (histogram, linalg.trace, ...), so a blanket branch keyed on the op name would otherwise excuse them here;
             // the cells NumSharp gets wrong are carved by the generator (_gap_of) and replayed under [OpenBugs].
+            if (c.Layout?.StartsWith("surface:unary_at:", StringComparison.Ordinal) == true)
+                return ClassifyIndexedComplexTrig(c, kind, expected, actual, tc, diffs);
             if (c.Valueclass == "surface")
                 return null;
             // ma_surface.jsonl (gen_ma_surface_oracle.py: the numpy.ma functions the inventory listed as available but

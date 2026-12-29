@@ -2610,6 +2610,9 @@ namespace NumSharp.Backends.Kernels
                 return br < 0.0 ? ComplexDivideNumPy(new System.Numerics.Complex(1.0, 0.0), aa) : aa;
             }
 
+            if (Utilities.NDLog1pExpm1Math.UseWindowsUcrt && ai == 0.0 && bi == 0.0 && ar > 0.0)
+                return new System.Numerics.Complex(System.Math.Pow(ar, br), 0.0);
+
             // The BCL polar formula splits the scale into two factors.
             // If that produces NaN, NumPy's cpow can still determine the
             // result from the combined exponent (including signed zero).

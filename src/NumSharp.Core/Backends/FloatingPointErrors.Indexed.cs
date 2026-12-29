@@ -11,6 +11,11 @@ namespace NumSharp.Backends
         internal static unsafe IndexedStatus IndexedCheck(DType left, DType right, DType target,
             BinaryOp binary, UnaryOp? unary)
         {
+            if (unary is { } unaryOperation && unaryOperation != UnaryOp.Square)
+                return IndexedUnaryCheck(left, target, unaryOperation);
+
+            if (!unary.HasValue && IndexedAdditionalCheck(left, right, target, binary) is { } additional)
+                return additional;
             if (left.kind == 'm' && binary is BinaryOp.Divide or BinaryOp.Mod)
             {
                 if (binary == BinaryOp.Mod || right.kind == 'i')
@@ -47,7 +52,7 @@ namespace NumSharp.Backends
         }
 
         private static unsafe IndexedStatus IndexedCheckReal<T>(BinaryOp binary, UnaryOp? unary,
-            bool castsToInteger, DType target) where T : unmanaged, IFloatingPointIeee754<T>
+            bool castsToInteger, DType target, bool additional = false) where T : unmanaged, IFloatingPointIeee754<T>
         {
             if (unary == UnaryOp.Square)
                 return static p => Unary(*(T*)p[0], UnaryOp.Square);
@@ -63,7 +68,8 @@ namespace NumSharp.Backends
             return p =>
             {
                 T left = *(T*)p[0], right = *(T*)p[1], output = *(T*)p[2];
-                FloatingPointStatus status = binary == BinaryOp.Mod
+                FloatingPointStatus status = additional ? IndexedAdditionalRealStatus(left, right, output, binary)
+                    : binary == BinaryOp.Mod
                     ? T.IsNaN(output) && !T.IsNaN(left) && !T.IsNaN(right)
                         ? FloatingPointStatus.Invalid : FloatingPointStatus.None
                     : Binary(left, right, binary);

@@ -5,6 +5,9 @@ namespace NumSharp.Backends
 {
     public partial class DefaultEngine
     {
+        private static NPTypeCode PromoteBooleanArithmeticLoop(NPTypeCode input)
+            => input == NPTypeCode.Boolean ? NPTypeCode.SByte : input;
+
         [MethodImpl(OptimizeAndInline)]
         public NPTypeCode ResolveUnaryReturnType(NDArray nd, Type @override) => ResolveUnaryReturnType(nd, @override?.GetTypeCode());
 
@@ -62,8 +65,12 @@ namespace NumSharp.Backends
 
             // No float-producing ufunc has a string loop: NumPy's refusal for this ufunc name.
             Strings.NDStringUfuncs.ThrowIfUnary(ufunc, nd);
+            return PromoteUnaryFloatInput(nd.GetTypeCode);
+        }
 
-            switch (nd.GetTypeCode)
+        internal static NPTypeCode PromoteUnaryFloatInput(NPTypeCode input)
+        {
+            switch (input)
             {
                 case NPTypeCode.Boolean:
                 case NPTypeCode.Byte:
@@ -80,7 +87,7 @@ namespace NumSharp.Backends
                     return NPTypeCode.Double;     // float64
                 default:
                     // Half/Single/Double/Decimal/Complex preserve their dtype.
-                    return nd.GetTypeCode;
+                    return input;
             }
         }
     }

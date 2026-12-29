@@ -114,11 +114,20 @@ paths:
   They iterate the advanced index block before its basic subspace and broadcast `b` in the indexed result's axis
   order. Each visit casts the result back to `a` before revisiting an index. Overlapping indices or values trigger
   a destination copy with writeback after success.
+- Binary `.at` also supports floor divide, power, float power, fmod, the six comparisons, both shifts, gcd, lcm,
+  hypot, arctan2, logaddexp, logaddexp2, nextafter, copysign and heaviside. Comparison loops compute bool and cast
+  it back on each visit, including fixed-width text, StringDType and temporal destinations.
 - The aligned one-dimensional integer route runs directly over the index vector. The general route resolves casts
   once and reuses scalar buffers, including for text casts. Fixed-width text addition and repetition use the
   destination width. The `StringDType` loops use the existing cell operations and allocator.
 - All routes reject read-only destinations. NumPy 2.5.4's matching-dtype fast path can bypass writeability on an
   advanced index (oracle gap SU40). NumSharp checks the flag there as well so mapped read-only buffers are safe.
+- Unary `.at(a, indices)` also covers positive, sign, reciprocal, invert, logical_not, the real and complex
+  exponential, logarithm and trigonometric families listed in the unary-at oracle, and the rounding and predicate
+  operations. A predicate writes the boolean result through the destination descriptor for each index. Temporal
+  classification recognizes NaT, and StringDType isnan writes the result through the StringDType boolean cast.
+  The unary-at oracle checks exact layout, dtypes, errors and bits, with per-operation finite-component ULP bounds
+  for complex sin, cos, tan and their inverses to account for sequential libm rounding.
 - The new indexed loops report status under a configured floating-point policy for real subtract, multiply, divide,
   remainder and square, and for integer remainder and timedelta divide/remainder. The trivial real indexed loop
   reports the ufunc's name. Other reporting routes use `at`. Complex indexed loops currently do not report those
@@ -431,6 +440,9 @@ answers differ (`757.7617475757002 ** 2`: `x*x` `...03c1`, pow `...03c2`; `-0.0 
   else is pow. float16 (HALF_power) and np.float_power have no fast path.
 - A negative exponent in an integer loop is NumPy's `ValueError`, raised from inside the loop: not for an operand without
   elements, not for elements a mask skips, and after a literal that does not fit the loop (`OverflowError`).
+- Complex power uses unfused products for the small integral exponent loops. On Windows the general loop
+  uses real power for positive real bases and real exponents. The phase reduction for extreme non-real
+  operands can differ from NumPy's host `cpow`, including zero and infinity classification.
 - np.evaluate's `Power` takes the same decision and the same bodies (`evaluate.md`).
 - Gates: the `power_fast` tier (zero excuses), `Math/np.power.StrideZero.Test.cs`, `NDEvaluateStepTests`.
 

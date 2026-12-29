@@ -614,7 +614,7 @@ namespace NumSharp.Tests.Fuzz
         public static string ApplyText(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
             if (op.StartsWith("ufunc.", StringComparison.Ordinal) && op.EndsWith(".resolve_dtypes", StringComparison.Ordinal))
-                return ResolveUfuncDTypesFromCorpus(op, p);
+                return p.ContainsKey("unary") ? ResolveUnaryDTypesFromCorpus(op, p) : ResolveUfuncDTypesFromCorpus(op, p);
 
             if (IsMatrixOp(op))
                 return ApplyMatrixText(op, p, ops);

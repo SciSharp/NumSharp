@@ -77,19 +77,11 @@ namespace NumSharp.Backends
         private static bool TryUpdateAtInteger1D(NDArray target, NDArray value, NDArray.PreparedIndex prepared,
             NPTypeCode loop, BinaryOp operation)
         {
-            if (target.ndim != 1 || value.ndim > 1 || prepared.Ops.Length != 1 || target.typecode != loop ||
-                (value.typecode != loop && value.ndim != 0) || !target.Storage.IsDataAligned || !value.Storage.IsDataAligned)
+            if (target.typecode != loop || (value.typecode != loop && value.ndim != 0) || target.dtype.kind is not ('i' or 'u'))
                 return false;
-            NDArray.IndexOp op = prepared.Ops[0];
-            if (op.Kind != NDArray.IndexKind.Fancy || op.Array.ndim != 1 || !op.Array.Storage.IsDataAligned ||
-                op.Array.typecode is not (NPTypeCode.Int32 or NPTypeCode.Int64))
+            NDArray indices = GetIndexed1DIndices(target, value, prepared);
+            if (indices is null)
                 return false;
-            if (target.dtype.kind is not ('i' or 'u'))
-                return false;
-
-            NDArray indices = op.Array;
-            if (value.ndim == 1 && value.size != 1 && value.size != indices.size)
-                throw new ValueError("array is not broadcastable to correct shape");
             if (indices.size == 0)
                 return true;
 
@@ -108,6 +100,20 @@ namespace NumSharp.Backends
                 default: return false;
             }
             return true;
+        }
+
+        private static NDArray GetIndexed1DIndices(NDArray target, NDArray value, NDArray.PreparedIndex prepared)
+        {
+            if (target.ndim != 1 || value.ndim > 1 || prepared.Ops.Length != 1 ||
+                !target.Storage.IsDataAligned || !value.Storage.IsDataAligned)
+                return null;
+            NDArray.IndexOp op = prepared.Ops[0];
+            if (op.Kind != NDArray.IndexKind.Fancy || op.Array.ndim != 1 || !op.Array.Storage.IsDataAligned ||
+                op.Array.typecode is not (NPTypeCode.Int32 or NPTypeCode.Int64))
+                return null;
+            if (value.ndim == 1 && value.size != 1 && value.size != op.Array.size)
+                throw new ValueError("array is not broadcastable to correct shape");
+            return op.Array;
         }
 
         private static void UpdateAtInteger1D<T>(NDArray target, NDArray index, NDArray value, BinaryOp operation)
@@ -175,17 +181,23 @@ namespace NumSharp.Backends
 
         private static NPTypeCode ResolveAtLoop(NDArray target, NDArray value)
         {
+            (NPTypeCode left, NPTypeCode right) = ResolveAtOperandTypes(target, value);
+            return left == right ? left : DTypePromotion.PromoteTypes(left, right);
+        }
+
+        private static (NPTypeCode Left, NPTypeCode Right) ResolveAtOperandTypes(NDArray target, NDArray value)
+        {
             NPTypeCode first = target.typecode;
             NPTypeCode second = value.typecode;
             if (first == second)
-                return first;
+                return (first, second);
 
             // ufunc.at takes strong operands and opts into legacy minimum-scalar promotion for a scalar paired with an array.
             if (target.ndim == 0 && value.ndim != 0 && AtPromotionKind(value.dtype) >= AtPromotionKind(target.dtype))
                 first = AtScalarType(target, value.dtype.kind);
             else if (value.ndim == 0 && target.ndim != 0 && AtPromotionKind(target.dtype) >= AtPromotionKind(value.dtype))
                 second = AtScalarType(value, target.dtype.kind);
-            return DTypePromotion.PromoteTypes(first, second);
+            return (first, second);
         }
 
         private static int AtPromotionKind(DType dtype) => dtype.kind switch

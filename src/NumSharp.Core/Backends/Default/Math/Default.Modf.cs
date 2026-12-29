@@ -237,34 +237,19 @@ namespace NumSharp.Backends
                     "No loop matching the specified signature and casting was found for ufunc modf");
             }
 
-            switch (inputType)
+            NPTypeCode loop = PromoteUnaryFloatInput(inputType);
+            switch (loop)
             {
-                // Integer/bool promote to the NARROWEST float that fits the input width (NumPy's NEP50
-                // width-based rule for a float-only ufunc — the SAME tier ResolveUnaryFloatReturnType uses
-                // for sin/frexp, NOT a blanket float64). Probed 2.4.2: modf(int8)->float16,
-                // modf(int16)->float32, modf(int32)->float64.
-                case NPTypeCode.Boolean:
-                case NPTypeCode.Byte:
-                case NPTypeCode.SByte:
-                    return NPTypeCode.Half;       // float16
-                case NPTypeCode.Int16:
-                case NPTypeCode.UInt16:
-                case NPTypeCode.Char:
-                    return NPTypeCode.Single;     // float32
-                case NPTypeCode.Int32:
-                case NPTypeCode.UInt32:
-                case NPTypeCode.Int64:
-                case NPTypeCode.UInt64:
-                    return NPTypeCode.Double;     // float64
                 // Float family is preserved (float16->float16, float32->float32, float64->float64); Decimal
                 // is a NumSharp-only extension with no NumPy analog.
                 case NPTypeCode.Half:
                 case NPTypeCode.Single:
                 case NPTypeCode.Double:
                 case NPTypeCode.Decimal:
-                    return inputType;
+                    return loop;
                 // Complex has no modf loop (there is no meaningful fractional/integral split of a complex
                 // value): NumPy reports it as an unsupported input type.
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex:
                     throw new TypeError(
                         "ufunc 'modf' not supported for the input types, and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''");

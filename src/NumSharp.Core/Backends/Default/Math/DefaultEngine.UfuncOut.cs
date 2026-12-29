@@ -98,6 +98,7 @@ namespace NumSharp.Backends
             BinaryOp.Mod => "remainder",
             BinaryOp.Fmod => "fmod",
             BinaryOp.Power => "power",
+            BinaryOp.FloatPower => "float_power",
             BinaryOp.FloorDivide => "floor_divide",
             BinaryOp.BitwiseAnd => "bitwise_and",
             BinaryOp.BitwiseOr => "bitwise_or",

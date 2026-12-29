@@ -14,9 +14,7 @@ namespace NumSharp.Backends
         internal override unsafe void UpdateAt(NDArray a, object indices, object b, BinaryOp operation, bool logical)
         {
             ValidateAtArray(a);
-            NDArray value = b is NDArray operand
-                ? NDSubclass.PlainView(NDArray.PythonScalarAsArray(operand))
-                : NDArray.asanyarray(b, null, 'K');
+            NDArray value = PrepareIndexedValue(b);
             TextAtLoop textLoop = logical ? TextAtLoop.None : ResolveTextAt(a, value, operation);
             (DType left, DType right, DType output, NDInnerLoopFunc kernel) = textLoop == TextAtLoop.None
                 ? ResolveIndexedBinary(a, value, operation, logical) : default;
@@ -33,11 +31,18 @@ namespace NumSharp.Backends
                 UnmanagedStorage.Copyto(a, target, NPY_CASTING.NPY_NO_CASTING);
         }
 
+        [NDScopedCovered]
+        private static NDArray PrepareIndexedValue(object value)
+            => value is NDArray operand
+                ? NDSubclass.PlainView(NDArray.PythonScalarAsArray(operand))
+                : NDArray.asanyarray(value, null, 'K');
+
         [NDScoped]
         internal override unsafe void UpdateAt(NDArray a, object indices, UnaryOp operation)
         {
             ValidateAtArray(a);
-            (DType input, DType output, NDInnerLoopFunc kernel) = ResolveIndexedUnary(a, operation);
+            (DType input, DType output, NDInnerLoopFunc kernel) = operation is UnaryOp.Negate or UnaryOp.Abs or UnaryOp.Square
+                ? ResolveIndexedUnary(a, operation) : ResolveIndexedUnaryMethods(a.dtype, operation);
             NDArray.PreparedIndex prepared = NDArray.PrepareUfuncAtIndex(a.Shape, indices);
             bool copy = ValidateAtSelection(a, null, prepared);
             NDArray target = copy ? a.copy('A') : a;
@@ -57,6 +62,8 @@ namespace NumSharp.Backends
         private static unsafe (DType Left, DType Right, DType Output, NDInnerLoopFunc Kernel) ResolveIndexedBinary(
             NDArray a, NDArray b, BinaryOp op, bool logical)
         {
+            if (IsAdditionalIndexedBinary(op))
+                return ResolveAdditionalIndexedBinary(a, b, op);
             if (logical)
             {
                 ValidateIndexedLogical(a.dtype, 0);
@@ -218,8 +225,14 @@ namespace NumSharp.Backends
         };
 
         private static unsafe void RunIndexedAt(NDArray target, NDArray value, NDArray.PreparedIndex prepared,
-            DType left, DType right, DType output, NDInnerLoopFunc kernel, BinaryOp binaryOp, UnaryOp? unaryOp)
+            DType left, DType right, DType output, NDInnerLoopFunc kernel, BinaryOp binaryOp, UnaryOp? unaryOp,
+            bool comparison = false, bool unalignedText = false)
         {
+            if (value is not null && IsAdditionalIndexedBinary(binaryOp) && target.dtype == left && left == output &&
+                value.dtype == right && (FloatingPointErrors.Active?.Needed ?? FloatingPointStatus.None) == FloatingPointStatus.None &&
+                TryRunIndexedBinary1D(target, value, prepared, kernel))
+                return;
+
             int rank = AtIndexRank(prepared);
             Span<long> dims = stackalloc long[rank];
             Span<long> targetStrides = stackalloc long[rank];
@@ -235,7 +248,7 @@ namespace NumSharp.Backends
             IndexedAtTransfer castRight = value is null ? null : IndexedAtCast(value.dtype, right, GetAtAllocator(value), null);
             IndexedAtTransfer castOutput = IndexedAtCast(output, target.dtype, null, GetAtAllocator(target));
 
-            if (left.itemsize > 16 || (right?.itemsize ?? 0) > 16 || output.itemsize > 16)
+            if (!unalignedText && (left.itemsize > 16 || (right?.itemsize ?? 0) > 16 || output.itemsize > 16))
                 throw new NotSupportedException("Indexed ufunc loops with reference or wide temporaries are unsupported.");
             byte* leftCell = stackalloc byte[16];
             byte* rightCell = stackalloc byte[16];
@@ -244,9 +257,10 @@ namespace NumSharp.Backends
             long* strides = stackalloc long[3];
             FloatingPointErrors.State errors = FloatingPointErrors.Active;
             FloatingPointStatus needed = errors?.Needed ?? FloatingPointStatus.None;
-            FloatingPointErrors.IndexedStatus checkStatus = needed == FloatingPointStatus.None ? null
+            FloatingPointErrors.IndexedStatus checkStatus = needed == FloatingPointStatus.None || comparison ? null
                 : FloatingPointErrors.IndexedCheck(left, right, target.dtype, binaryOp, unaryOp);
             FloatingPointStatus status = FloatingPointStatus.None;
+            bool negativePower = false;
 
             VStringAllocator leftAllocator = GetAtAllocator(target);
             VStringAllocator rightAllocator = GetAtAllocator(value);
@@ -260,8 +274,8 @@ namespace NumSharp.Backends
                 byte* rhs = binary ? (byte*)value.Address : null;
                 int lhsSize = target.dtype.itemsize;
                 int rhsSize = binary ? value.dtype.itemsize : 0;
-                bool alignedLeft = target.Storage.IsDataAligned;
-                bool alignedRight = !binary || value.Storage.IsDataAligned;
+                bool alignedLeft = unalignedText || target.Storage.IsDataAligned;
+                bool alignedRight = unalignedText || !binary || value.Storage.IsDataAligned;
                 strides[0] = left.itemsize;
                 strides[1] = right?.itemsize ?? output.itemsize;
                 strides[2] = output.itemsize;
@@ -273,7 +287,7 @@ namespace NumSharp.Backends
                     if (binary)
                         pointers[1] = ReadIndexedOperand(rhs + valueOffset * rhsSize, rightCell, castRight, alignedRight, rhsSize);
                     pointers[slot] = directOutput ? cell : resultCell;
-                    kernel(pointers, strides, 1, null);
+                    kernel(pointers, strides, 1, &negativePower);
                     if (checkStatus is not null && (status & needed) != needed)
                         status |= checkStatus(pointers);
                     if (castOutput is not null)
@@ -289,19 +303,23 @@ namespace NumSharp.Backends
                 GC.KeepAlive(target);
                 GC.KeepAlive(value);
             }
+            if (negativePower)
+                throw new ValueError("Integers to negative integer powers are not allowed.");
             if (status != FloatingPointStatus.None)
-                errors.Report(IndexedErrorName(target, value, prepared, left, right, output, binaryOp), status);
+                errors.Report(IndexedErrorName(target, value, prepared, selection.HasOneIndexedAxisOrOneValue,
+                    left, right, output, binaryOp), status);
         }
 
         private static string IndexedErrorName(NDArray target, NDArray value, NDArray.PreparedIndex prepared,
-            DType left, DType right, DType output, BinaryOp operation)
+            bool singleIndexOrValue, DType left, DType right, DType output, BinaryOp operation)
         {
             // NumPy's single advanced index loop uses the ufunc name. Its general iterator reports "at".
             bool trivial = value is not null && target.ndim == 1 && value.ndim <= 1 &&
-                prepared.Ops.Length == 1 && prepared.Ops[0].Kind == NDArray.IndexKind.Fancy &&
                 target.Storage.IsDataAligned && value.Storage.IsDataAligned &&
-                target.dtype == left && target.dtype == output && value.dtype == right;
-            return trivial && left.kind == 'f' && operation is BinaryOp.Divide or BinaryOp.Multiply or BinaryOp.Subtract
+                target.dtype == left && target.dtype == output && value.dtype == right &&
+                singleIndexOrValue && (prepared.Flags & NDArray.IndexType.NewAxis) == 0;
+            return trivial && (operation == BinaryOp.FloorDivide && left.kind is 'f' or 'i' or 'u' ||
+                left.kind == 'f' && operation is BinaryOp.Divide or BinaryOp.Multiply or BinaryOp.Subtract)
                 ? UfuncName(operation) : "at";
         }
 

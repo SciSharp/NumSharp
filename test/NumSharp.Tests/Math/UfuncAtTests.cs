@@ -243,12 +243,16 @@ namespace NumSharp.Tests.Math
         [TestMethod]
         public void IndexedIteratorReportsAtAndIntegerNarrowingCanWrap()
         {
-            using NDArray values = np.array(new[] { 1.0 });
+            using NDArray values = np.array(new[] { 1.0, 2.0 });
             using (np.errstate(divide: "raise"))
             {
                 FloatingPointError error = Assert.ThrowsExactly<FloatingPointError>(
                     () => np.ufunc.true_divide.at(values, ":", 0.0));
                 Assert.AreEqual("divide by zero encountered in at", error.Message);
+                using NDArray one = np.array(new[] { 1.0 });
+                FloatingPointError singleValueError = Assert.ThrowsExactly<FloatingPointError>(
+                    () => np.ufunc.true_divide.at(one, ":", 0.0));
+                Assert.AreEqual("divide by zero encountered in divide", singleValueError.Message);
             }
             using NDArray narrow = np.array(new sbyte[] { 1 });
             using (np.errstate(invalid: "raise"))

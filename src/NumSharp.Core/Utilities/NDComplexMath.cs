@@ -722,6 +722,62 @@ namespace NumSharp.Utilities
 
         internal static float Angle64(Complex64 value) => MathF.Atan2(value.Imaginary, value.Real);
 
+        internal static Complex64 Power64(Complex64 a, Complex64 b)
+        {
+            if (b.Real == 0f && b.Imaginary == 0f)
+                return new Complex64(1f, 0f);
+            if (a.Real == 0f && a.Imaginary == 0f)
+            {
+                float positiveNaN = BitConverter.Int32BitsToSingle(0x7fc00000);
+                return b.Real > 0f ? default : new Complex64(positiveNaN, positiveNaN);
+            }
+            // npy_cpowf uses the textbook product for its small integer powers, including the
+            // explicit square and cube, before deferring to the platform's general complex power.
+            if (b.Imaginary == 0f && b.Real is > -100f and < 100f && (int)b.Real == b.Real)
+            {
+                int power = (int)b.Real;
+                if (power == 1) return a;
+                if (power == 2) return PowerProduct64(a, a);
+                if (power == 3) return PowerProduct64(a, PowerProduct64(a, a));
+                Complex64 one = new(1f, 0f);
+                Complex64 product = one;
+                int n = Math.Abs(power);
+                while (n != 0)
+                {
+                    if ((n & 1) != 0)
+                        product = PowerProduct64(product, a);
+                    n >>= 1;
+                    if (n != 0)
+                        a = PowerProduct64(a, a);
+                }
+                return power < 0 ? Divide64(one, product) : product;
+            }
+
+            if (NDLog1pExpm1Math.UseWindowsUcrt && a.Imaginary == 0f && b.Imaginary == 0f && a.Real > 0f)
+                return new Complex64(MathF.Pow(a.Real, b.Real), 0f);
+            return Exp64(PowerProduct64(PowerLog64(a), b));
+        }
+
+        private static Complex64 PowerLog64(Complex64 value)
+        {
+            if (!OperatingSystem.IsWindows())
+                return (Complex64)Log((Complex)value);
+
+            // UCRT clogf splits the magnitude before log1pf to keep intermediate products
+            // representable for large or subnormal inputs, with binary32 rounding throughout.
+            float a = MathF.Abs(value.Real), b = MathF.Abs(value.Imaginary);
+            float angle = Angle64(value);
+            if (float.IsInfinity(a) || float.IsInfinity(b))
+                return new Complex64(float.PositiveInfinity, angle);
+            float large = MathF.Max(a, b);
+            float ratio = MathF.Min(a, b) / large;
+            return new Complex64(MathF.Log(large) + 0.5f * NDLog1pExpm1Math.Log1pF(ratio * ratio), angle);
+        }
+
+        private static Complex64 PowerProduct64(Complex64 a, Complex64 b)
+            => new(a.Real * b.Real - a.Imaginary * b.Imaginary,
+                a.Real * b.Imaginary + a.Imaginary * b.Real);
+
         internal static Complex64 Exp64(Complex64 value)
         {
             float real = value.Real;
@@ -969,7 +1025,7 @@ namespace NumSharp.Utilities
                 return new Complex(Math.Pow(a.Real, b.Real), 0.0);
             Complex log = Log(a);
             double scale = log.Real * b.Real - log.Imaginary * b.Imaginary;
-            if (!double.IsInfinity(scale)) return fallback;
+            if (double.IsNaN(scale)) return fallback;
             double angle = log.Real * b.Imaginary + log.Imaginary * b.Real;
             if (UseGlibc && scale < 0 && !double.IsFinite(angle))
                 return new Complex(0.0, Math.CopySign(0.0, angle));

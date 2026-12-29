@@ -275,13 +275,30 @@ class ObjectSurfaceTests(unittest.TestCase):
             "numpy.minimum.accumulate": "NumSharp.np.ufunc.minimum.accumulate",
         }
         for name in (
+            "positive", "sign", "reciprocal", "invert", "logical_not", "sqrt", "cbrt", "exp",
+            "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos",
+            "tan", "arcsin", "arccos", "arctan", "isfinite", "isinf", "isnan", "signbit",
+            "floor", "ceil", "trunc", "rint",
+        ):
+            targets[f"numpy.{name}.at"] = f"NumSharp.np.ufunc.{name}.at"
+        for name in (
             "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder",
             "fmod", "maximum", "minimum", "fmax", "fmin", "equal", "not_equal", "less", "less_equal",
             "greater", "greater_equal", "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or",
             "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
             "logaddexp2", "nextafter", "copysign", "heaviside", "divmod",
+            "positive", "sign", "reciprocal", "invert", "logical_not", "sqrt", "cbrt", "exp", "exp2", "expm1",
+            "log", "log2", "log10", "log1p", "sin", "cos", "tan", "arcsin", "arccos", "arctan",
+            "isfinite", "isinf", "isnan", "signbit", "floor", "ceil", "trunc", "rint", "negative",
+            "absolute", "square", "modf", "frexp",
         ):
             targets[f"numpy.{name}.resolve_dtypes"] = f"NumSharp.np.ufunc.{name}.resolve_dtypes"
+        for name in (
+            "floor_divide", "power", "float_power", "fmod", "equal", "not_equal", "less", "less_equal", "greater",
+            "greater_equal", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
+            "logaddexp2", "nextafter", "copysign", "heaviside",
+        ):
+            targets[f"numpy.{name}.at"] = f"NumSharp.np.ufunc.{name}.at"
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:

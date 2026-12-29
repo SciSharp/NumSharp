@@ -22,6 +22,9 @@ namespace NumSharp.Backends.Iteration
 
         internal readonly bool IsEmpty => _finished;
 
+        internal readonly bool HasOneIndexedAxisOrOneValue => _indexedAxes.Length == 1 ||
+            _dimensions.Length == 0 || _dimensions.Length == 1 && _dimensions[0] == 1;
+
         internal NDAtIndex(Shape target, Shape value, NDArray.PreparedIndex prepared,
             Span<long> dimensions, Span<long> targetStrides, Span<long> valueStrides, Span<long> coordinate)
         {

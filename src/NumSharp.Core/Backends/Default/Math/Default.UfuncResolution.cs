@@ -17,6 +17,16 @@ namespace NumSharp.Backends
 
         internal static BinaryUfuncSignature ParseTypeString(string name, object signature, int outputs, Func<char, DTypeMeta> parseType)
         {
+            string text = UfuncSignatureText.Parse(name, signature, inputs: 2, outputs);
+            return new BinaryUfuncSignature(parseType(text[0]), parseType(text[1]), parseType(text[4]),
+                outputs == 2 ? parseType(text[5]) : null);
+        }
+    }
+
+    internal static class UfuncSignatureText
+    {
+        internal static string Parse(string name, object signature, int inputs, int outputs)
+        {
             string text = signature switch
             {
                 string specification => specification,
@@ -25,12 +35,11 @@ namespace NumSharp.Backends
             };
             if (text.Length == 1 && text[0] <= 0x7f)
                 throw new TypeError("Use `dtype` or  fill the tuple with more than one 'None'.");
-            if (text.Length != 4 + outputs || System.Text.Encoding.UTF8.GetByteCount(text) != text.Length ||
-                text[2] != '-' || text[3] != '>')
+            if (text.Length != inputs + 2 + outputs || System.Text.Encoding.UTF8.GetByteCount(text) != text.Length ||
+                text[inputs] != '-' || text[inputs + 1] != '>')
                 throw new ValueError(FormattableString.Invariant(
-                    $"a type-string for {name}, 2 typecode(s) before and {outputs} after the -> sign"));
-            return new BinaryUfuncSignature(parseType(text[0]), parseType(text[1]), parseType(text[4]),
-                outputs == 2 ? parseType(text[5]) : null);
+                    $"a type-string for {name}, {inputs} typecode(s) before and {outputs} after the -> sign"));
+            return text;
         }
     }
 

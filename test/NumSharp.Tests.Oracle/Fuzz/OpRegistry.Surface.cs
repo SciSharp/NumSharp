@@ -46,6 +46,8 @@ namespace NumSharp.Tests.Fuzz
         /// <exception cref="NotSupportedException">The key is not a surface op either (an unregistered key).</exception>
         internal static NDArray ApplySurface(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (TryApplyIndexedBinarySurface(op, p, ops, out NDArray indexed))
+                return indexed;
             switch (op)
             {
                 case "from_dlpack":
@@ -574,7 +576,7 @@ namespace NumSharp.Tests.Fuzz
             // The iteration objects, the buffer size, ndarray.data and np.frompyfunc (OpRegistry.Surface.Objects.cs).
             if (TrySurfaceObject(op, p, ops, out var objectResult))
                 return objectResult;
-            throw new NotSupportedException($"op '{op}' is not registered in OpRegistry");
+            return ApplyUnaryAtSurface(op, p, ops);
         }
 
         // ---- tuple results ----------------------------------------------------------------------------------------

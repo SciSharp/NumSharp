@@ -19,7 +19,7 @@ namespace NumSharp.Backends
 
             // np.square preserves input dtype (unlike sin/cos which promote to float), EXCEPT
             // bool: square has no bool loop, so square(bool) -> int8 (probed 2.4.2).
-            var outputType = typeCode ?? (nd.GetTypeCode == NPTypeCode.Boolean ? NPTypeCode.SByte : nd.GetTypeCode);
+            NPTypeCode outputType = typeCode ?? PromoteBooleanArithmeticLoop(nd.GetTypeCode);
             return ExecuteTrackedUnary(nd, UnaryOp.Square, outputType, @out, where);
         }
     }

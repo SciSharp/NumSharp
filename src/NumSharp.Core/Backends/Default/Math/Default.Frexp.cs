@@ -78,7 +78,7 @@ namespace NumSharp.Backends
             // NumPy validation order: where parse -> input coercion / loop resolution -> out cast.
             ValidateWhereMask(where);
             // frexp is float-only (e/f/d/g loops). A complex input coerces to no loop — NumPy's TypeError.
-            if (x.GetTypeCode == NPTypeCode.Complex)
+            if (x.GetTypeCode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 throw new IncorrectTypeException(
                     "ufunc 'frexp' not supported for the input types, and the inputs " +
                     "could not be safely coerced to any supported types according to the casting rule ''safe''");
@@ -106,7 +106,7 @@ namespace NumSharp.Backends
             var cShape = new Shape(x.Shape.dimensions, copy: false);
             var src = MaterializeContiguous(x, cShape, floatType);
             var mant = NewArray(floatType, cShape, fillZeros: false);
-            var exp = NewArray(NPTypeCode.Int32, cShape, fillZeros: false);
+            NDArray exp = NewArray(FrexpExponentDType, cShape, fillZeros: false);
 
             long len = cShape.size;
             unsafe
@@ -145,5 +145,7 @@ namespace NumSharp.Backends
             if (out2 is not null) { UnmanagedStorage.Copyto(out2, exp, NPY_CASTING.NPY_SAME_KIND_CASTING, where); exp.Dispose(); re = out2; }
             return (rm, re);
         }
+
+        private static DType FrexpExponentDType => DTypeRegistry.CInt.default_descr();
     }
 }

@@ -1432,10 +1432,13 @@ namespace NumSharp.Tests.Fuzz
             ["cast_boundary.jsonl"] = 316,   // 395 at delivery (2026-11-09)
             ["astype_smoke.jsonl"] = 249,
             ["binary_arith.jsonl"] = 1782,   // +608 F-broadcast pairs (pp_fbcast_*, plan api-parameter-parity X3) - 2228
+            ["ufunc_binary_at.jsonl"] = 1450,
             ["binary_divmod_power.jsonl"] = 1896,   // +668 pp_fbcast_* (X3) - 2371
             ["bitwise.jsonl"] = 700,   // +180 pp_fbcast_* (X3) - 1178
             ["gcd.jsonl"] = 334,   // +112 pp_fbcast_* (X3) - 418
             ["comparison.jsonl"] = 2587,   // +912 pp_fbcast_* (X3) - 3234
+            ["comparison_reductions.jsonl"] = 678,
+            ["ufunc_ordered_folds.jsonl"] = 3465,
             ["creation.jsonl"] = 241,
             ["ndarray_ctor.jsonl"] = 5900,   // np.ndarray (plan np-ndarray-parity): values + layout facets, 5,919 at delivery
             ["conversion.jsonl"] = 862,
@@ -1545,6 +1548,8 @@ namespace NumSharp.Tests.Fuzz
             ["tail.jsonl"] = 1872,
             ["unary.jsonl"] = 5969,
             ["unary_extra.jsonl"] = 6052,
+            ["unary_dtype_resolution.jsonl"] = 1715,
+            ["unary_at.jsonl"] = 1800,
             ["where.jsonl"] = 75,
             ["windows.jsonl"] = 200,
             // The array-object oracle (gen_viewflags_oracle.py, 2026-10-07): the returned object, its flags and its
