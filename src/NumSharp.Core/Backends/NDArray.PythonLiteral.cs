@@ -269,7 +269,7 @@ namespace NumSharp
         ///     ravel, a copy or an operation result is unmarked anyway. A bool, a string, a <see cref="Half"/> /
         ///     <c>char</c> and a <c>decimal</c> already hold the dtype NumPy's array of them has.
         /// </remarks>
-        private static NDArray PythonScalarAsArray(NDArray a)
+        internal static NDArray PythonScalarAsArray(NDArray a)
         {
             if (!a.WasPythonLiteral)
                 return a;

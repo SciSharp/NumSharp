@@ -3002,12 +3002,62 @@ def gen_ufunc_reduction_methods():
         special = operand(np.array([0, -0.0, np.nan, 1, -np.inf, np.nan], dtype="float64"), "c")[1]
         check(ufunc, "reduceat", "nan_zero", [special], indices=[0, 2, 4])
 
+def gen_ufunc_outer_methods():
+    names = (
+        "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder", "fmod",
+        "maximum", "minimum", "fmax", "fmin", "equal", "not_equal", "less", "less_equal", "greater", "greater_equal",
+        "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or", "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm",
+        "hypot", "arctan2", "logaddexp", "logaddexp2", "nextafter", "copysign", "heaviside", "divmod",
+    )
+    discrete = {"bitwise_and", "bitwise_or", "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm"}
+    complex_ok = {"add", "subtract", "multiply", "true_divide", "power", "float_power", "maximum", "minimum",
+                  "fmax", "fmin", "equal", "not_equal", "logical_and", "logical_or", "logical_xor"}
+
+    def check(name, layout, descriptors, **params):
+        def call(ops):
+            kw = {}
+            if "dtype" in params:
+                kw["dtype"] = params["dtype"]
+            if params.get("out"):
+                kw["out"] = (ops[2], ops[3]) if name == "divmod" else ops[2]
+            if params.get("mask"):
+                kw["where"] = ops[-1]
+            return getattr(np, name).outer(ops[0], ops[1], **kw)
+
+        emit("ufunc_outer", f"ufunc.{name}.outer", layout, descriptors, params,
+             "tuple" if name == "divmod" else "array", call)
+
+    for name in names:
+        dtypes = ["int16", "uint64"] if name in discrete else ["int16", "float32", "float64"]
+        if name in complex_ok:
+            dtypes += ["complex128"]
+        for dtype in dtypes:
+            left = values((2, 3), dtype, seed=1, lo=1, hi=4)
+            right = values((3, 2), dtype, seed=2, lo=1, hi=3)
+            # Integral exponents use the bit-exact complex power loop shared with the elementwise ufunc.
+            # The fractional/complex exponent branch's libm difference is already tracked as F5.
+            if dtype == "complex128" and name in ("power", "float_power"):
+                right = values((3, 2), "int16", seed=2, lo=1, hi=3).astype(dtype)
+            for lhs, rhs in (("c", "c"), ("f", "f"), ("strided_neg", "c_offset"), ("bcast_offset", "reversed")):
+                pair = [operand(left, lhs)[1], operand(right, rhs)[1]]
+                check(name, f"{dtype}:{lhs}:{rhs}", pair)
+        left = operand(np.array([2, 3], dtype="int16"), "c")[1]
+        right = operand(np.array(2, dtype="int16"), "c")[1]
+        check(name, "scalar_rhs", [left, right])
+        empty = operand(np.zeros((0, 2), dtype="int16"), "c")[1]
+        check(name, "empty", [empty, left])
+        mask = operand(np.array([True, False], dtype="bool"), "c")[1]
+        expected = getattr(np, name).outer(np.array([2, 3], dtype="int16"), np.int16(2))
+        outputs = [operand(np.full_like(slot, 7), "strided_neg")[1]
+                   for slot in (expected if name == "divmod" else (expected,))]
+        check(name, "masked_out", [left, right, *outputs, mask], out=True, mask=True)
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
-            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods]
+            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods]
 
 
 def write_jsonl(path, cases):

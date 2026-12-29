@@ -43,7 +43,7 @@ namespace NumSharp
             }
 
             /// <summary>Method forms of <see cref="np.multiply"/>.</summary>
-            public static class multiply
+            public static partial class multiply
             {
                 /// <summary>Multiplies the elements along an axis. The default axis is 0.</summary>
                 /// <remarks>An omitted initial selects the ufunc's default. An explicit null starts from the first element.</remarks>

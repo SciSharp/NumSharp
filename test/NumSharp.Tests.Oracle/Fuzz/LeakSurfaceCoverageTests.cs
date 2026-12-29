@@ -67,7 +67,7 @@ namespace NumSharp.Tests.Fuzz
         ///     short owner id used in coverage ids.
         /// </summary>
         public static readonly (string Id, Type Type, bool DeclaredOnly)[] ObjectOwners =
-        {
+        [
             ("Generator", typeof(Generator), false),
             ("SeedSequence", typeof(SeedSequence), false),
             ("BitGenerator", typeof(BitGenerator), false),
@@ -97,12 +97,11 @@ namespace NumSharp.Tests.Fuzz
             // ndarray member it re-declares to return a chararray. What it merely inherits is the ndarray module's.
             ("NDCharArray", typeof(NDCharArray), true),
             ("NDMemmap", typeof(NDMemmap), true),
-            ("np.ufunc.ma.add", typeof(np.ufunc.ma.add), true),
-            ("np.ufunc.ma.multiply", typeof(np.ufunc.ma.multiply), true),
-            ("np.ufunc.add", typeof(np.ufunc.add), true),
-            ("np.ufunc.multiply", typeof(np.ufunc.multiply), true),
-            ("np.ufunc.maximum", typeof(np.ufunc.maximum), true),
-            ("np.ufunc.minimum", typeof(np.ufunc.minimum), true),
+            ..typeof(np.ufunc).GetNestedTypes(BindingFlags.Public)
+                .Where(type => type != typeof(np.ufunc.ma))
+                .Select(type => ($"np.ufunc.{type.Name}", type, true)),
+            ..typeof(np.ufunc.ma).GetNestedTypes(BindingFlags.Public)
+                .Select(type => ($"np.ufunc.ma.{type.Name}", type, true)),
             // NDListArray (numpy.char's object array of lists): it holds NumSharp arrays (the pieces and the element
             // ranges), and every member that moves the lists builds new ones.
             ("NDListArray", typeof(NDListArray), false),
@@ -118,7 +117,7 @@ namespace NumSharp.Tests.Fuzz
             // basis_name under NumPy's names, __name__ / __module__, the printed <class '...'> and the conversion to the
             // CLR type. domain / window hand out the process-wide shared arrays (Ownership.SharedArrays).
             ("NDPolyClass", typeof(NDPolyClass), false),
-        };
+        ];
 
         /// <summary>
         ///     The types whose operators are enumerated, with their owner id: the array types, plus every
@@ -564,6 +563,9 @@ namespace NumSharp.Tests.Fuzz
                     return "corpus: polyclass operators";
                 return null;
             }
+
+            if (m.Owner.StartsWith("np.ufunc.", StringComparison.Ordinal) && Has(m.Id["np.".Length..]))
+                return "corpus: ufunc";
 
             switch (m.Owner)
             {

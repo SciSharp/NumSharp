@@ -81,6 +81,87 @@ namespace NumSharp.Tests.Fuzz
                         _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
                     };
                 }
+                case "ufunc.add.outer":
+                case "ufunc.subtract.outer":
+                case "ufunc.multiply.outer":
+                case "ufunc.true_divide.outer":
+                case "ufunc.floor_divide.outer":
+                case "ufunc.power.outer":
+                case "ufunc.float_power.outer":
+                case "ufunc.remainder.outer":
+                case "ufunc.fmod.outer":
+                case "ufunc.maximum.outer":
+                case "ufunc.minimum.outer":
+                case "ufunc.fmax.outer":
+                case "ufunc.fmin.outer":
+                case "ufunc.equal.outer":
+                case "ufunc.not_equal.outer":
+                case "ufunc.less.outer":
+                case "ufunc.less_equal.outer":
+                case "ufunc.greater.outer":
+                case "ufunc.greater_equal.outer":
+                case "ufunc.logical_and.outer":
+                case "ufunc.logical_or.outer":
+                case "ufunc.logical_xor.outer":
+                case "ufunc.bitwise_and.outer":
+                case "ufunc.bitwise_or.outer":
+                case "ufunc.bitwise_xor.outer":
+                case "ufunc.left_shift.outer":
+                case "ufunc.right_shift.outer":
+                case "ufunc.gcd.outer":
+                case "ufunc.lcm.outer":
+                case "ufunc.hypot.outer":
+                case "ufunc.arctan2.outer":
+                case "ufunc.logaddexp.outer":
+                case "ufunc.logaddexp2.outer":
+                case "ufunc.nextafter.outer":
+                case "ufunc.copysign.outer":
+                case "ufunc.heaviside.outer":
+                {
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[2] : null;
+                    NDArray where = p.ContainsKey("mask") ? ops[^1] : null;
+                    return op switch
+                    {
+                        "ufunc.add.outer" => np.ufunc.add.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.subtract.outer" => np.ufunc.subtract.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.multiply.outer" => np.ufunc.multiply.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.true_divide.outer" => np.ufunc.true_divide.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.floor_divide.outer" => np.ufunc.floor_divide.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.power.outer" => np.ufunc.power.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.float_power.outer" => np.ufunc.float_power.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.remainder.outer" => np.ufunc.remainder.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.fmod.outer" => np.ufunc.fmod.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.maximum.outer" => np.ufunc.maximum.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.minimum.outer" => np.ufunc.minimum.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.fmax.outer" => np.ufunc.fmax.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.fmin.outer" => np.ufunc.fmin.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.equal.outer" => np.ufunc.equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.not_equal.outer" => np.ufunc.not_equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.less.outer" => np.ufunc.less.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.less_equal.outer" => np.ufunc.less_equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.greater.outer" => np.ufunc.greater.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.greater_equal.outer" => np.ufunc.greater_equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logical_and.outer" => np.ufunc.logical_and.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logical_or.outer" => np.ufunc.logical_or.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logical_xor.outer" => np.ufunc.logical_xor.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.bitwise_and.outer" => np.ufunc.bitwise_and.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.bitwise_or.outer" => np.ufunc.bitwise_or.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.bitwise_xor.outer" => np.ufunc.bitwise_xor.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.left_shift.outer" => np.ufunc.left_shift.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.right_shift.outer" => np.ufunc.right_shift.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.gcd.outer" => np.ufunc.gcd.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.lcm.outer" => np.ufunc.lcm.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.hypot.outer" => np.ufunc.hypot.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.arctan2.outer" => np.ufunc.arctan2.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logaddexp.outer" => np.ufunc.logaddexp.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logaddexp2.outer" => np.ufunc.logaddexp2.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.nextafter.outer" => np.ufunc.nextafter.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.copysign.outer" => np.ufunc.copysign.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.heaviside.outer" => np.ufunc.heaviside.outer(ops[0], ops[1], output, where, dtype),
+                        _ => throw new InvalidOperationException($"Unregistered ufunc outer operation '{op}'.")
+                    };
+                }
                 case "ufunc.add.reduce":
                 case "ufunc.multiply.reduce":
                 case "ufunc.maximum.reduce":
@@ -324,6 +405,14 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ufunc.divmod.outer":
+                {
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    (NDArray Quotient, NDArray Remainder) output = p.ContainsKey("out") ? (ops[2], ops[3]) : default;
+                    NDArray where = p.ContainsKey("mask") ? ops[^1] : null;
+                    (NDArray quotient, NDArray remainder) = np.ufunc.divmod.outer(ops[0], ops[1], output, where, dtype);
+                    return [quotient, remainder];
+                }
                 case "genfromtxt":
                 {
                     NDMaskedArray masked = (NDMaskedArray)SurfaceGenFromTxt(p, true);
