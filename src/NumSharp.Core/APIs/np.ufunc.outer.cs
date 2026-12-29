@@ -133,25 +133,7 @@ namespace NumSharp
                 using NDArray left = PrepareOuterOperand(A, B.ndim);
                 using NDArray right = PrepareOuterOperand(B, 0);
                 TResult result = apply(left ?? A, right ?? B, @out, where, dtype);
-                if (dtype?.Meta is LegacyBuiltinDTypeMeta { OwnsTypeCode: false })
-                {
-                    if (@out is null && result is NDArray array)
-                        PreserveOuterDescriptor(array, A, B, dtype);
-                    else if (result is ValueTuple<NDArray, NDArray> pair && @out is ValueTuple<NDArray, NDArray> supplied)
-                    {
-                        if (supplied.Item1 is null)
-                            PreserveOuterDescriptor(pair.Item1, A, B, dtype);
-                        if (supplied.Item2 is null)
-                            PreserveOuterDescriptor(pair.Item2, A, B, dtype);
-                    }
-                }
-                return result;
-            }
-
-            private static void PreserveOuterDescriptor(NDArray result, NDArray left, NDArray right, DType dtype)
-            {
-                if (!ReferenceEquals(result.Storage, left.Storage) && !ReferenceEquals(result.Storage, right.Storage))
-                    result.Storage.AdoptLaneSharingDescr(dtype);
+                return NDArray.PreserveUfuncResultDescriptor(result, @out, A, B, dtype);
             }
 
             // PyArray_FROM_O materializes Python scalars as strong arrays before the ufunc resolves the loop.

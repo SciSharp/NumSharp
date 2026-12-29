@@ -322,6 +322,30 @@ namespace NumSharp
                 ? Backends.Strings.NDVStringMove.Full(shape, 1L, dtype)
                 : Backends.Strings.NDStringArrays.Full(shape, 1L, dtype);
 
+        internal static TResult PreserveUfuncResultDescriptor<TResult, TOut>(TResult result, TOut suppliedOut,
+            NDArray left, NDArray right, DType dtype)
+        {
+            if (dtype?.Meta is not LegacyBuiltinDTypeMeta { OwnsTypeCode: false })
+                return result;
+
+            if (suppliedOut is null && result is NDArray array)
+                AdoptDescriptor(array, left, right, dtype);
+            else if (result is ValueTuple<NDArray, NDArray> pair && suppliedOut is ValueTuple<NDArray, NDArray> supplied)
+            {
+                if (supplied.Item1 is null)
+                    AdoptDescriptor(pair.Item1, left, right, dtype);
+                if (supplied.Item2 is null)
+                    AdoptDescriptor(pair.Item2, left, right, dtype);
+            }
+            return result;
+
+            static void AdoptDescriptor(NDArray array, NDArray left, NDArray right, DType dtype)
+            {
+                if (!ReferenceEquals(array.Storage, left.Storage) && !ReferenceEquals(array.Storage, right.Storage))
+                    array.Storage.AdoptLaneSharingDescr(dtype);
+            }
+        }
+
         /// <summary>
         ///     Labels a FRESH array that a creation routine allocated by storage lane with the lane-sharing C-type class the
         ///     caller asked for (<c>np.ones(3, np.longdouble)</c> reports <c>'g'</c>, Windows' <c>np.full(2, 7, np.intc)</c>
