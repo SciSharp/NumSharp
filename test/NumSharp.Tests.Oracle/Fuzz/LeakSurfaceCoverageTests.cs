@@ -564,8 +564,13 @@ namespace NumSharp.Tests.Fuzz
                 return null;
             }
 
-            if (m.Owner.StartsWith("np.ufunc.", StringComparison.Ordinal) && Has(m.Id["np.".Length..]))
-                return "corpus: ufunc";
+            if (m.Owner.StartsWith("np.ufunc.", StringComparison.Ordinal))
+            {
+                // Masked methods share the ma corpus namespace with the rest of numpy.ma.
+                string prefix = m.Owner.StartsWith("np.ufunc.ma.", StringComparison.Ordinal) ? "np.ufunc." : "np.";
+                if (Has(m.Id[prefix.Length..]))
+                    return "corpus: ufunc";
+            }
 
             switch (m.Owner)
             {
