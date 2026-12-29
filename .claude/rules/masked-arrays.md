@@ -12,6 +12,14 @@ the text classes included. The masked reductions' statistics (`ma.mean` / `ma.va
 
 ## Semantics, by result kind
 
+- `np.ufunc.ma.add.reduce(target, axis=0, dtype=None)` fills masked elements with zero, passes `dtype` only for an
+  explicit mask and reduces that mask with logical AND. A 0-d input is reshaped to one element. An unmasked scalar is
+  returned in the usual `NDMaskedArray` scalar wrapper. `np.ufunc.ma.multiply.accumulate(target, axis=0)` fills with one
+  and returns a result with `nomask`; it requires a non-scalar input and exactly one axis. Both start with default fill
+  value and soft mask state.
+- `sharedmask` follows NumPy's constructor and result metadata. Copying a supplied mask or reshaping it in the
+  constructor clears the flag, slicing with a mask sets it, and ordinary views and copies inherit it. It may be set
+  with `nomask` or on a copied result. `unshare_mask` copies an explicit mask when the flag is set and clears the flag.
 - Inheritance of the fill value and the hard mask: the `_arraymethod` views inherit, `take` does not, the `*_like`
   functions copy the mask, `_fromnxfunction` results always carry a mask array, `concatenate` shrinks an all-False mask.
   `ma.array` is soft by default, `masked_array` inherits the hardness, and a caller's bool mask is ADOPTED
@@ -127,10 +135,10 @@ the text classes included. The masked reductions' statistics (`ma.mean` / `ma.va
   stream)` runs ndarray's checks on the data and returns `this`. `getfield(dtype, offset)` is a masked VIEW of the data's
   field carrying the same mask memory (a masked write through either reaches the other), the hard-mask flag and a
   converted COPY of the stored fill (`__array_finalize__`); `setfield(val, dtype, offset)` is ndarray's, on the data
-  alone (masked slots and a hard mask included, the mask unchanged). Not offered: `flags` / `setflags` (the stored data
-  is the caller's object, so a flag would reach the caller's array), `sharedmask` (sharing is not tracked), and NumPy's
-  `get_fill_value` / `set_fill_value` / `get_real` / `get_imag` (C# reserves those names for the property accessors:
-  CS0571).
+  alone (masked slots and a hard mask included, the mask unchanged). `sharedmask` reports NumPy's mask-sharing flag.
+  `GetFillValue()` and `SetFillValue(...)` expose NumPy's instance fill methods with C# spellings because the lowercase
+  names collide with the `fill_value` property accessors (CS0571). `flags` / `setflags` and `get_real` / `get_imag`
+  remain outside this surface.
 - Open: a 0-d result NumPy returns as a plain scalar stays a 0-d masked array. `NDArray.view()` of a DISPOSED array
   returns a live view over the freed buffer (`InitializeArc` ignores `TryAddRef`'s failure).
 - Gate: `Ma/NDMaskedArrayInheritanceTests.cs` (probed member by member against NumPy).
@@ -153,6 +161,8 @@ Stored as NumPy stores it, for every dtype (`Ma/NDMaskedArray.cs`; `_fill_value`
   back `(sbyte)5`, after a read of the default `5L`; `fill_value = null` after `fill_value = 5` writes 999999 into the int8
   fill (63). An array with dimensions into a stored 0-d fill is NumPy's `ValueError: setting an array element with a
   sequence.` (complex: `only 0-dimensional arrays can be converted to Python scalars`).
+- The instance methods `GetFillValue()` and `SetFillValue(value)` call the same property accessors. Their NumPy
+  spellings `get_fill_value` and `set_fill_value` are reserved by the C# property.
 - Inheritance: `_update_from` (the `_arraymethod` family, views, the masked ufuncs, the operators) SHARES the stored
   object, so once a fill was set or read, a set on either array reaches both (`x.copy()` included);
   `__array_finalize__` (constructors, `astype`, `view`, `byteswap`, `argpartition`, `masked_where`, the `*_like`

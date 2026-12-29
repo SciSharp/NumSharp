@@ -134,6 +134,8 @@ OBJECT_SURFACE_PATHS = tuple("numpy." + surface.path for surface in OBJECT_SURFA
 # values(), items(), get(), close() - and match exactly.)
 MEMBER_ALIASES = {
     ("flatiter", "base"): "Base",
+    ("ma.MaskedArray", "get_fill_value"): "GetFillValue",
+    ("ma.MaskedArray", "set_fill_value"): "SetFillValue",
 }
 
 
@@ -606,12 +608,6 @@ def protocol_credit(owner: str, name: str, clr_type: str, type_inventory: Mappin
 # must not inherit rules nobody reviewed for it.
 _SHAPE_RULED_UFUNC_METHODS = frozenset({"reduce", "accumulate", "reduceat", "outer", "at"})
 
-# Shared tail of every protocol row's note: why NumSharp can never match the member today.
-_NO_UFUNC_OBJECT = ("NumSharp exposes NumPy's ufuncs as functions, not first-class ufunc objects, "
-                    "so no object member can match; related np.sum/cumsum/outer operations do not "
-                    "implement it. Catalogued outside the headline scope.")
-
-
 def ufunc_protocol_methods(np: Any) -> tuple[str, ...]:
     """Return the public methods of NumPy's ufunc type, read from the pinned NumPy.
 
@@ -696,8 +692,8 @@ def ufunc_protocol_rows(
       NumPy sets their ``reduce`` to None; ``ma.maximum``/``ma.minimum`` have reduce and outer;
       the domained and unary wrappers have none. Only methods that are callable get rows.
 
-    Every row is ``missing``: NumSharp exposes ufuncs as functions, so no NumSharp member can
-    implement an object member. Rows never enter the headline scope.
+    Rows start as ``missing``. The object inventory credits methods exposed by NumSharp's
+    ufunc facades. Rows never enter the headline scope.
 
     :param np: the imported, version-pinned ``numpy`` module.
     :param seen_ids: ids emitted so far; updated in place, and an id already present is skipped
@@ -782,7 +778,7 @@ def ufunc_protocol_rows(
                     # a refused Python protocol carries an applicability too, so that field alone no
                     # longer identifies these rows.
                     "ufunc_protocol": True,
-                    "notes": note + " " + _NO_UFUNC_OBJECT,
+                    "notes": note + " Catalogued outside the headline scope.",
                 })
     return rows
 
@@ -1200,10 +1196,28 @@ def object_surface_rows(
         # independently searchable (add.reduce, maximum.accumulate, add.resolve_dtypes, ...).
         # A method exists even when the ufunc's arity/core signature makes calling it
         # invalid; the rows record that distinction instead of hiding the method.
-        rows.extend(ufunc_protocol_rows(
+        protocol_rows = ufunc_protocol_rows(
             np, seen_ids, (("", ""), *ufunc_namespaces),
             signature=signature, documentation_url=documentation_url,
-        ))
+        )
+        for row in protocol_rows:
+            if row["applicability"] == "not_applicable":
+                continue
+            owner, _, name = row["id"].removeprefix("numpy.").rpartition(".")
+            clr_type = "NumSharp.np+ufunc+" + owner.replace(".", "+")
+            members = object_types.get(clr_type, {}).get("methods", [])
+            member = next((method for method in members if method["name"] == name), None)
+            if member is None:
+                continue
+            paths = sources.locate(clr_type, member)
+            if not paths:
+                raise ValueError(f"Ufunc method {row['id']} matched {clr_type}.{name} without source evidence.")
+            row.update({"availability": "alias", "support": "declared", "status": "available",
+                        "numsharp_target": clr_type.replace("+", ".") + "." + name,
+                        "numsharp_signatures": member["signatures"], "numsharp_obsolete": member["obsolete"],
+                        "numsharp_source_paths": paths,
+                        "numsharp_source_urls": [source_base_url + path for path in paths]})
+        rows.extend(protocol_rows)
     finally:
         archive.close()
     return rows

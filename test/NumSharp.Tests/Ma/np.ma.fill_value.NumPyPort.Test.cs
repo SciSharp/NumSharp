@@ -125,6 +125,29 @@ namespace NumSharp.Tests.Ma
             Raises<ValueError>(() => Ma(I8(), 5).fill_value = np.array(new long[] { 1, 2 }), "setting an array element with a sequence.");
         }
 
+        [TestMethod]
+        public void FillMethods_UseTheSameStoredValueAsTheProperty()
+        {
+            NDMaskedArray unread = Ma(I8());
+            unread.SetFillValue(5.7);
+            Exactly(unread.fill_value, (sbyte)5);
+            unread.SetFillValue();
+            Exactly(unread.GetFillValue(), (sbyte)63);
+
+            NDMaskedArray read = Ma(I8());
+            Exactly(read.GetFillValue(), 999999L);
+            read.fill_value = 5.7;
+            Exactly(read.GetFillValue(), 5L);
+        }
+
+        [TestMethod]
+        public void FillMethods_RefuseToChangeTheMaskedSingleton()
+        {
+            const string message = "attributes of masked are not writeable";
+            Raises<AttributeError>(() => np.ma.masked.GetFillValue(), message);
+            Raises<AttributeError>(() => np.ma.masked.SetFillValue(5), message);
+        }
+
         /// <summary>astype re-checks a STORED fill against the new dtype under <c>errstate(invalid='raise')</c> (NumPy
         /// 2.5.4's <c>_check_fill_value_or_default</c>): a fill that converts is stored converted, one that does not (the
         /// materialized 1e20 into an integer) is dropped, and an unread array stores nothing — both read the result's own

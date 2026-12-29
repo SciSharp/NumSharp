@@ -983,7 +983,50 @@ def gen_apply():
                      lambda ops, f=fn, ax=axes: ma.apply_over_axes(f, ops[0], ax))
 
 
-SECTIONS = [gen_create, gen_join, gen_fill, gen_query, gen_putmask, gen_products, gen_edges, gen_apply]
+def gen_ufunc_methods():
+    """Wrapper methods keep different masks from MaskedArray.sum and cumprod."""
+    runs = [(ALL13, [(3, 4)], FEW_KINDS, FEW_MASKS),
+            (["int8", "float64"], [(), (1,), (4,), (0, 3)], ["c"], FEW_MASKS)]
+    for _, shape, _, label, desc in matrix(runs, seed=0):
+        for axis in [0, -1]:
+            emit("ufunc", "add.reduce", f"{label}.{shape}.ax{axis}", [desc], {"axis": axis}, "masked",
+                 lambda ops, ax=axis: ma.add.reduce(ops[0], axis=ax), raw=True)
+            emit("ufunc", "multiply.accumulate", f"{label}.{shape}.ax{axis}", [desc], {"axis": axis}, "masked",
+                 lambda ops, ax=axis: ma.multiply.accumulate(ops[0], axis=ax), raw=True)
+
+    for _, shape, _, label, desc in matrix([(["int8"], [(), (3, 4)], ["c"], FEW_MASKS)], seed=0):
+        for axis in [0, None, (), (0,), (0, 1), (0, 0), (2,)]:
+            for plain in [True, False] if "mask" not in desc else [False]:
+                params = {"axis": axis, **({"plain": True} if plain else {})}
+                emit("ufunc", "add.reduce", f"{label}.{shape}.{plain}.ax{axis}", [desc], {**params, "dtype": "float32"}, "masked",
+                     lambda ops, ax=axis, p=plain: ma.add.reduce(ops[0].data if p else ops[0], axis=ax, dtype=np.float32),
+                     raw=True)
+                emit("ufunc", "multiply.accumulate", f"{label}.{shape}.{plain}.ax{axis}", [desc], params, "masked",
+                     lambda ops, ax=axis, p=plain: ma.multiply.accumulate(ops[0].data if p else ops[0], axis=ax), raw=True)
+
+
+def gen_sharedmask():
+    """NumPy's sharedmask flag is distinct from whether two arrays alias a mask buffer."""
+    methods = {"self": lambda x: x, "slice": lambda x: x[:1], "fancy": lambda x: x[[1, 0]],
+               "view": lambda x: x.view(), "copy": lambda x: x.copy(), "reshape": lambda x: x.reshape(4),
+               "astype": lambda x: x.astype(np.float64), "transpose": lambda x: x.T, "real": lambda x: x.real,
+               "matrix_transpose": lambda x: x.mT,
+               "ndmin": lambda x: ma.array(x, ndmin=3), "discard": lambda x: ma.array(x, keep_mask=False),
+               "explicit": lambda x: ma.array(x, mask=False), "replace": lambda x: ma.array(x, mask=False, keep_mask=False),
+               "negate": lambda x: -x, "comparison": lambda x: x < 3, "add": lambda x: ma.add(x, x),
+               "reduce": lambda x: ma.add.reduce(x), "atleast": ma.atleast_2d,
+               "plain_copy": lambda x: ma.copy(x.data), "take": lambda x: ma.take(x, [0], axis=0),
+               "stack": lambda x: ma.stack([x, x]), "hsplit": lambda x: ma.hsplit(x, 2)[0],
+               "masked_all": lambda x: ma.masked_all(x.shape), "concatenate": lambda x: ma.concatenate([x, x])}
+    for label, desc in mkinds(sf.values((2, 2), "int64"), ["c", "reversed"], FEW_MASKS):
+        for copy in (True, False):
+            for name, fn in methods.items():
+                emit("sharedmask", "sharedmask", f"{label}.{copy}.{name}", [desc], {"copy": copy, "method": name},
+                     "text", lambda ops, f=fn, c=copy: f(ma.array(ops[0], copy=c)).sharedmask)
+
+
+SECTIONS = [gen_create, gen_join, gen_fill, gen_query, gen_putmask, gen_products, gen_edges, gen_apply,
+            gen_ufunc_methods, gen_sharedmask]
 
 
 # =============================================================================================================

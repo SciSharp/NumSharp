@@ -238,8 +238,15 @@ class ObjectSurfaceTests(unittest.TestCase):
         for absent in ("numpy.ma.equal.reduce", "numpy.ma.maximum.accumulate", "numpy.ma.divide.reduce",
                        "numpy.ma.sqrt.at", "numpy.ma.add.at", "numpy.ma.add.resolve_dtypes"):
             self.assertNotIn(absent, self.by_id, absent)
-        for row in rows.values():
-            self.assertEqual(("missing", "conditional", "ma"), (row["status"], row["applicability"], row["surface"]))
+        targets = {
+            "numpy.ma.add.reduce": "NumSharp.np.ufunc.ma.add.reduce",
+            "numpy.ma.multiply.accumulate": "NumSharp.np.ufunc.ma.multiply.accumulate",
+        }
+        for row_id, row in rows.items():
+            target = targets.get(row_id)
+            self.assertEqual(target, row["numsharp_target"], row_id)
+            self.assertEqual("available" if target else "missing", row["status"], row_id)
+            self.assertEqual(("conditional", "ma"), (row["applicability"], row["surface"]), row_id)
         # The rows describe NumPy's real behaviour.
         data = np.ma.array([1, 2, 3], mask=[False, True, False])
         self.assertEqual(4, np.ma.add.reduce(data))

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace NumSharp.Tests.Ma
@@ -268,6 +269,113 @@ namespace NumSharp.Tests.Ma
             Action masked = () => np.ma.alltrue(np.ma.array(x, mask: new[,] { { false, true }, { false, false } }), 0, np.int64);
             masked.Should().Throw<TypeError>()
                   .WithMessage("No loop matching the specified signature and casting was found for ufunc logical_and");
+        }
+
+        [TestMethod]
+        public void MaskedUfuncMethods_UseTheirOwnMaskRulesAndDefaultAxis()
+        {
+            using NDScope scope = NDScope.Open();
+            NDArray data = np.array(new long[,] { { 2, 3 }, { 4, 5 } });
+            NDArray mask = np.array(new bool[,] { { false, true }, { false, true } });
+            NDArray fill = NDArray.Scalar(42L);
+            NDMaskedArray source = new NDMaskedArray(data, mask, fill) { _hardmask = true };
+
+            NDMaskedArray sum = np.ufunc.ma.add.reduce(source);
+            sum._data.ToArray<long>().Should().Equal(6L, 0L);
+            sum._mask.ToArray<bool>().Should().Equal(false, true);
+            sum.hardmask.Should().BeFalse();
+            sum._fill_value.Should().BeNull();
+
+            NDMaskedArray product = np.ufunc.ma.multiply.accumulate(source);
+            product._data.ToArray<long>().Should().Equal(2L, 1L, 8L, 1L);
+            IsNomask(product).Should().BeTrue();
+            product.hardmask.Should().BeFalse();
+            product._fill_value.Should().BeNull();
+            data.ToArray<long>().Should().Equal(2L, 3L, 4L, 5L);
+            mask.ToArray<bool>().Should().Equal(false, true, false, true);
+        }
+
+        [TestMethod]
+        public void MaskedUfuncMethods_AcceptPlainSequencesAndMatrixShape()
+        {
+            using NDScope scope = NDScope.Open();
+            np.ufunc.ma.add.reduce((1L, 2L, 3L))._data.GetInt64().Should().Be(6L);
+            np.ufunc.ma.multiply.accumulate(new List<long> { 1, 2, 3 })._data.ToArray<long>().Should().Equal(1L, 2L, 6L);
+
+            NDMatrix matrix = np.matrix(new long[,] { { 1, 2 }, { 3, 4 } });
+            NDMaskedArray rows = np.ufunc.ma.add.reduce(matrix, axis: 1);
+            rows.shape.Should().Equal(1L, 2L);
+            rows._data.ToArray<long>().Should().Equal(3L, 7L);
+            NDMaskedArray all = np.ufunc.ma.add.reduce(matrix, axis: null);
+            all.shape.Should().Equal(1L, 1L);
+            all._data.ToArray<long>().Should().Equal(10L);
+        }
+
+        [TestMethod]
+        public void Sharedmask_TracksDerivationAndUnsharesOnlyOnce()
+        {
+            using NDScope scope = NDScope.Open();
+            NDArray data = np.array(new[] { 1, 2, 3 });
+            NDArray mask = np.array(new[] { false, true, false });
+            NDMaskedArray shared = np.ma.array(data, mask: mask);
+            shared.sharedmask.Should().BeTrue();
+            NDMaskedArray view = shared.view();
+            view.sharedmask.Should().BeTrue();
+            view.unshare_mask().Should().BeSameAs(view);
+            using NDArray replacement = view._mask;
+            view.sharedmask.Should().BeFalse();
+            view.unshare_mask();
+            view._mask.Should().BeSameAs(replacement);
+            view[0] = np.ma.NDMasked;
+            mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            NDMaskedArray copied = np.ma.array(data, mask: mask, copy: true);
+            copied.sharedmask.Should().BeFalse();
+            NDArray privateMask = copied._mask;
+            copied.unshare_mask();
+            copied._mask.Should().BeSameAs(privateMask);
+            ((NDMaskedArray)copied["0:2"]).sharedmask.Should().BeTrue();
+            np.ma.array(data, mask: mask.reshape(1, 3)).sharedmask.Should().BeFalse();
+
+            NDMaskedArray noMask = np.ma.array(data);
+            noMask.sharedmask.Should().BeTrue();
+            noMask.unshare_mask();
+            noMask.sharedmask.Should().BeFalse();
+            IsNomask(noMask).Should().BeTrue();
+            np.ma.array(new[] { 1, 2, 3 }).sharedmask.Should().BeFalse();
+            NDArray condition = np.array(new[] { false, true, false });
+            NDMaskedArray selected = np.ma.where(condition, shared, 0);
+            selected.sharedmask.Should().BeTrue();
+            IsNomask(selected).Should().BeFalse();
+            NDMaskedArray selectedPlain = np.ma.where(condition, data, 0);
+            selectedPlain.sharedmask.Should().BeTrue();
+            IsNomask(selectedPlain).Should().BeTrue();
+            NDMaskedArray wrapped = new NDMaskedArray(data, mask, fill_value: null);
+            wrapped.sharedmask.Should().BeTrue();
+            wrapped.unshare_mask();
+            using NDArray wrappedReplacement = wrapped._mask;
+            wrapped[0] = np.ma.NDMasked;
+            mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            NDMaskedArray matrix = np.ma.array(data.reshape(1, 3), mask: mask.reshape(1, 3), copy: true);
+            matrix.sharedmask.Should().BeFalse();
+            NDMaskedArray transposed = matrix.mT;
+            transposed.sharedmask.Should().BeTrue();
+            transposed.unshare_mask();
+            using NDArray transposedReplacement = transposed._mask;
+            transposed[0, 0] = np.ma.NDMasked;
+            matrix._mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            NDMaskedArray compressed = np.ma.compress(np.array(new[] { true, true, true }), data, @out: shared);
+            compressed.sharedmask.Should().BeTrue();
+            compressed.unshare_mask();
+            using NDArray compressedReplacement = compressed._mask;
+            compressed[0] = np.ma.NDMasked;
+            mask.ToArray<bool>().Should().Equal(false, true, false);
+
+            np.ma.NDMasked.sharedmask.Should().BeTrue();
+            Action unshareConstant = () => np.ma.NDMasked.unshare_mask();
+            unshareConstant.Should().Throw<AttributeError>().WithMessage("attributes of masked are not writeable");
         }
 
         [TestMethod]

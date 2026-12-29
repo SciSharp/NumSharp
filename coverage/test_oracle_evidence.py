@@ -449,7 +449,8 @@ class CommittedCorpusTests(unittest.TestCase):
         rows = exports + coverage.extended_surface_rows(cls.np, {"modules": {}}, seen, {})
         rows += object_surface_rows(cls.np, {"objectTypes": {}}, seen, root=ROOT,
                                     source_base_url=coverage.NUMSHARP_SOURCE_BASE_URL,
-                                    signature=coverage.numpy_signature, documentation_url=documentation_url)
+                                     signature=coverage.numpy_signature, documentation_url=documentation_url,
+                                     ufunc_namespaces=coverage.UFUNC_PROTOCOL_NAMESPACES)
         # The scalar types' and the other classes' member rows (generator 1.14.0), as the generator emits them.
         rows += scalar_type_rows(cls.np, seen, signature=coverage.numpy_signature, documentation_url=documentation_url)
         rows += class_member_rows(cls.np, list(rows), seen, {}, root=ROOT,
