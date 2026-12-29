@@ -293,7 +293,7 @@ namespace NumSharp.IO
         {
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
-            if (dtype.Meta is StringDTypeMeta)
+            if (dtype.Meta is StringDTypeMeta or DatetimeDTypeMeta)
                 return dtype.isnative ? dtype.str : dtype.newbyteorder("=").str;
             if (dtype.Meta is VStringDTypeMeta)
                 return "|O";
@@ -366,12 +366,13 @@ namespace NumSharp.IO
                 return new DtypeInfo(NPTypeCode.Empty, 0, 1, littleEndian, ElementConversion.None, hasObject: true);
 
             // datetime64/timedelta64 carry a unit suffix, e.g. '<M8[ns]'.
-            if (kind == 'M' || kind == 'm')
+            if (kind is 'M' or 'm')
             {
-                string full = kind == 'M' ? "datetime64" : "timedelta64";
-                throw new NotSupportedException(
-                    $"{full} ('{s}') is not supported by NumSharp — it has no .NET analog yet. " +
-                    "Convert to an integer count of units in NumPy before saving.");
+                if (rest.Length == 0 || rest[0] != '8' || (rest.Length > 1 && rest[1] != '['))
+                    throw new FormatException($"descr is not a valid dtype descriptor: {PyLiteral.Repr(descr)}");
+                DatetimeDTypeMeta time = kind == 'M' ? DTypeRegistry.DateTime64 : DTypeRegistry.TimeDelta64;
+                DType native = time.Descr(DatetimeMetaData.Parse(rest.Substring(1)));
+                return new DtypeInfo(time.TypeCode, sizeof(long), sizeof(long), littleEndian, descr: native);
             }
 
             // A fixed-width string: '|S5' holds 5 bytes per element, '<U3' 3 UCS-4 code points (12 bytes) whose byte
@@ -1271,9 +1272,12 @@ namespace NumSharp.IO
 
             // A string file's elements are its descriptor's width: the mapped bytes become a string slice of that
             // descriptor (the lane alone cannot size them); every other dtype wraps a typed block.
-            NDArray nd = header.Dtype.Descr != null
-                ? WrapMappedStrings(header.Dtype.Descr, (byte*)dataPtr, count, free, new Shape(header.Shape, copy: false))
-                : WrapMappedBlock(header.Dtype.TypeCode, (void*)dataPtr, count, free, new Shape(header.Shape, copy: false));
+            Shape mappedShape = new(header.Shape, copy: false);
+            NDArray nd = header.Dtype.TypeCode == NPTypeCode.String
+                ? WrapMappedStrings(header.Dtype.Descr, dataPtr, count, free, mappedShape)
+                : WrapMappedBlock(header.Dtype.TypeCode, dataPtr, count, free, mappedShape);
+            if (header.Dtype.Descr?.Meta is DatetimeDTypeMeta)
+                nd.Storage.AdoptLaneSharingDescr(header.Dtype.Descr);
 
             // The mapped memory belongs to the file mapping, not the array — NumPy's memmap has the mmap
             // object as its (non-array) base and reports owndata=False in EVERY mode ('r'/'r+'/'c').
@@ -1345,6 +1349,8 @@ namespace NumSharp.IO
                 case NPTypeCode.Half:    return WrapAs<Half>(dataPtr, count, free, shape);
                 case NPTypeCode.Single:  return WrapAs<float>(dataPtr, count, free, shape);
                 case NPTypeCode.Double:  return WrapAs<double>(dataPtr, count, free, shape);
+                case NPTypeCode.DateTime64: return WrapAs<DateTime64Value>(dataPtr, count, free, shape);
+                case NPTypeCode.TimeDelta64: return WrapAs<TimeDelta64Value>(dataPtr, count, free, shape);
                 case NPTypeCode.Complex: return WrapAs<System.Numerics.Complex>(dataPtr, count, free, shape);
                 default:
                     throw new NotSupportedException($"{typeCode} cannot be memory-mapped.");

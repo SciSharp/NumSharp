@@ -115,8 +115,8 @@ OBJECT_SURFACES = (
     ObjectSurface("lib.NumpyVersion", "Runtime & diagnostics", disposition="tooling"),
     # Public classes whose members NumPy documents (or whose module NumPy lists as public) but which
     # had no object surface before generator 1.13.0, found by auditing the catalog against NumPy's
-    # documentation index and public-module list. NumSharp implements none of them yet.
-    ObjectSurface("busdaycalendar", "Date & time", disposition="subsystem"),
+    # documentation index and public-module list.
+    ObjectSurface("busdaycalendar", "Date & time", "NumSharp.NDBusinessDayCalendar"),
     ObjectSurface("ma.mrecords.MaskedRecords", "Masked record arrays", disposition="subsystem"),
     ObjectSurface("lib.Arrayterator", "Array iterators", disposition="tooling"),
     ObjectSurface("lib.user_array.container", "Array subclass helpers", disposition="tooling"),

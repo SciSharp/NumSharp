@@ -66,12 +66,13 @@ Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-
 | `\|b1`, `\|i1`, `\|u1` | Boolean, SByte, Byte | single-byte types use the `\|` prefix |
 | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | Int16…UInt64, Half, Single, Double | direct |
 | `<c16` | Complex | `<c8` (complex64) widens to Complex on read |
+| `<M8[unit]`, `<m8[unit]` | datetime64, timedelta64 | eight-byte counts with units and NaT preserved |
 | `\|S5`, `<U3`, `>U3` | fixed-width strings (`S`, `U`) | byte for byte; a `>U3` file is byte-swapped per code point |
 | `<U1` (written) | Char | a `Char` array is written as `<U1` (2-byte UTF-16 → 4-byte UCS-4; non-BMP rejected) |
 | `\|O` with NumPy's pickle | `StringDType` (`T`) | NumPy's protocol-4 pickle of the array, byte for byte; loading needs `allow_pickle: true` (see [`.npy` files](strings-and-bytes.md#npy-files)) |
 | - | Decimal | **`NotSupportedException`** - no NumPy dtype |
 
-Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Object arrays other than a `StringDType` array's pickle, structured/subarray dtypes, `datetime64`/`timedelta64`, `V`, zero-width `S0`/`U0`, `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
+Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Object arrays other than a `StringDType` array's pickle, structured/subarray dtypes, `V`, zero-width `S0`/`U0`, `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
 
 ---
 

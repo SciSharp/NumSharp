@@ -426,6 +426,7 @@ namespace NumSharp.Tests.IO
                 NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16,
                 NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.String,
                 NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex,
+                NPTypeCode.DateTime64, NPTypeCode.TimeDelta64,
             };
             CollectionAssert.AreEquivalent(expected, covered.ToArray(),
                 "every NumPy-representable NumSharp dtype must be exercised by the corpus " +

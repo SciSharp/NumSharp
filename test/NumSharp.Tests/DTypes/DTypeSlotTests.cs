@@ -126,7 +126,7 @@ namespace NumSharp.Tests.DTypes
         ///     Every class NumSharp.Core registers defines the slots its storage needs: a class with element storage
         ///     overrides <c>setitem</c>, <c>getitem</c>, <c>copyswapn</c> and <c>nonzero</c>; only the numeric classes define
         ///     <c>fill</c> (NumPy's <c>S</c>, <c>U</c> and <c>StringDType</c> have no fill function); a class without storage
-        ///     (the datetime pair until its storage lands, the three abstract Python scalar classes) overrides none. The count
+        ///     (the three abstract Python scalar classes) overrides none. The count
         ///     is a tripwire: a new class must decide its slots before it is counted.
         /// </summary>
         [TestMethod]
@@ -178,7 +178,7 @@ namespace NumSharp.Tests.DTypes
         {
             var without = CoreClasses().Where(m => !m.HasStorage).ToArray();
             without.Select(m => m.Name).Should().BeEquivalentTo(
-                new[] { "DateTime64DType", "TimeDelta64DType", "_PyLongDType", "_PyFloatDType", "_PyComplexDType" });
+                new[] { "_PyLongDType", "_PyFloatDType", "_PyComplexDType" });
             foreach (var m in without)
             {
                 var d = m.default_descr();

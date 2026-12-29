@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 using NumSharp.Generic;
 using NumSharp.Utilities;
 
@@ -339,6 +340,8 @@ namespace NumSharp
                 }
                 return;
             }
+            if (TryAssignTemporalView(target, value))
+                return;
             // PyArray_AssignArray: an array with more dimensions than the view loses its leading unit dimensions first (a
             // (1,) or (1, 1) value fills a 0-d view); one that still has more raises its broadcast error. The stripped value
             // is a reshape of the caller's array, this call's own.

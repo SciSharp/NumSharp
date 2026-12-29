@@ -60,7 +60,7 @@ public class NpTypeChecksBattleTests
         np.issctype(np.@decimal).Should().BeTrue();
         np.issctype(np.dtype("<i4")).Should().BeTrue();
         np.issctype(np.dtype(">f8")).Should().BeTrue("a non-native byte order still names float64's storage");
-        np.issctype(np.dtype("M8[s]")).Should().BeFalse("datetime64 has no storage lane, as NPTypeCode.Empty");
+        np.issctype(np.dtype("M8[s]")).Should().BeTrue();
         np.issctype(np.dtype("String")).Should().BeTrue("'<U0', a string class in the String lane");
     }
 

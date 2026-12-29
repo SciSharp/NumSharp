@@ -46,6 +46,28 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "isnat":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    return np.isnat(temporal);
+                }
+                case "busday_count":
+                case "busday_offset":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray dates = ops[0].view(day);
+                    using NDArray holidays = ops[2].view(day);
+                    string week = SurfStr(p, "weekmask");
+                    if (op == "busday_count")
+                    {
+                        using NDArray ends = ops[1].view(day);
+                        return np.busday_count(dates, ends, weekmask: week, holidays: holidays);
+                    }
+                    using NDArray shifted = np.busday_offset(dates, ops[1], SurfStr(p, "roll"), weekmask: week, holidays: holidays);
+                    if (shifted.dtype != day)
+                        throw new InvalidOperationException($"busday_offset produced {shifted.dtype}, expected {day}.");
+                    return shifted.view(DType.Int64);
+                }
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -258,6 +280,30 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "datetime_as_string":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    using NDArray formatted = np.datetime_as_string(temporal, SurfNullableStr(p, "unit"), SurfStr(p, "tz"));
+                    StringBuilder text = new(formatted.dtype.str);
+                    text.Append(':');
+                    for (long i = 0; i < formatted.size; i++)
+                    {
+                        if (i != 0)
+                            text.Append('|');
+                        text.Append((string)formatted.GetAtIndex(i));
+                    }
+                    return text.ToString();
+                }
+                case "busdaycalendar":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray holidays = ops[0].view(day);
+                    NDBusinessDayCalendar calendar = np.busdaycalendar(SurfStr(p, "weekmask"), holidays);
+                    using NDArray week = calendar.weekmask;
+                    using NDArray normalized = calendar.holidays;
+                    using NDArray counts = normalized.view(DType.Int64);
+                    return PyRepr(week.tolist()) + "/" + PyRepr(counts.tolist());
+                }
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),

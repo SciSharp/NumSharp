@@ -413,6 +413,8 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: return AliasAs<float>();
                 case NPTypeCode.Double: return AliasAs<double>();
                 case NPTypeCode.Decimal: return AliasAs<decimal>();
+                case NPTypeCode.DateTime64: return AliasAs<DateTime64Value>();
+                case NPTypeCode.TimeDelta64: return AliasAs<TimeDelta64Value>();
                 case NPTypeCode.Complex: return AliasAs<System.Numerics.Complex>();
                 default:
                     throw new NotSupportedException($"Type code {typeCode} is not supported.");

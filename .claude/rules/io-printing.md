@@ -48,12 +48,13 @@ lifts it.
 | Boolean/SByte/Byte | `\|b1` / `\|i1` / `\|u1` | single-byte types take the `\|` prefix, never `<` |
 | Int16…UInt64, Half, Single, Double | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | direct |
 | Complex | `<c16` | `<c8` widens to `Complex` on read |
+| datetime64 / timedelta64 | `<M8[unit]` / `<m8[unit]` | Eight-byte counts and NaT. Native files can be mapped, and loading a big-endian file swaps each cell. |
 | `S` / `U` (fixed width) | `\|S<n>` / `<U<n>` | byte for byte, mmap too; a `>U` file swaps per 4-byte code point |
 | `StringDType` (`T`) | `\|O` + NumPy's pickle | below |
 | Char | `<U1` | WRITES `<U1` (2-byte UTF-16 widened to 4-byte UCS-4; non-BMP rejected); a `<U1` file reads back as a `U1` string array |
 | Decimal | — | `NotSupportedException`: no NumPy dtype (cast to Double) |
 
-- Object arrays (but a `T` array's pickle), structured/subarray dtypes, `datetime64`/`timedelta64`, `|V`, `<f16` and
+- Object arrays (except a `T` array's pickle), structured/subarray dtypes, `|V`, `<f16` and
   `<c32` are parsed, then rejected with a precise message; the zero-width `<U0`/`|S0`/`|V0` are valid NumPy dtypes and
   report "unsupported", never "invalid descriptor".
 - `.npy` / `.npz` hold a `T` array as NumPy's pickle: NumPy writes the header `'descr': '|O'` and

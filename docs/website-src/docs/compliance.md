@@ -161,12 +161,13 @@ behavior and the operations that NumPy itself refuses. `np.evaluate` computes on
 functions do (comparisons, truth values, casts, searches, concatenation, `np.where`, reductions); the
 `np.strings` transformations (case, stripping, padding, replacement) are called directly.
 
+**Dates and durations.** `datetime64` and `timedelta64` arrays support unit-aware casts,
+addition and subtraction, and NaT. Date helpers include `isnat`, `datetime_as_string`, and business-day operations.
+
 ### NumPy dtype families not represented natively
 
 - `complex64` has no NumSharp storage dtype. A `.npy` `c8` array can be read, but its values widen
   to `System.Numerics.Complex`; writes use `c16`.
-- `datetime64` and `timedelta64` descriptors, including unit metadata, parse, promote and cast-check;
-  array storage is not implemented.
 - Object, structured, subarray, and void dtypes are not implemented. `NDListArray` and the restricted
   StringDType pickle reader do not introduce a general object dtype.
 - The extended long double of NumPy's Linux and macOS builds (`float128`, `complex256`) has no .NET storage
@@ -466,11 +467,12 @@ bytes as NumPy's writer.
 - `bool`, all eight integer widths, `float16`, `float32`, `float64`, `complex128`, and the
   fixed-width string dtypes (`|S5`, `<U3`) have round-trip mappings. `complex64` loads by widening
   to `complex128`. `Char` is written as `<U1`, which reads back as a `<U1` string array.
+- Date and duration arrays preserve their units, multipliers, and NaT through file round trips.
 - A `StringDType` array is written as NumPy writes it: a `'|O'` header and NumPy's protocol-4 pickle
   of the array, byte for byte (frames, memo and batches included). It loads with `allow_pickle: true`,
   with its NA values, `na_object` and `coerce`. `.npz` members follow the same rules.
 - Decimal cannot be saved because NumPy has no decimal dtype. Other object arrays (any pickle that is
-  not a `StringDType` array's), structured, subarray, datetime/timedelta, void, zero-width string, and
+  not a `StringDType` array's), structured, subarray, void, zero-width string, and
   unsupported extended-precision descriptors are rejected with a capability-specific error.
 - `np.load(..., mmap_mode: ...)` supports read-only, read-write, and copy-on-write mapping for a
   `.npy` file path. Streams and byte arrays cannot be memory-mapped.
@@ -567,7 +569,7 @@ back to Core for matrix products.
 
 The generated dashboard is the exhaustive API list. The important capability-level gaps are:
 
-- no native `complex64`, datetime/timedelta, object, structured or void array storage;
+- no native `complex64`, object, structured or void array storage;
 - no general object-array formatting inputs; `np.evaluate` has no node for the `np.strings`
   transformations (`upper`, `strip`, `replace`, `center`, ...): call them directly, and their result can
   then enter an expression, whose other nodes compute on text as NumPy does;

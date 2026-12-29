@@ -129,10 +129,12 @@ namespace NumSharp.Tests.DTypes
                 .Should().Be((true, false, false, false));
             np.dtypes.Int8DType.flags.Should().Be(DTypeFlags.NPY_DT_LEGACY | DTypeFlags.NPY_DT_NUMERIC);
             ((int)DTypeFlags.NPY_DT_LEGACY, (int)DTypeFlags.NPY_DT_ABSTRACT, (int)DTypeFlags.NPY_DT_PARAMETRIC, (int)DTypeFlags.NPY_DT_NUMERIC).Should().Be((1, 2, 4, 8), "NumPy's NPY_DT_* bits");
-            np.dtypes.DateTime64DType.HasStorage.Should().BeFalse("Stage A: descriptor-level only");
+            np.dtypes.DateTime64DType.HasStorage.Should().BeTrue();
+            np.dtypes.TimeDelta64DType.HasStorage.Should().BeTrue();
             np.dtypes.Int8DType.HasStorage.Should().BeTrue();
             np.dtypes.Int8DType.TypeCode.Should().Be(NPTypeCode.SByte);
-            np.dtypes.DateTime64DType.TypeCode.Should().Be(NPTypeCode.Empty);
+            np.dtypes.DateTime64DType.TypeCode.Should().Be(NPTypeCode.DateTime64);
+            np.dtypes.TimeDelta64DType.TypeCode.Should().Be(NPTypeCode.TimeDelta64);
             np.dtypes.DateTime64DType.IsTimedelta.Should().BeFalse();
             np.dtypes.TimeDelta64DType.IsTimedelta.Should().BeTrue();
             np.dtypes.Int8DType.HasReferences.Should().BeFalse();
@@ -152,7 +154,8 @@ namespace NumSharp.Tests.DTypes
             np.dtypes.Complex128DType.Alignment.Should().Be(8);
             np.dtypes.Float64DType.singleton.Should().BeSameAs(DType.Double);
             np.dtypes.Float64DType.default_descr().Should().BeSameAs(DType.Double);
-            np.dtypes.DateTime64DType.type.Should().BeNull();
+            np.dtypes.DateTime64DType.type.Should().Be(typeof(DateTime64Value));
+            np.dtypes.TimeDelta64DType.type.Should().Be(typeof(TimeDelta64Value));
             np.dtypes.DateTime64DType.ScalarName.Should().Be("datetime64");
             np.dtypes.DateTime64DType.default_descr().Should().Be(np.dtype("M8"));
             np.dtypes.DateTime64DType.default_descr().Should().NotBeSameAs(np.dtypes.DateTime64DType.singleton, "NumPy copies the singleton");

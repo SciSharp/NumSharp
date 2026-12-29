@@ -263,9 +263,7 @@ namespace NumSharp.Tests.Creation
         [TestMethod] public void SingleChar_m_GenericTimedelta() => np.dtype("m").Should().Be(np.dtype("m8"));
 
         // ---------------------------------------------------------------------
-        // datetime64 / timedelta64: DESCRIPTOR-level support (dtype-system Stage A). The typestrs parse into
-        // parametric descriptors — kind 'M'/'m', itemsize 8, generic unit — but carry no storage yet, so the
-        // NPTypeCode / Type conversions raise NotSupportedException naming the missing piece.
+        // The generic datetime and timedelta typestrs carry their own eight-byte storage codes.
         // ---------------------------------------------------------------------
 
         [TestMethod] public void Datetime_M8_IsGenericDatetimeDescriptor()
@@ -279,8 +277,7 @@ namespace NumSharp.Tests.Creation
             d.str.Should().Be("<M8");
             d.Meta.Should().BeSameAs(np.dtypes.DateTime64DType);
             np.datetime_data(d).Should().Be(("generic", 1));
-            Action act = () => { NPTypeCode _ = d; };
-            act.Should().Throw<NotSupportedException>();
+            ((NPTypeCode)d).Should().Be(NPTypeCode.DateTime64);
         }
 
         [TestMethod] public void Datetime_m8_IsGenericTimedeltaDescriptor()

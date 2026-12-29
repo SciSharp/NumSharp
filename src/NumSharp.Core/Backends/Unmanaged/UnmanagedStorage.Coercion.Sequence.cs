@@ -935,6 +935,8 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double:
                 case NPTypeCode.Decimal:
                 case NPTypeCode.Complex:
+                case NPTypeCode.DateTime64:
+                case NPTypeCode.TimeDelta64:
                     return true;
                 default:
                     return false;

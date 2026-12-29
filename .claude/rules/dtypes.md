@@ -35,8 +35,9 @@ and the `dtype_text` tier. The string classes' storage and computation: `strings
   lane-sharing C-type class shares its owner's lane, so a lane names no ONE class - tell classes apart by the
   descriptor (`descr.Meta is VStringDTypeMeta`), never by the code. `DType.From(NPTypeCode.String)` (and
   `(DType)NPTypeCode.String`) refuse (`StringLaneHasNoDType`: the lane carries neither the string class nor the width).
-  A class without storage (the datetime pair) has `TypeCode == Empty`: its descriptors parse, print, promote and
-  cast-check, but converting one to `NPTypeCode`/`Type` raises `NotSupportedException` (NumSharp has no datetime storage).
+  The temporal lanes use eight-byte `DateTime64Value` and `TimeDelta64Value` cells. Their descriptors store the unit
+  and multiplier. Raw signed counts use `long.MinValue` for NaT. Copy a matching descriptor byte for byte and use
+  descriptor-aware casts when changing units, even when both storage codes match.
 - Classes: `LegacyBuiltinDTypeMeta` for the 15 numeric storage types (NumPy type numbers of the host's C `long` model:
   Windows `int32 = 7 'l'`, `int64 = 9 'q'`, LP64 `int32 = 5 'i'`, `int64 = 7 'l'`; `Half = 23`; Decimal 256 / Char 257
   are in the user-defined range, so their descriptors report `isbuiltin == 2` and repr `dtype(decimal)`) and for the
@@ -228,7 +229,7 @@ public. They run once per call or per Python value; bulk moves keep their typed 
   scanners stay one typed kernel per scan family (`NumPyTextScan`).
 - `DTypeMeta.NPY_LIST_PICKLE` (0x02) is the descriptor flag that refuses `ndarray.tofile`'s binary mode
   (`PyArray_ToFile`'s `PyDataType_FLAGCHK`); `StringDType` carries it.
-- The classes without storage (the datetime pair, the abstract Python scalar classes) refuse every slot but `fill`.
+- The abstract Python scalar classes have no storage and refuse every slot but `fill`.
   Gate `DTypes/DTypeSlotTests.cs`: every class against the path its slot comes from (the flat iterator's store,
   `np.nonzero`, the slices' `SetIndex` / `GetIndex`) and NumPy's bytes; `copyswapn` against an independent byte reversal
   over its three swap paths and an overlapping source in both directions.

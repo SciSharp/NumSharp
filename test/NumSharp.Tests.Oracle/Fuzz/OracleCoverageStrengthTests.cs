@@ -170,6 +170,11 @@ namespace NumSharp.Tests.Fuzz
             ["broadcast_shapes"] = "shape arithmetic: shape lists in, an int64 shape out — no operand dtype exists",
             ["getbufsize"] = "thread-local config getter: the axis is the buffer-size PARAM sweep (int64 result)",
             ["setbufsize"] = "thread-local config setter: the axis is the buffer-size PARAM sweep (int64 previous size)",
+            ["isnat"] = "the unit matrix uses signed 64-bit operand carriers",
+            ["datetime_as_string"] = "the unit and timezone matrix uses signed 64-bit operand carriers",
+            ["busday_count"] = "date and holiday operands use signed 64-bit day counts",
+            ["busday_offset"] = "date and holiday counts are int64; offsets exercise int32 and int64",
+            ["busdaycalendar"] = "weekday masks are parameters and holiday dates use signed 64-bit counts",
             ["get_printoptions"] = "config getter: the axis is the (options, key) PARAM sweep, text results",
             // np.nditer's iteration-protocol section reads multi_index after k Python next() calls over ONE float32
             // operand; its four cases joined the gate when the strings rebase (2026-10-12) closed gap SU42, which had

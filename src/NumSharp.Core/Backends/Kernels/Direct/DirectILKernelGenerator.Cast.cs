@@ -180,6 +180,9 @@ namespace NumSharp.Backends.Kernels
         public static unsafe StridedCastKernel TryGetStridedCastKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Enabled) return null;
+            if (srcType is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64
+                || dstType is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64)
+                return srcType == dstType ? TryGetWordCopyStridedKernel(NPTypeCode.Int64, NPTypeCode.Int64) : null;
             // Only the dedicated Boolean kernel normalizes noncanonical storage bytes.
             if (srcType == NPTypeCode.Boolean)
                 return dstType == NPTypeCode.Half ? StridedBoolToHalf : null;

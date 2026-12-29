@@ -334,14 +334,17 @@ namespace NumSharp.Tests.Interop
         }
 
         [TestMethod]
-        public void Load_NumpyDatetime64_IsRefused()
+        public void Load_NumpyDatetime64_PreservesUnitsAndPayload()
         {
             using (Py.GIL())
                 WithNpy(path =>
                 {
                     NumpySave(path, "np.array(['2020-01-01', '2020-06-15'], dtype='datetime64[D]')");
-                    ((Action)(() => { using var _ = np.load_npy(path); }))
-                        .Should().Throw<NotSupportedException>("datetime64 has no NumSharp dtype");
+                    using NDArray dates = np.load_npy(path);
+                    dates.typecode.Should().Be(NPTypeCode.DateTime64);
+                    np.datetime_data(dates.dtype).Should().Be(("D", 1));
+                    using PyObject expected = Python.np.eval("np.array(['2020-01-01', '2020-06-15'], dtype='datetime64[D]')");
+                    ByteContract.AssertSameBytes(dates, expected, "datetime64 day counts from NumPy");
                 });
         }
 

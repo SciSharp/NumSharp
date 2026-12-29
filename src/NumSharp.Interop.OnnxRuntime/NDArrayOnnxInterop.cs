@@ -100,10 +100,8 @@ namespace NumSharp.Interop.OnnxRuntime
         /// </summary>
         /// <remarks>
         ///     The map reads the descriptor's STORAGE class (<c>dtype.Meta.TypeCode</c>), so a non-native descriptor
-        ///     (<c>&gt;i4</c>) maps like its native twin: an array of it holds native values. A descriptor whose class has no
-        ///     storage in NumSharp yet (datetime64 / timedelta64) has no element type either; it is refused here with this
-        ///     package's own message. It used to surface NumSharp's "has no NumSharp storage yet" error, also from the
-        ///     <c>Try</c> form, which must never throw for a dtype it does not map.
+        ///     (<c>&gt;i4</c>) maps like its native twin: an array of it holds native values.
+        ///     ONNX does not provide tensor element types for datetime64 or timedelta64.
         /// </remarks>
         /// <param name="dtype">The NumSharp dtype (a <see cref="DType"/>, or anything that converts to one: an <see cref="NPTypeCode"/>, a <see cref="Type"/>, a dtype string).</param>
         /// <returns>The ONNX tensor element type.</returns>
@@ -118,7 +116,9 @@ namespace NumSharp.Interop.OnnxRuntime
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
             if (!TryToTensorElementType(dtype, out TensorElementType type))
-                throw new NotSupportedException(dtype.Meta.TypeCode == NPTypeCode.Empty ? NoStorageDtypeMessage(dtype) : UnsupportedExportMessage(dtype.Meta.TypeCode));
+                throw new NotSupportedException(dtype.Meta.TypeCode is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64
+                    ? $"NumSharp dtype {dtype.name} has no ONNX tensor element type. Feed the values as an integer count, for example int64."
+                    : UnsupportedExportMessage(dtype.Meta.TypeCode));
             return type;
         }
 
@@ -137,9 +137,6 @@ namespace NumSharp.Interop.OnnxRuntime
         /// <returns><c>true</c> when the dtype has an ONNX tensor element type (a <c>StringDType</c> array, mapped to <see cref="TensorElementType.String"/>, is still refused by the verbs).</returns>
         public static bool TryToTensorElementType(DType dtype, out TensorElementType type)
         {
-            // Meta.TypeCode, not GetTypeCode(): the latter THROWS for a descriptor whose class has no storage yet
-            // (datetime64 / timedelta64), and a Try method must answer false for those. It is NPTypeCode.Empty there,
-            // which the default case refuses.
             switch (dtype?.Meta.TypeCode)
             {
                 case NPTypeCode.Boolean: type = TensorElementType.Bool; return true;
@@ -159,13 +156,6 @@ namespace NumSharp.Interop.OnnxRuntime
                 default: type = default; return false;                                   // Decimal, Complex, a class without storage
             }
         }
-
-        /// <summary>The refusal for a descriptor whose class has no NumSharp storage (datetime64, timedelta64).</summary>
-        /// <param name="dtype">The descriptor.</param>
-        /// <returns>The message: what the dtype is, why it cannot cross, and what to feed instead.</returns>
-        internal static string NoStorageDtypeMessage(DType dtype) =>
-            $"NumSharp dtype {dtype.name} has no ONNX tensor element type: ONNX has no date, time or duration tensors " +
-            "(and NumSharp has no arrays of this dtype yet). Feed the values as an integer count, for example int64.";
 
         /// <summary>
         ///     The NumSharp dtype an ONNX tensor element type reads back as. Directional on purpose:

@@ -1032,6 +1032,7 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Char => 2,
                 NPTypeCode.Single => 4,
                 NPTypeCode.Double => 8,
+                NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64 => 8,
                 NPTypeCode.Decimal => 16,
                 NPTypeCode.Complex => 16,
                 _ => throw new NotSupportedException($"Type {type} not supported")
@@ -1059,6 +1060,8 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Single => typeof(float),
                 NPTypeCode.Double => typeof(double),
                 NPTypeCode.Decimal => typeof(decimal),
+                NPTypeCode.DateTime64 => typeof(DateTime64Value),
+                NPTypeCode.TimeDelta64 => typeof(TimeDelta64Value),
                 NPTypeCode.Complex => typeof(System.Numerics.Complex),
                 _ => throw new NotSupportedException($"Type {type} not supported")
             };

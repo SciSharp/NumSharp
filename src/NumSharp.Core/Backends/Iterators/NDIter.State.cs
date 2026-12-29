@@ -313,6 +313,8 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public IntPtr VStringContext;
 
+        internal IntPtr TemporalContext;
+
         // =========================================================================
         // The core / outer split and the reduce double loop (when BUFFERED is set)
         // =========================================================================
@@ -635,6 +637,7 @@ namespace NumSharp.Backends.Iteration
             // Every teardown of a state runs this (Dispose, FreeState, a failed construction or copy), after the buffers were
             // freed: the StringDType context's handle goes with it, before ResetForRecycle zeroes the field.
             NDIterVStringContext.Detach(ref this);
+            NDIterTemporalContext.Detach(ref this);
 
             // Free dimension arrays block
             if (_dimArraysBlock != null)

@@ -120,8 +120,8 @@ def _char_bytes(arr):
 
 
 def _ns_descr_of(arr):
-    """The native descriptor a string array materializes as in NumSharp ('<U3', '|S5'), else None."""
-    if arr.dtype.kind in "SU":
+    """The native descriptor for layouts whose width or units depend on the descriptor."""
+    if arr.dtype.kind in "SUMm":
         return arr.dtype.newbyteorder("=").str
     return None
 
@@ -129,6 +129,8 @@ def _ns_descr_of(arr):
 def _ns_dtype_of(arr):
     if arr.dtype.kind in "SU":
         return "String"
+    if arr.dtype.kind in "Mm":
+        return "DateTime64" if arr.dtype.kind == "M" else "TimeDelta64"
     native = arr.dtype.newbyteorder("=")
     if native == np.dtype("complex64"):
         return "Complex"  # NumSharp has no 64-bit complex; c8 widens on read
@@ -592,14 +594,20 @@ add_raw("header_over_max_size", _hdr(_pad_body) + b"\x01",
 for name, arr, msg in [
     ("dtype_object", np.array([{"a": 1}], dtype=object), "Object arrays cannot be loaded when allow_pickle=False"),
     ("dtype_structured", np.zeros(2, dtype=[("x", "<i4"), ("y", "<f8")]), "Structured dtypes are not supported"),
-    ("dtype_datetime64", np.array(["2020-01-01"], dtype="datetime64[D]"), "datetime64"),
-    ("dtype_timedelta64", np.array([5], dtype="timedelta64[s]"), "timedelta64"),
     ("dtype_void", np.zeros(2, dtype="|V16"), "Void dtypes"),
 ]:
     b = io.BytesIO()
     fmt.write_array(b, arr)
     add_raw(name, b.getvalue(), load_error=msg,
             note=f"valid NumPy file NumSharp cannot represent: {fmt.dtype_to_descr(arr.dtype)}")
+
+for kind in "Mm":
+    for unit in ("2D", "5m", "ns"):
+        for order in "CF":
+            for endian in "<>":
+                temporal = np.array([[0, -1, -(1 << 63)], [1, 3, -5]], dtype=f"{endian}{kind}8[{unit}]", order=order)
+                add_npy(f"temporal_{kind}_{unit}_{order}_{'le' if endian == '<' else 'be'}", temporal,
+                        write_exact=endian == "<", note="temporal units, multiplier and NaT")
 
 # float128/complex256 only exist on some platforms; emit hand-built headers so the corpus is
 # identical on every OS.
