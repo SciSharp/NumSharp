@@ -171,6 +171,18 @@ namespace NumSharp.Tests.Fuzz
             ["getbufsize"] = "thread-local config getter: the axis is the buffer-size PARAM sweep (int64 result)",
             ["setbufsize"] = "thread-local config setter: the axis is the buffer-size PARAM sweep (int64 previous size)",
             ["get_printoptions"] = "config getter: the axis is the (options, key) PARAM sweep, text results",
+            ["geterr"] = "scoped configuration getter; the cases vary the error modes",
+            ["seterr"] = "scoped configuration setter; the cases vary the modes and validation outcome",
+            ["geterrcall"] = "scoped callback getter; the cases vary handler kind and scope",
+            ["isnat"] = "temporal unit sweep; datetime and timedelta use signed 64-bit operand carriers",
+            ["datetime_as_string"] = "temporal unit and timezone sweep; dates use signed 64-bit operand carriers",
+            ["busday_count"] = "date and holiday operands use signed 64-bit counts with a day unit",
+            ["busday_offset"] = "date and holiday counts are int64; integer offsets exercise int32 and int64",
+            ["busdaycalendar"] = "weekday masks are text parameters; holidays are int64 date counts",
+            ["fromregex"] = "record field dtypes are descriptor strings; the input is text or bytes",
+            ["genfromtxt.records"] = "the case parameters and inferred fields carry the dtype axis; the input is text",
+            ["load"] = "file fixtures encode their own descriptors; the input is a file path",
+            ["ndarray.as_integer_ratio"] = "floating scalar methods exercise the three stored real IEEE widths",
             // np.nditer's iteration-protocol section reads multi_index after k Python next() calls over ONE float32
             // operand; its four cases joined the gate when the strings rebase (2026-10-12) closed gap SU42, which had
             // carved all of them, and the index a step reports does not depend on the dtype.

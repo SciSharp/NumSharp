@@ -181,36 +181,49 @@ namespace NumSharp.Tests.Fuzz
                 {
                     NDMaskedArray source = ops[0];
                     NDMaskedArray seeded = np.ma.array(source, copy: p["copy"].GetBoolean());
-                    NDMaskedArray result = p["method"].GetString() switch
+                    object result = null;
+                    try
                     {
-                        "self" => seeded,
-                        "slice" => (NDMaskedArray)seeded["0:1"],
-                        "fancy" => (NDMaskedArray)seeded[new int[] { 1, 0 }],
-                        "view" => seeded.view(),
-                        "copy" => seeded.copy(),
-                        "reshape" => seeded.reshape(new Shape(4L)),
-                        "astype" => seeded.astype(np.float64),
-                        "transpose" => seeded.T,
-                        "matrix_transpose" => seeded.mT,
-                        "real" => seeded.real,
-                        "ndmin" => np.ma.array(seeded, ndmin: 3),
-                        "discard" => np.ma.array(seeded, keep_mask: false),
-                        "explicit" => np.ma.array(seeded, mask: false),
-                        "replace" => np.ma.array(seeded, mask: false, keep_mask: false),
-                        "negate" => -seeded,
-                        "comparison" => seeded < 3L,
-                        "add" => np.ma.add(seeded, seeded),
-                        "reduce" => np.ufunc.ma.add.reduce(seeded),
-                        "atleast" => np.ma.atleast_2d(seeded),
-                        "plain_copy" => np.ma.copy(seeded._data),
-                        "take" => np.ma.take(seeded, np.array(new[] { 0 }), axis: 0),
-                        "stack" => np.ma.stack(new object[] { seeded, seeded }),
-                        "hsplit" => np.ma.hsplit(seeded, 2)[0],
-                        "masked_all" => np.ma.masked_all(new Shape(2L, 2L)),
-                        "concatenate" => np.ma.concatenate(new object[] { seeded, seeded }),
-                        _ => throw new NotSupportedException("Unknown MaskedArray sharedmask case.")
-                    };
-                    return MaRepr(result.sharedmask);
+                        string method = p["method"].GetString();
+                        using NDArray index = method == "take" ? np.array(new[] { 0 }) : null;
+                        using NDArray three = method == "comparison" ? NDArray.PythonLiteral(3L) : null;
+                        result = method switch
+                        {
+                            "self" => seeded,
+                            "slice" => seeded["0:1"],
+                            "fancy" => seeded[new int[] { 1, 0 }],
+                            "view" => seeded.view(),
+                            "copy" => seeded.copy(),
+                            "reshape" => seeded.reshape(new Shape(4L)),
+                            "astype" => seeded.astype(np.float64),
+                            "transpose" => seeded.T,
+                            "matrix_transpose" => seeded.mT,
+                            "real" => seeded.real,
+                            "ndmin" => np.ma.array(seeded, ndmin: 3),
+                            "discard" => np.ma.array(seeded, keep_mask: false),
+                            "explicit" => np.ma.array(seeded, mask: false),
+                            "replace" => np.ma.array(seeded, mask: false, keep_mask: false),
+                            "negate" => -seeded,
+                            "comparison" => seeded < three,
+                            "add" => np.ma.add(seeded, seeded),
+                            "reduce" => np.ufunc.ma.add.reduce(seeded),
+                            "atleast" => np.ma.atleast_2d(seeded),
+                            "plain_copy" => np.ma.copy(seeded._data),
+                            "take" => np.ma.take(seeded, index, axis: 0),
+                            "stack" => np.ma.stack(new object[] { seeded, seeded }),
+                            "hsplit" => np.ma.hsplit(seeded, 2),
+                            "masked_all" => np.ma.masked_all(new Shape(2L, 2L)),
+                            "concatenate" => np.ma.concatenate(new object[] { seeded, seeded }),
+                            _ => throw new NotSupportedException("Unknown MaskedArray sharedmask case.")
+                        };
+                        NDMaskedArray masked = result is NDMaskedArray[] split ? split[0] : (NDMaskedArray)result;
+                        return MaRepr(masked.sharedmask);
+                    }
+                    finally
+                    {
+                        HashSet<object> keep = new(ReferenceEqualityComparer.Instance) { source._data, source._mask, source._fill_value };
+                        UndisposedIntermediateTests.DisposeAny((seeded, result), keep);
+                    }
                 }
 
                 case "default_fill_value":

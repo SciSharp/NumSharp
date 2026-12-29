@@ -2924,11 +2924,64 @@ def gen_floating_point_domains():
     call(np.log1p, "exact-min-subnormal", [np.finfo(np.float16).smallest_subnormal], np.float16)
 
 
+def gen_parity_audit_axes():
+    from numpy.lib.format import dtype_to_descr
+
+    def modes(params):
+        with np.errstate(under="ignore", **params):
+            return ",".join(np.geterr().values())
+
+    for params in ({"all": "ignore", "divide": "raise"}, {"all": "raise", "invalid": "ignore"},
+                   {"all": "warn", "over": "call"}):
+        emit("fpstate", "geterr", repr(params), [], params, "text", lambda _, p=params: modes(p))
+
+    def verify_callback(kind):
+        handler = io.StringIO() if kind == "writer" else lambda *_: None
+        with np.errstate(call=handler):
+            if kind == "nested":
+                with np.errstate(call=None):
+                    disabled = np.geterrcall() is None
+                return repr(disabled) + "/" + repr(np.geterrcall() is handler)
+            return repr(np.geterrcall() is handler)
+
+    for kind in ("callback", "writer", "nested"):
+        emit("fpstate", "geterrcall", kind, [], {"handler": kind}, "text", lambda _, k=kind: verify_callback(k))
+
+    def install_callback(ops):
+        with np.errstate(call=None, all="call"):
+            events = []
+            previous = np.seterrcall(lambda kind, flags: events.append(f"{kind}:{flags}"))
+            np.divide(*ops)
+            return repr(previous) + "/" + ",".join(events)
+
+    for name, dtype, numerator, denominator in (("divide", "float16", [1], [0]),
+                                                 ("invalid", "float32", [0], [0]),
+                                                 ("integer-promotion", "int32", [1, 0], [0, 0])):
+        args = [operand(np.asarray(value, dtype=dtype), "c")[1] for value in (numerator, denominator)]
+        emit("fpstate", "seterrcall", name, args, {}, "text", install_callback)
+
+    for dtype, layout in (("float32", "f"), ("bool", "reversed"), ("uint16", "empty"), ("complex128", "c")):
+        values = np.arange(6).reshape(2, 3).astype(dtype)
+        desc = operand(values, layout)[1]
+        emit("dlpack", "ndarray.__dlpack_device__", f"{dtype}:{layout}", [desc], {}, "text",
+             lambda ops: repr(ops[0].__dlpack_device__()))
+
+    def records(ops):
+        result = np.rec.fromarrays(ops, names="quantity, rate")
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    for left, right in (("int32", "float32"), ("bool", "float16"), ("uint8", "complex128")):
+        args = [operand(np.arange(6).reshape(2, 3).astype(dtype), layout)[1]
+                for dtype, layout in ((left, "c"), (right, "reversed"))]
+        emit("records", "rec.fromarrays", f"{left}:{right}", args, {"formats": None, "names": "quantity, rate"},
+             "text", records)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_dlpack, gen_ufunc_at,
             gen_floating_point_errors, gen_genfromtxt, gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs,
-            gen_business_days, gen_record_io, gen_genfromtxt_records, gen_floating_point_domains]
+            gen_business_days, gen_record_io, gen_genfromtxt_records, gen_floating_point_domains, gen_parity_audit_axes]
 
 
 def main():

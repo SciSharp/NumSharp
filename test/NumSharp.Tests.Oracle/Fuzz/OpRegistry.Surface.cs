@@ -400,7 +400,9 @@ namespace NumSharp.Tests.Fuzz
                 }
                 case "geterr":
                 {
-                    using IDisposable scope = np.errstate(all: "warn", under: "ignore");
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all") ?? "warn",
+                        under: SurfNullableStr(p, "under") ?? "ignore", divide: SurfNullableStr(p, "divide"),
+                        invalid: SurfNullableStr(p, "invalid"), over: SurfNullableStr(p, "over"));
                     return string.Join(",", np.geterr().Values);
                 }
                 case "seterr":
@@ -411,8 +413,21 @@ namespace NumSharp.Tests.Fuzz
                 }
                 case "geterrcall":
                 {
-                    using IDisposable scope = np.errstate(call: null);
-                    return PyRepr(np.geterrcall());
+                    string kind = SurfNullableStr(p, "handler");
+                    using StringWriter writer = kind == "writer" ? new StringWriter(CultureInfo.InvariantCulture) : null;
+                    Action<string, int> callback = static (_, _) => { };
+                    object handler = kind == "writer" ? writer : kind is null ? null : callback;
+                    using IDisposable scope = np.errstate(call: handler);
+                    if (kind is null)
+                        return PyRepr(np.geterrcall());
+                    if (kind == "nested")
+                    {
+                        bool disabled;
+                        using (np.errstate(call: null))
+                            disabled = np.geterrcall() is null;
+                        return PyRepr(disabled) + "/" + PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                    }
+                    return PyRepr(ReferenceEquals(handler, np.geterrcall()));
                 }
                 case "seterrcall":
                 {
