@@ -29,11 +29,10 @@ NumPy's scalar-type hierarchy over NumSharp's descriptors (the descriptors thems
   `[bytes|str, character]` (the Python base FIRST, `DUAL_INHERIT2`, so their `__base__` is Python's). Keyed by NumPy's
   type number, not the kind: `float32`, `complex64` and the integers have no Python base. A built-in's
   `__subclasses__()` lists the modelled classes only.
-- The dtype-less NumPy classes `np.complex64` (= `np.csingle`, type number 14), `np.object_` (17) and `np.void` (20) are
-  concrete `NDScalarType`s in their NumPy places (`object_` last under generic, `void` under flexible): type tests,
-  `np.finfo(np.complex64)` (float32's) and `np.isdtype` kinds work; `np.dtype(cls)` / `(DType)cls` raise
-  `NotSupportedException`. A dtype class registered later under one of those type numbers ADOPTS the class (same
-  object). Not modelled: `numpy.record`.
+- `np.complex64` (= `np.csingle`, type number 14) and `np.void` (20) get their scalar classes from their registered
+  dtypes. `np.dtype(np.void)` and `np.dtype(NDScalarType.PyMemoryView)` return the shared unsized void descriptor.
+  `np.object_` (17) is a dtype-less concrete class under `generic`. Converting it to a descriptor raises
+  `NotSupportedException`. A dtype class registered later under that type number adopts the existing scalar class.
 - The string classes: `U` is `numpy.str_` and `S` `numpy.bytes_`, both under `np.character`. A `StringDType` (`T`)
   descriptor's class is Python's own `str` (`<class 'str'>`, module `builtins`, OUTSIDE `np.generic`), which `np.str_`
   derives from, so `issubdtype('U5', StringDType())` is True and `issubdtype(StringDType(), np.character)` False;

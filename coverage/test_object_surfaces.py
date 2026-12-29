@@ -293,12 +293,16 @@ class ObjectSurfaceTests(unittest.TestCase):
             "absolute", "square", "modf", "frexp",
         ):
             targets[f"numpy.{name}.resolve_dtypes"] = f"NumSharp.np.ufunc.{name}.resolve_dtypes"
-        for name in (
+        new_binary_at = (
             "floor_divide", "power", "float_power", "fmod", "equal", "not_equal", "less", "less_equal", "greater",
             "greater_equal", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
             "logaddexp2", "nextafter", "copysign", "heaviside",
-        ):
+        )
+        for name in new_binary_at:
             targets[f"numpy.{name}.at"] = f"NumSharp.np.ufunc.{name}.at"
+        for name in ("subtract", "true_divide", "remainder", *new_binary_at):
+            for method in ("reduce", "accumulate", "reduceat"):
+                targets[f"numpy.{name}.{method}"] = f"NumSharp.np.ufunc.{name}.{method}"
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:

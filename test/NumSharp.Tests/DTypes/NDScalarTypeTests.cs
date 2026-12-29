@@ -237,6 +237,12 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void Complex64_Object_AndVoidScalarClasses()
         {
+            DType memoryViewDescriptor = np.dtype(NDScalarType.PyMemoryView);
+            DType voidDescriptor = np.dtype(np.@void);
+            memoryViewDescriptor.Should().BeSameAs(voidDescriptor);
+            voidDescriptor.Should().BeSameAs(np.dtype("V"));
+            ((NDScalarType)voidDescriptor).Should().BeSameAs(np.@void);
+
             ReferenceEquals(np.csingle, np.complex64).Should().BeTrue();
             np.complex64.ToString().Should().Be("<class 'numpy.complex64'>");
             np.object_.ToString().Should().Be("<class 'numpy.object_'>");
@@ -256,8 +262,7 @@ namespace NumSharp.Tests.DTypes
             np.dtype(np.complex64).Should().BeSameAs(DType.Complex64);
             np.@void.IsAbstract.Should().BeFalse();
             np.@void.IsBuiltin.Should().BeFalse();
-            np.dtype(np.@void).Should().BeSameAs(np.dtype("V"));
-            ((DType)np.@void).Should().BeSameAs(np.dtype("V"));
+            ((DType)np.@void).Should().BeSameAs(voidDescriptor);
             new Action(() => np.dtype(np.object_)).Should().Throw<NotSupportedException>().WithMessage("*object dtype*");
             new Action(() => _ = (DType)np.object_).Should().Throw<NotSupportedException>();
         }

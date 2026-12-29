@@ -179,6 +179,9 @@ namespace NumSharp
         internal static readonly NDScalarType Character =
             Abstract("character", Flexible, 19, "Converting `np.character` to a dtype is not allowed");
 
+        /// <summary><c>numpy.void</c>: the scalar class of the registered void dtype.</summary>
+        internal static NDScalarType Void => Of(DTypeRegistry.Void);
+
         // ---------------------------------------------------------------------------------------------------------
         // The NumPy classes NumSharp has no dtype for. NumPy has them, so the hierarchy, np.ScalarType and every type test
         // see them; converting one to a dtype refuses (NumSharp cannot store such an array). A dtype class registered later
@@ -189,10 +192,6 @@ namespace NumSharp
         internal static readonly NDScalarType Object_ = Dtypeless("object_", Generic, typeNum: 17, kind: 'O', itemSize: 8,
             "NumSharp has no object dtype (np.dtype(object) is dtype('O') in NumPy): arrays of Python objects cannot be stored.");
 
-        /// <summary><c>numpy.void</c> (type number 20): NumSharp has no void or structured arrays.</summary>
-        internal static readonly NDScalarType Void = Dtypeless("void", Flexible, typeNum: 20, kind: 'V', itemSize: 0,
-            "NumSharp has no void dtype (np.dtype(np.void) is dtype('V') in NumPy): raw-byte and structured arrays cannot be stored.");
-
         /// <summary>
         ///     Every statically created class (built-in, abstract, dtype-less), in creation order — the candidates
         ///     <see cref="__subclasses__"/> scans besides the classes of the registered dtype classes. Declared after every
@@ -202,11 +201,11 @@ namespace NumSharp
         {
             PyObjectClass, PyIntClass, PyBoolClass, PyFloatClass, PyComplexClass, PyStrClass, PyBytesClass, PyMemoryViewClass,
             Generic, Number, Integer, Inexact, SignedInteger, UnsignedInteger, Floating, ComplexFloating, Flexible, Character,
-            Object_, Void,
+            Object_,
         };
 
         /// <summary>The NumPy classes NumSharp has no dtype for, by their NumPy type number (the adoption table of <see cref="Of"/>).</summary>
-        private static readonly NDScalarType[] DtypelessClasses = { Object_, Void };
+        private static readonly NDScalarType[] DtypelessClasses = { Object_ };
 
         /// <summary>What this class is (see <see cref="ClassKind"/>).</summary>
         private readonly ClassKind _kind;
