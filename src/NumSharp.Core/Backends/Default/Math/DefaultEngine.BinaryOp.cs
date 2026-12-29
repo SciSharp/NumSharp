@@ -130,10 +130,8 @@ namespace NumSharp.Backends
             // NumPy: true division (/) always returns float64 for integer types
             // This matches Python 3 / NumPy 2.x semantics where / is "true division"
             // Group 3 = float (Single, Double), Group 4 = Decimal
-            if (op == BinaryOp.Divide && resultType.GetGroup() < 3)
-            {
-                resultType = NPTypeCode.Double;
-            }
+            if (op == BinaryOp.Divide)
+                resultType = PromoteTrueDivisionLoop(resultType);
 
             // NumPy Power promotion (NEP50) is exactly result_type(base, exp) — which
             // _FindCommonType already computes, including the int-base/float-exp cases:

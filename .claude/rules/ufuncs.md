@@ -105,6 +105,19 @@ paths:
   reports the ufunc's name. Other reporting routes use `at`. Complex indexed loops currently do not report those
   statuses.
 
+## Descriptor-only resolution
+
+- The binary method hosts expose `resolve_dtypes(dtypes, signature, casting, reduction)`. The input is a tuple of
+  DType descriptors (or the weak Python classes `NDScalarType.PyInt`, `PyFloat` and `PyComplex`) and a descriptor
+  or null for each output. The returned tuple holds the loop descriptors in operand order. `divmod` returns both
+  the quotient and remainder descriptors.
+- A `signature` selects classes via a legacy type string or a tuple. An output descriptor in `dtypes` validates the
+  selected loop's output cast. For reductions, the first input slot carries the accumulator descriptor (or null);
+  the output slot must be null. The resolver does not allocate or execute operand arrays.
+- The type rules share the execution helpers for true division, the float-tier operations, float power, temporal
+  arithmetic and add/multiply reductions. The resolver computes a fresh answer. It does not reproduce NumPy's
+  call-history effects from the legacy loop cache, and its descriptor set has no Python object dtype.
+
 ## The result layout: NumPy's trivial loop, else K order
 
 A fresh ufunc result is laid out as NumPy allocates it. A call `try_trivial_single_output_loop` takes (no `where=` mask,

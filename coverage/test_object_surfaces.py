@@ -120,9 +120,9 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
-        # NumSharp's np.add / np.ma.add are functions: a namesake never credits an object member.
+        # Only a method on the matching ufunc host credits an object member.
         for row_id in ("numpy.ufunc.outer",
-                       "numpy.add.resolve_dtypes", "numpy.ma.add.outer", "numpy.strings.add.reduce",
+                       "numpy.ma.add.outer", "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
                        "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
@@ -274,6 +274,14 @@ class ObjectSurfaceTests(unittest.TestCase):
             "numpy.maximum.accumulate": "NumSharp.np.ufunc.maximum.accumulate",
             "numpy.minimum.accumulate": "NumSharp.np.ufunc.minimum.accumulate",
         }
+        for name in (
+            "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder",
+            "fmod", "maximum", "minimum", "fmax", "fmin", "equal", "not_equal", "less", "less_equal",
+            "greater", "greater_equal", "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or",
+            "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
+            "logaddexp2", "nextafter", "copysign", "heaviside", "divmod",
+        ):
+            targets[f"numpy.{name}.resolve_dtypes"] = f"NumSharp.np.ufunc.{name}.resolve_dtypes"
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:

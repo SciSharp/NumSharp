@@ -3169,13 +3169,82 @@ def gen_ufunc_indexed_methods():
             update(fn, f"{dtype}:nan-zero", a, [0, 1, 2, 3], b)
 
 
+
+def gen_ufunc_dtype_resolution():
+    operators = (
+        "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder",
+        "fmod", "maximum", "minimum", "fmax", "fmin", "equal", "not_equal", "less", "less_equal",
+        "greater", "greater_equal", "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or",
+        "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
+        "logaddexp2", "nextafter", "copysign", "heaviside", "divmod",
+    )
+    numeric = ("?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f2", "f4", "f8", "c8", "c16")
+    weak = {"#int": int, "#float": float, "#complex": complex}
+
+    def case(name, left, right, *, outputs=None, signature=None, casting="same_kind", reduction=False):
+        operator = getattr(np, name)
+        dtypes = (left, right, *((None,) * operator.nout if outputs is None else outputs))
+        args = {"dtypes": dtypes, "signature": signature, "casting": casting, "reduction": reduction}
+        descs = tuple(None if item is None else weak[item] if item in weak else np.dtype(item) for item in dtypes)
+        sig = tuple(None if item is None else type(np.dtype(item)) for item in signature) if isinstance(signature, tuple) else signature
+        options = {"casting": casting, "reduction": reduction}
+        if sig is not None:
+            options["signature"] = sig
+        label = f"{left}:{right}:{casting}{':reduce' if reduction else ''}"
+        emit("ufunc_dtype_resolution", f"ufunc.{name}.resolve_dtypes", label, [], args, "text",
+             lambda _: "\n".join(repr(item) for item in operator.resolve_dtypes(descs, **options)))
+
+    for name in operators:
+        for dtype in numeric:
+            case(name, dtype, dtype)
+        for left, right in (("i2", "u2"), ("i1", "u8"), ("u8", "i2"), ("f2", "i4"), ("f4", "f8"),
+                            ("c8", "i4"), ("#int", "f4"), ("#float", "i2"), ("#complex", "f4")):
+            case(name, left, right)
+        case(name, "i2", "i2", casting="no")
+        case(name, "i2", "f8", casting="safe")
+        case(name, "i2", "f8", signature="ff->f" if name != "divmod" else "ff->ff")
+        case(name, "i2", "i2", signature="f")
+        case(name, None, "i2", reduction=True)
+        case(name, "i2", "i2", reduction=True)
+        case(name, None, "?", reduction=True)
+        if name != "divmod":
+            case(name, "f4", "f4", outputs=("i2",), casting="same_kind")
+            case(name, "i2", "i2", reduction=True, signature=("f4", None, None))
+
+    for name in ("add", "subtract", "multiply", "true_divide", "floor_divide", "remainder", "maximum",
+                 "minimum", "fmax", "fmin", "equal", "divmod"):
+        case(name, "m8[D]", "m8[h]")
+        case(name, "M8[D]", "m8[h]")
+    for name in ("add", "multiply", "maximum", "minimum", "equal", "logical_and", "fmax"):
+        case(name, "U2", "U3")
+        case(name, "T", "T")
+    case("multiply", "U2", "i2")
+    case("multiply", "U2", "i2", outputs=("U6",))
+    case("multiply", "T", "u8")
+    case("add", "U2", "U3", outputs=("U2",))
+    case("add", "T", "U2")
+    case("add", None, "U2", reduction=True)
+    case("add", None, "T", reduction=True)
+    case("divmod", "f4", "f4", outputs=(None, "i2"))
+    case("divmod", "u1", "i1", signature=(None, None, "i2", None))
+    case("equal", "i2", "i2", reduction=True, signature=("?", None, None))
+    case("equal", "m8[D]", "i2", signature=(None, None, "?"), casting="unsafe")
+    case("logical_and", "i2", "f8", signature=(None, "f4", None))
+    case("logical_and", "T", "U2", signature=(None, "f4", None))
+    case("add", "T", "U2", signature=(None, None, "i2"))
+    case("add", "m8[D]", "i2", signature=("i2", None, None), casting="unsafe")
+    case("add", "#int", "i2", signature=(None, None, "?"))
+    case("multiply", "f4", "m8[D]", reduction=True, signature=("f4", None, None))
+
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
             gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods, gen_ufunc_bit_reduction_methods,
-            gen_ufunc_indexed_methods]
+            gen_ufunc_indexed_methods, gen_ufunc_dtype_resolution]
 
 
 def write_jsonl(path, cases):

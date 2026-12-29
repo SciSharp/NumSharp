@@ -32,16 +32,7 @@ namespace NumSharp.Backends
                       rightTemporal && !rightDate && leftInteger && left.typecode != NPTypeCode.UInt64))
                     throw NDStringUfuncs.VStringNoLoop(name, [left.Meta, right.Meta]);
 
-                DType common;
-                if (leftTemporal && rightTemporal && leftDate != rightDate)
-                {
-                    DatetimeMetaData units = DatetimeMetaData.GreatestCommonDivisor(
-                        left.DatetimeMetadata.Value, right.DatetimeMetadata.Value,
-                        strictWithNonlinearUnits1: false, strictWithNonlinearUnits2: false);
-                    common = DTypeRegistry.DateTime64.Descr(units);
-                }
-                else
-                    common = leftTemporal && rightTemporal ? DTypePromotion.PromoteTypes(left, right) : leftTemporal ? left : right;
+                DType common = CommonTemporalExtremumType(left, right);
                 NDInnerLoopFunc kernel = op switch
                 {
                     BinaryOp.Minimum => static (p, _, _, _) =>
@@ -57,14 +48,8 @@ namespace NumSharp.Backends
             if (op == BinaryOp.Subtract && (leftDate || !rightDate) &&
                 (leftTemporal || leftInteger) && (rightTemporal || rightInteger))
             {
-                DatetimeMetaData units = leftTemporal && rightTemporal
-                    ? DatetimeMetaData.GreatestCommonDivisor(left.DatetimeMetadata.Value, right.DatetimeMetadata.Value,
-                        strictWithNonlinearUnits1: !leftDate && !rightDate, strictWithNonlinearUnits2: !leftDate && !rightDate)
-                    : (left.DatetimeMetadata ?? right.DatetimeMetadata).Value;
-                DType delta = DTypeRegistry.TimeDelta64.Descr(units);
-                DType date = DTypeRegistry.DateTime64.Descr(units);
-                return (leftDate ? date : delta, rightDate ? date : delta, leftDate && !rightDate ? date : delta,
-                    TemporalBinaryLoop<TemporalSubtract>);
+                BinaryUfuncLoop loop = ResolveTemporalAddSubtractDTypes(left, right, op);
+                return (loop.Left, loop.Right, loop.Output, TemporalBinaryLoop<TemporalSubtract>);
             }
             if (!leftDate && !rightDate)
             {

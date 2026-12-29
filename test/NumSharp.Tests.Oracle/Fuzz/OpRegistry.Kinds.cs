@@ -613,6 +613,9 @@ namespace NumSharp.Tests.Fuzz
         /// </summary>
         public static string ApplyText(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (op.StartsWith("ufunc.", StringComparison.Ordinal) && op.EndsWith(".resolve_dtypes", StringComparison.Ordinal))
+                return ResolveUfuncDTypesFromCorpus(op, p);
+
             if (IsMatrixOp(op))
                 return ApplyMatrixText(op, p, ops);
             // The series classes' printers and str attributes (OpRegistry.PolyClass.cs).

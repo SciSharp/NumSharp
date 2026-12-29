@@ -2,6 +2,8 @@ using System;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
+using NumSharp.Backends.Strings;
+using NumSharp.Backends.Temporal;
 
 namespace NumSharp.Backends
 {
@@ -19,24 +21,9 @@ namespace NumSharp.Backends
                 ThrowIfNotGeneralDType(dtype);
             Strings.NDStringUfuncs.ThrowIfOutWhereInvalid(output, where);
             DType left = lhs.dtype, right = rhs.dtype;
-            bool leftTemporal = left.Meta is DatetimeDTypeMeta;
-            bool rightTemporal = right.Meta is DatetimeDTypeMeta;
-            bool leftDate = left.kind == 'M';
-            bool rightDate = right.kind == 'M';
-            if ((!leftTemporal && !(left.typecode.IsInteger() || left.typecode == NPTypeCode.Boolean))
-                || (!rightTemporal && !(right.typecode.IsInteger() || right.typecode == NPTypeCode.Boolean))
-                || (op == BinaryOp.Add && leftDate && rightDate)
-                || (op == BinaryOp.Subtract && rightDate && !leftDate))
-                throw new UFuncBinaryResolutionError(name, left, right);
-
-            DatetimeMetaData units = leftTemporal && rightTemporal
-                ? DatetimeMetaData.GreatestCommonDivisor(left.DatetimeMetadata.Value, right.DatetimeMetadata.Value,
-                    strictWithNonlinearUnits1: !leftDate && !rightDate, strictWithNonlinearUnits2: !leftDate && !rightDate)
-                : (left.DatetimeMetadata ?? right.DatetimeMetadata).Value;
-
-            bool dateResult = (leftDate || rightDate) && !(leftDate && rightDate);
-            DatetimeDTypeMeta outputClass = dateResult ? DTypeRegistry.DateTime64 : DTypeRegistry.TimeDelta64;
-            DType result = outputClass.Descr(units);
+            BinaryUfuncLoop loop = ResolveTemporalAddSubtractDTypes(left, right, op);
+            DType result = loop.Output;
+            DatetimeMetaData units = result.DatetimeMetadata.Value;
             DType leftLoop = ResolveTemporalInput(left, units, name, 0);
             DType rightLoop = ResolveTemporalInput(right, units, name, 1);
             if (output is not null && !DTypeCasting.CanCastTypeTo(result, output.dtype, NPY_CASTING.NPY_SAME_KIND_CASTING))
@@ -124,6 +111,118 @@ namespace NumSharp.Backends
                 right += strides[1];
                 output += strides[2];
             }
+        }
+
+        private static BinaryUfuncLoop ResolveTemporalUfuncDTypes(string name, DType left, DType right,
+            DTypeMeta a, DTypeMeta b, BinaryUfuncSignature signature, bool comparison, DTypeMeta originalFirst)
+        {
+            bool aTemporal = left.Meta is DatetimeDTypeMeta, bTemporal = right.Meta is DatetimeDTypeMeta;
+            bool aDate = left.kind == 'M', bDate = right.kind == 'M';
+            bool aInteger = left.kind is 'i' or 'u' or 'b', bInteger = right.kind is 'i' or 'u' or 'b';
+
+            if (name is "add" or "subtract" && (aTemporal || bTemporal))
+                return ResolveTemporalAddSubtractDTypes(left, right, name == "add" ? BinaryOp.Add : BinaryOp.Subtract);
+
+            if (comparison || IsExtremumUfunc(name))
+            {
+                if (comparison && signature.Output is not null && signature.Output != DTypeRegistry.Bool)
+                    throw NoMatchingUfuncLoop(name);
+                if (comparison && (!aTemporal || !bTemporal || aDate != bDate) &&
+                    signature.Left is null && signature.Right is null && signature.Output == DTypeRegistry.Bool)
+                    return BinaryUfuncLoop.Uniform(DType.Boolean);
+                if (comparison && aTemporal && bTemporal && aDate != bDate)
+                    throw new UFuncBinaryResolutionError(name, left, right);
+                if (!(aTemporal && bTemporal ||
+                      aTemporal && !aDate && bInteger && right.typecode != NPTypeCode.UInt64 ||
+                      bTemporal && !bDate && aInteger && left.typecode != NPTypeCode.UInt64))
+                {
+                    if (signature != default)
+                        throw NoMatchingUfuncLoop(name);
+                    throw NDStringUfuncs.VStringNoLoop(name, [originalFirst, b]);
+                }
+
+                DType dtype = CommonTemporalExtremumType(left, right);
+                return new BinaryUfuncLoop(dtype, dtype, comparison ? DType.Boolean : dtype);
+            }
+
+            if (!aDate && !bDate)
+            {
+                if (aTemporal && bTemporal && name is "divide" or "floor_divide" or "remainder" or "divmod")
+                {
+                    DType dtype = DTypePromotion.PromoteTypes(left, right);
+                    return name switch
+                    {
+                        "divide" => new BinaryUfuncLoop(dtype, dtype, DType.Double),
+                        "floor_divide" => new BinaryUfuncLoop(dtype, dtype, DType.Int64),
+                        "divmod" => new BinaryUfuncLoop(dtype, dtype, DType.Int64, dtype),
+                        _ => BinaryUfuncLoop.Uniform(dtype)
+                    };
+                }
+                if (name == "multiply" && aTemporal != bTemporal)
+                {
+                    DType number = aTemporal ? right : left;
+                    DType count = TemporalFactorLoop(number, allowBool: true);
+                    if (count is not null)
+                        return aTemporal ? new BinaryUfuncLoop(left, count, left) : new BinaryUfuncLoop(count, right, right);
+                }
+                if (aTemporal && !bTemporal && name is "divide" or "floor_divide")
+                {
+                    DType divisor = TemporalFactorLoop(right, allowBool: false);
+                    if (divisor is not null)
+                        return new BinaryUfuncLoop(left, divisor, left);
+                }
+            }
+
+            if (name is "multiply" or "divide" or "floor_divide" or "remainder" or "divmod")
+                throw new UFuncBinaryResolutionError(name, left, right);
+            if (signature != default)
+                throw NoMatchingUfuncLoop(name);
+            if (name is "gcd" or "lcm")
+                throw NDStringUfuncs.VStringNoLoop(name, [originalFirst, b]);
+            throw NDStringUfuncs.NotSupportedForInputTypes(name);
+        }
+
+        private static DType TemporalFactorLoop(DType number, bool allowBool)
+            => number.kind switch
+            {
+                'f' => DType.Double,
+                'i' or 'u' => DType.Int64,
+                'b' when allowBool => DType.Int64,
+                _ => null
+            };
+
+        private static DType CommonTemporalExtremumType(DType left, DType right)
+        {
+            if (left.Meta is not DatetimeDTypeMeta)
+                return right;
+            if (right.Meta is not DatetimeDTypeMeta)
+                return left;
+            if (left.Meta == right.Meta)
+                return DTypePromotion.PromoteTypes(left, right);
+            DatetimeMetaData units = DatetimeMetaData.GreatestCommonDivisor(left.DatetimeMetadata.Value, right.DatetimeMetadata.Value,
+                strictWithNonlinearUnits1: false, strictWithNonlinearUnits2: false);
+            return DTypeRegistry.DateTime64.Descr(units);
+        }
+
+        private static BinaryUfuncLoop ResolveTemporalAddSubtractDTypes(DType left, DType right, BinaryOp operation)
+        {
+            bool leftTime = left.Meta is DatetimeDTypeMeta, rightTime = right.Meta is DatetimeDTypeMeta;
+            bool leftDate = left.kind == 'M', rightDate = right.kind == 'M';
+            if (!leftTime && left.kind is not ('i' or 'u' or 'b') || !rightTime && right.kind is not ('i' or 'u' or 'b') ||
+                operation == BinaryOp.Add && leftDate && rightDate || operation == BinaryOp.Subtract && rightDate && !leftDate)
+                throw new UFuncBinaryResolutionError(UfuncName(operation), left, right);
+
+            DatetimeMetaData units = leftTime && rightTime
+                ? DatetimeMetaData.GreatestCommonDivisor(left.DatetimeMetadata.Value, right.DatetimeMetadata.Value,
+                    strictWithNonlinearUnits1: !leftDate && !rightDate, strictWithNonlinearUnits2: !leftDate && !rightDate)
+                : (left.DatetimeMetadata ?? right.DatetimeMetadata).Value;
+
+            DType timeDelta = DTypeRegistry.TimeDelta64.Descr(units);
+            if (!leftDate && !rightDate)
+                return BinaryUfuncLoop.Uniform(timeDelta);
+            DType dateTime = DTypeRegistry.DateTime64.Descr(units);
+            return new BinaryUfuncLoop(leftDate ? dateTime : timeDelta, rightDate ? dateTime : timeDelta,
+                leftDate != rightDate ? dateTime : timeDelta);
         }
     }
 }
