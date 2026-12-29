@@ -162,6 +162,71 @@ namespace NumSharp.Tests.Fuzz
                         _ => throw new InvalidOperationException($"Unregistered ufunc outer operation '{op}'.")
                     };
                 }
+                case "ufunc.logical_and.reduce":
+                case "ufunc.logical_or.reduce":
+                case "ufunc.logical_xor.reduce":
+                case "ufunc.bitwise_and.reduce":
+                case "ufunc.bitwise_or.reduce":
+                case "ufunc.bitwise_xor.reduce":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    NDArray mask = p.ContainsKey("mask") ? ops[^1] : null;
+                    object initial = !p.TryGetValue("initial", out JsonElement init) ? Missing.Value
+                        : init.ValueKind is JsonValueKind.Null ? null : init.GetInt64();
+                    bool keepdims = ParseKeepdims(p);
+                    return op switch
+                    {
+                        "ufunc.logical_and.reduce" => np.ufunc.logical_and.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.logical_or.reduce" => np.ufunc.logical_or.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.logical_xor.reduce" => np.ufunc.logical_xor.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.bitwise_and.reduce" => np.ufunc.bitwise_and.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.bitwise_or.reduce" => np.ufunc.bitwise_or.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        _ => np.ufunc.bitwise_xor.reduce(ops[0], axis, dtype, output, keepdims, initial, mask)
+                    };
+                }
+                case "ufunc.logical_and.accumulate":
+                case "ufunc.logical_or.accumulate":
+                case "ufunc.logical_xor.accumulate":
+                case "ufunc.bitwise_and.accumulate":
+                case "ufunc.bitwise_or.accumulate":
+                case "ufunc.bitwise_xor.accumulate":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    return op switch
+                    {
+                        "ufunc.logical_and.accumulate" => np.ufunc.logical_and.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.logical_or.accumulate" => np.ufunc.logical_or.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.logical_xor.accumulate" => np.ufunc.logical_xor.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.bitwise_and.accumulate" => np.ufunc.bitwise_and.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.bitwise_or.accumulate" => np.ufunc.bitwise_or.accumulate(ops[0], axis, dtype, output),
+                        _ => np.ufunc.bitwise_xor.accumulate(ops[0], axis, dtype, output)
+                    };
+                }
+                case "ufunc.logical_and.reduceat":
+                case "ufunc.logical_or.reduceat":
+                case "ufunc.logical_xor.reduceat":
+                case "ufunc.bitwise_and.reduceat":
+                case "ufunc.bitwise_or.reduceat":
+                case "ufunc.bitwise_xor.reduceat":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    int[] indices = ParseIntArray(p["indices"]);
+                    return op switch
+                    {
+                        "ufunc.logical_and.reduceat" => np.ufunc.logical_and.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.logical_or.reduceat" => np.ufunc.logical_or.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.logical_xor.reduceat" => np.ufunc.logical_xor.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.bitwise_and.reduceat" => np.ufunc.bitwise_and.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.bitwise_or.reduceat" => np.ufunc.bitwise_or.reduceat(ops[0], indices, axis, dtype, output),
+                        _ => np.ufunc.bitwise_xor.reduceat(ops[0], indices, axis, dtype, output)
+                    };
+                }
                 case "ufunc.fmax.reduce":
                 case "ufunc.fmin.reduce":
                 case "ufunc.add.reduce":

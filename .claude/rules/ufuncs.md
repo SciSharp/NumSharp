@@ -65,6 +65,11 @@ paths:
   operands and combined ranks above NumPy's limit are refused before computation.
 - `fmax` and `fmin` expose `reduce`, `accumulate` and `reduceat` through the existing NaN-skipping typed loops.
   The reductions require an initial value with a mask and have no identity for an empty reduced axis.
+- Logical and bitwise AND, OR and XOR share typed folds for `reduce`, `accumulate` and `reduceat`. Logical
+  calls fold truth values. Bitwise calls preserve the selected integer or bool lane, with all bits set as the
+  default AND identity. Numeric reductions stream through the buffered iterator. A same-dtype, aligned scan
+  can write a disjoint output or an exact in-place alias directly. The logical loops also accept text and temporal
+  truth values. These paths require numeric or bool outputs and do not accept void inputs.
 - The `reduce` methods of `add`, `multiply`, `maximum` and `minimum` default to axis 0. An axis tuple reduces
   all its axes together, and `axis: null` reduces every axis. Omitting `initial` uses the loop identity where
   available. Passing `initial: null` seeds each output from its first element and requires a nonempty reduced axis

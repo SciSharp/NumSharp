@@ -28,14 +28,7 @@ namespace NumSharp.Backends
                 BinaryOp.FMin => "fmin",
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
-            long axisLength = array.Shape.dimensions[ax];
-            long* offsets = (long*)starts.Address + starts.Shape.offset;
-            for (long i = 0; i < starts.size; i++)
-            {
-                long start = offsets[i];
-                if (start < 0 || start >= axisLength)
-                    throw new IndexError(FormattableString.Invariant($"index {start} out-of-bounds in {name}.reduceat [0, {axisLength})"));
-            }
+            ValidateReduceAtBounds(starts, array.Shape.dimensions[ax], name);
 
             bool widen = operation is BinaryOp.Add or BinaryOp.Multiply;
             DType loop = ReduceAtLoop(array.dtype, dtype, @out?.dtype, name, widen);
@@ -83,6 +76,17 @@ namespace NumSharp.Backends
             if (@out is null)
                 result.Storage.AdoptLaneSharingDescr(loop);
             return result;
+        }
+
+        private static unsafe void ValidateReduceAtBounds(NDArray starts, long axisLength, string name)
+        {
+            long* offsets = (long*)starts.Address + starts.Shape.offset;
+            for (long i = 0; i < starts.size; i++)
+            {
+                long start = offsets[i];
+                if (start < 0 || start >= axisLength)
+                    throw new IndexError(FormattableString.Invariant($"index {start} out-of-bounds in {name}.reduceat [0, {axisLength})"));
+            }
         }
 
         [NDScopedCovered]

@@ -3083,12 +3083,52 @@ def gen_ufunc_nan_extrema_methods():
         check(ufunc, "accumulate", "empty", [empty], axis=0)
         check(ufunc, "reduceat", "empty", [empty], axis=0, indices=[])
 
+def gen_ufunc_bit_reduction_methods():
+    def check(ufunc, method, label, descs, **params):
+        def call(ops):
+            kw = {key: value for key, value in params.items() if key not in ("indices", "mask", "out")}
+            if params.get("out"):
+                kw["out"] = ops[1]
+            if params.get("mask"):
+                kw["where"] = ops[-1]
+            args = (ops[0], params["indices"]) if method == "reduceat" else (ops[0],)
+            return getattr(ufunc, method)(*args, **kw)
+
+        emit("ufunc_bit_reductions", f"ufunc.{ufunc.__name__}.{method}", label, descs, params, "array", call)
+
+    for ufunc in (np.logical_and, np.logical_or, np.logical_xor, np.bitwise_and, np.bitwise_or, np.bitwise_xor):
+        logical = ufunc.__name__.startswith("logical_")
+        dtypes = ["bool", *INTS, "float32", "complex128"] if logical else ["bool", *INTS]
+        for dtype in dtypes:
+            data = values((3, 4), dtype, seed=1)
+            data[:, 1] = 0
+            for layout, desc in kinds_of(data, ["c", "f", "strided_neg", "bcast_offset"]):
+                tag = f"{dtype}:{layout}"
+                check(ufunc, "reduce", tag, [desc], axis=(0, 1))
+                check(ufunc, "accumulate", tag, [desc], axis=-1)
+                check(ufunc, "reduceat", tag, [desc], axis=(1,), indices=[0, 2, 2, 1])
+        empty = operand(np.empty((2, 0), dtype="uint64"), "c")[1]
+        source = operand(np.array([[2, 3, 4, 5], [1, 0, 9, 6]], dtype="uint8"), "c")[1]
+        mask = operand(np.array([True, False, True, False]), "c")[1]
+        output = operand(np.zeros(2, dtype="int16"), "c")[1]
+        scan_out = operand(np.zeros((2, 4), dtype="int16"), "reversed")[1]
+        indexed_out = operand(np.zeros((2, 2), dtype="float32" if logical else "int16"), "f")[1]
+        check(ufunc, "reduce", "empty", [empty], axis=-1)
+        check(ufunc, "reduce", "empty_none", [empty], axis=-1, initial=None)
+        check(ufunc, "reduce", "masked_out", [source, output, mask], axis=-1, initial=3, out=True, mask=True)
+        check(ufunc, "reduce", "mask_without_seed", [source, mask], axis=-1, mask=True)
+        check(ufunc, "reduce", "mask_no_identity", [source, mask], axis=-1, initial=None, mask=True)
+        check(ufunc, "accumulate", "out", [source, scan_out], axis=-1, out=True)
+        check(ufunc, "reduceat", "out", [source, indexed_out], axis=-1, indices=[0, 2], out=True)
+        bad_dtype = "int32" if logical else "float32"
+        check(ufunc, "reduce", "invalid_dtype", [source], dtype=bad_dtype)
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
-            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods]
+            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods, gen_ufunc_bit_reduction_methods]
 
 
 def write_jsonl(path, cases):
