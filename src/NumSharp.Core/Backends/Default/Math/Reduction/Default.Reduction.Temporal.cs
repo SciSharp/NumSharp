@@ -304,7 +304,7 @@ namespace NumSharp.Backends
             using NDArray temporary = outputCast ? NewArray(loop, AccumulateOutputLayout(output.Shape), fillZeros: false) : null;
             NDArray result = operation == BinaryOp.Add
                 ? RunReduceAt<long>(cast ?? array, starts, axis, loop, temporary ?? output, null,
-                    &TryAddTemporalToAccumulator, DeltaAdditionOverflow)
+                    &TryAddTemporalToAccumulator, static () => new OverflowError(DeltaAdditionOverflow))
                 : RunReduceAt(cast ?? array, starts, axis, loop, temporary ?? output, GetTemporalFold(operation).Reduce);
             if (!outputCast)
                 return result;

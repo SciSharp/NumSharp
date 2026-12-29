@@ -101,6 +101,8 @@ namespace NumSharp.Backends
         /// </summary>
         internal long[] InnerStride;
 
+        internal bool HasStationaryInput => InnerStride[OpIn] == 0;
+
         /// <summary>Per operand, the advance from one core's call to the next in reduce mode (array or buffer elements).</summary>
         private long[] ReduceOuterStride;
 

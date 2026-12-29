@@ -162,6 +162,61 @@ namespace NumSharp.Tests.Fuzz
                         _ => throw new InvalidOperationException($"Unregistered ufunc outer operation '{op}'.")
                     };
                 }
+                case "ufunc.subtract.reduce":
+                case "ufunc.true_divide.reduce":
+                case "ufunc.floor_divide.reduce":
+                case "ufunc.power.reduce":
+                case "ufunc.float_power.reduce":
+                case "ufunc.remainder.reduce":
+                case "ufunc.fmod.reduce":
+                case "ufunc.left_shift.reduce":
+                case "ufunc.right_shift.reduce":
+                case "ufunc.gcd.reduce":
+                case "ufunc.lcm.reduce":
+                case "ufunc.hypot.reduce":
+                case "ufunc.arctan2.reduce":
+                case "ufunc.logaddexp.reduce":
+                case "ufunc.logaddexp2.reduce":
+                case "ufunc.nextafter.reduce":
+                case "ufunc.copysign.reduce":
+                case "ufunc.heaviside.reduce":
+                case "ufunc.subtract.accumulate":
+                case "ufunc.true_divide.accumulate":
+                case "ufunc.floor_divide.accumulate":
+                case "ufunc.power.accumulate":
+                case "ufunc.float_power.accumulate":
+                case "ufunc.remainder.accumulate":
+                case "ufunc.fmod.accumulate":
+                case "ufunc.left_shift.accumulate":
+                case "ufunc.right_shift.accumulate":
+                case "ufunc.gcd.accumulate":
+                case "ufunc.lcm.accumulate":
+                case "ufunc.hypot.accumulate":
+                case "ufunc.arctan2.accumulate":
+                case "ufunc.logaddexp.accumulate":
+                case "ufunc.logaddexp2.accumulate":
+                case "ufunc.nextafter.accumulate":
+                case "ufunc.copysign.accumulate":
+                case "ufunc.heaviside.accumulate":
+                case "ufunc.subtract.reduceat":
+                case "ufunc.true_divide.reduceat":
+                case "ufunc.floor_divide.reduceat":
+                case "ufunc.power.reduceat":
+                case "ufunc.float_power.reduceat":
+                case "ufunc.remainder.reduceat":
+                case "ufunc.fmod.reduceat":
+                case "ufunc.left_shift.reduceat":
+                case "ufunc.right_shift.reduceat":
+                case "ufunc.gcd.reduceat":
+                case "ufunc.lcm.reduceat":
+                case "ufunc.hypot.reduceat":
+                case "ufunc.arctan2.reduceat":
+                case "ufunc.logaddexp.reduceat":
+                case "ufunc.logaddexp2.reduceat":
+                case "ufunc.nextafter.reduceat":
+                case "ufunc.copysign.reduceat":
+                case "ufunc.heaviside.reduceat":
+                    return ApplyOrderedFold(op, p, ops);
                 case "ufunc.logical_and.reduce":
                 case "ufunc.logical_or.reduce":
                 case "ufunc.logical_xor.reduce":

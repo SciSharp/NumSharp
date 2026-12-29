@@ -2494,7 +2494,7 @@ namespace NumSharp.Backends.Kernels
         // Per-element op called from the binary IL kernel's inner loop — inline where possible,
         // full tier-1 codegen when invoked standalone via the kernel's Call.
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static System.Numerics.Complex ComplexDivideNumPy(System.Numerics.Complex a, System.Numerics.Complex b)
+        internal static System.Numerics.Complex ComplexDivideNumPy(System.Numerics.Complex a, System.Numerics.Complex b)
         {
             double in1r = a.Real, in1i = a.Imaginary;
             double in2r = b.Real, in2i = b.Imaginary;

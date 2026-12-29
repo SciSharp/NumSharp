@@ -59,7 +59,7 @@ namespace NumSharp.Backends
             try
             {
                 long skip = InitializeReduction(result, source, flags, keepdims, lane, seed);
-                BitFold fold = new(input, result, -1, loop);
+                OrderedFold fold = new(input, result, -1, loop);
                 ExecuteBitFold(fold, operation, iterator: iter, mask: mask, skip: skip);
                 return @out ?? result.PyArray_Return();
             }
@@ -92,7 +92,7 @@ namespace NumSharp.Backends
             NDArray result = direct ? @out : NewArray(loop, AccumulateOutputLayout(array.Shape), fillZeros: false);
             try
             {
-                BitFold fold = new(input, result, ax, loop);
+                OrderedFold fold = new(input, result, ax, loop);
                 ExecuteBitFold(fold, operation);
                 if (@out is null || direct)
                     return result;
@@ -120,7 +120,7 @@ namespace NumSharp.Backends
             ValidateReduceAtBounds(starts, array.Shape.dimensions[ax], name);
             DType loop = ResolveBitReductionLoop(array, dtype, @out, name, logical);
             NDArray input = NDStringUfuncs.IsText(array) || IsTemporal(array.dtype) ? array.astype(loop) : array;
-            return ExecuteBitFold(new BitFold(input, @out, ax, loop), operation, starts: starts);
+            return ExecuteBitFold(new OrderedFold(input, @out, ax, loop), operation, starts: starts);
         }
 
         private static string BitReductionName(BinaryOp operation, bool logical)
@@ -156,32 +156,34 @@ namespace NumSharp.Backends
             return loop.isnative ? loop : loop.WithByteOrder(DType.NPY_NATIVE);
         }
 
-        private readonly struct BitFold
+        private readonly struct OrderedFold
         {
-            internal BitFold(NDArray input, NDArray output, int axis, DType loop)
+            internal OrderedFold(NDArray input, NDArray output, int axis, DType loop, DType operand = null)
             {
                 Input = input;
                 Output = output;
                 Axis = axis;
                 Loop = loop;
+                Operand = operand ?? loop;
             }
 
             internal readonly NDArray Input;
             internal readonly NDArray Output;
             internal readonly int Axis;
             internal readonly DType Loop;
+            internal readonly DType Operand;
         }
 
         [NDScopedCovered]
-        private unsafe NDArray ExecuteBitFold(BitFold fold, BinaryOp operation, NumPyReduceIterator iterator = null,
+        private unsafe NDArray ExecuteBitFold(OrderedFold fold, BinaryOp operation, NumPyReduceIterator iterator = null,
             NDArray mask = null, long skip = 0, NDArray starts = null)
             => fold.Loop.typecode switch
             {
                 NPTypeCode.Boolean => operation switch
                 {
-                    BinaryOp.BitwiseAnd => ExecuteBitFold<byte, BoolAndFold>(fold, iterator, mask, skip, starts),
-                    BinaryOp.BitwiseOr => ExecuteBitFold<byte, BoolOrFold>(fold, iterator, mask, skip, starts),
-                    _ => ExecuteBitFold<byte, BoolXorFold>(fold, iterator, mask, skip, starts)
+                    BinaryOp.BitwiseAnd => ExecuteOrderedFold<byte, BoolAndFold>(fold, iterator, mask, skip, starts),
+                    BinaryOp.BitwiseOr => ExecuteOrderedFold<byte, BoolOrFold>(fold, iterator, mask, skip, starts),
+                    _ => ExecuteOrderedFold<byte, BoolXorFold>(fold, iterator, mask, skip, starts)
                 },
                 NPTypeCode.SByte => ExecuteIntegerBitFold<sbyte>(fold, operation, iterator, mask, skip, starts),
                 NPTypeCode.Byte => ExecuteIntegerBitFold<byte>(fold, operation, iterator, mask, skip, starts),
@@ -195,33 +197,67 @@ namespace NumSharp.Backends
             };
 
         [NDScopedCovered]
-        private unsafe NDArray ExecuteIntegerBitFold<T>(BitFold fold, BinaryOp operation, NumPyReduceIterator iterator,
+        private unsafe NDArray ExecuteIntegerBitFold<T>(OrderedFold fold, BinaryOp operation, NumPyReduceIterator iterator,
             NDArray mask, long skip, NDArray starts) where T : unmanaged, IBitwiseOperators<T, T, T>
             => operation switch
             {
-                BinaryOp.BitwiseAnd => ExecuteBitFold<T, BitAndFold<T>>(fold, iterator, mask, skip, starts),
-                BinaryOp.BitwiseOr => ExecuteBitFold<T, BitOrFold<T>>(fold, iterator, mask, skip, starts),
-                _ => ExecuteBitFold<T, BitXorFold<T>>(fold, iterator, mask, skip, starts)
+                BinaryOp.BitwiseAnd => ExecuteOrderedFold<T, BitAndFold<T>>(fold, iterator, mask, skip, starts),
+                BinaryOp.BitwiseOr => ExecuteOrderedFold<T, BitOrFold<T>>(fold, iterator, mask, skip, starts),
+                _ => ExecuteOrderedFold<T, BitXorFold<T>>(fold, iterator, mask, skip, starts)
             };
 
         [NDScopedCovered]
-        private unsafe NDArray ExecuteBitFold<T, TRule>(BitFold fold, NumPyReduceIterator iterator,
+        private unsafe NDArray ExecuteOrderedFold<T, TRule>(OrderedFold fold, NumPyReduceIterator iterator,
             NDArray mask, long skip, NDArray starts) where T : unmanaged where TRule : struct, ISequentialNanRule<T>
         {
+            NumPyReduceIterator.Loop<T> loop = NumPyMinMaxLoops.Seq<T, TRule>();
             if (starts is not null)
-                return RunReduceAt(fold.Input, starts, fold.Axis, fold.Loop, fold.Output, NumPyMinMaxLoops.Seq<T, TRule>().Reduce);
+                return RunReduceAt(fold.Input, starts, fold.Axis, fold.Loop, fold.Output, loop.Reduce);
             if (iterator is null)
             {
-                NDAxisIter.ExecuteSameType<T, SequentialScan<T, TRule>>(fold.Input.Storage, fold.Output.Storage, fold.Axis);
+                if (fold.Axis < 0)
+                {
+                    T* accumulator = (T*)fold.Output.Address;
+                    Shape inputShape = fold.Input.Shape;
+                    long stride = inputShape.strides[0];
+                    T* first = (T*)fold.Input.Address + inputShape.offset + skip * stride;
+                    if (skip < fold.Input.size)
+                        *accumulator = loop.Reduce(*accumulator, first, stride, fold.Input.size - skip);
+                }
+                else
+                {
+                    NDAxisIter.ExecuteSameType<T, SequentialScan<T, TRule>>(fold.Input.Storage, fold.Output.Storage, fold.Axis);
+                }
                 return fold.Output;
             }
 
+            return RunOrderedReduction(fold, iterator, mask, skip, loop);
+        }
+
+        private static unsafe NDArray RunOrderedReduction<T>(OrderedFold fold, NumPyReduceIterator iterator, NDArray mask, long skip,
+            NumPyReduceIterator.Loop<T> loop) where T : unmanaged
+        {
             NDArray output = fold.Output;
             NDArray input = fold.Input;
             byte* o = (byte*)output.Address + output.Shape.offset * output.dtypesize;
             byte* x = (byte*)input.Address + input.Shape.offset * input.dtypesize;
             byte* m = mask is null ? null : (byte*)mask.Address + mask.Shape.offset;
-            iterator.Run(o, output.typecode, x, input.typecode, m, fold.Loop.typecode, skip, NumPyMinMaxLoops.Seq<T, TRule>());
+            if (NDStringUfuncs.IsText(input) || NDStringUfuncs.IsText(output))
+            {
+                NDTextNumericReduction.Transfers casts = new(input, output, fold.Loop);
+                iterator.Run(o, output.dtypesize, casts.OutToLoop, casts.LoopToOut, x, input.dtypesize, casts.InToLoop,
+                    skip, loop, m);
+            }
+            else if (IsTemporal(fold.Loop) || IsTemporal(input.dtype) || IsTemporal(output.dtype))
+            {
+                iterator.Run(o, output.dtypesize, new TemporalReductionCast(output.dtype, fold.Loop).Run,
+                    new TemporalReductionCast(fold.Loop, output.dtype).Run, x, input.dtypesize,
+                    new TemporalReductionCast(input.dtype, fold.Operand).Run, skip, loop, m);
+            }
+            else
+            {
+                iterator.Run(o, output.typecode, x, input.typecode, m, fold.Loop.typecode, skip, loop);
+            }
             return output;
         }
 

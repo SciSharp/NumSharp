@@ -284,7 +284,7 @@ namespace NumSharp.Backends.Strings
         ///     Each conversion is resolved once, here, for the whole reduction, and the iterator runs its fills one after the
         ///     other: a parse loop's scratch (owned by its cast) is never used by two runs at once.
         /// </remarks>
-        private sealed class Transfers
+        internal sealed class Transfers
         {
             /// <summary>The out's <c>StringDType</c> allocator (handed to its casts, which lock it per call), or null.</summary>
             private readonly VStringAllocator _outAllocator;

@@ -70,6 +70,12 @@ paths:
   default AND identity. Numeric reductions stream through the buffered iterator. A same-dtype, aligned scan
   can write a disjoint output or an exact in-place alias directly. The logical loops also accept text and temporal
   truth values. These paths require numeric or bool outputs and do not accept void inputs.
+- Arithmetic, shift, number-theoretic and real ufunc folds run a typed binary operation over the same
+  reduction iterator, axis scan and indexed segments. `gcd`, `hypot`, `logaddexp` and `logaddexp2` have
+  identities and can reduce multiple axes. The other operations in these families preserve sequential
+  order and accept at most one reduced axis. An aligned one-dimensional input can reduce directly
+  when the result is a newly allocated scalar. Buffered outputs round-trip through the given dtype
+  at each iterator fill. A configured floating-point policy reports the method name after traversal.
 - The `reduce` methods of `add`, `multiply`, `maximum` and `minimum` default to axis 0. An axis tuple reduces
   all its axes together, and `axis: null` reduces every axis. Omitting `initial` uses the loop identity where
   available. Passing `initial: null` seeds each output from its first element and requires a nonempty reduced axis

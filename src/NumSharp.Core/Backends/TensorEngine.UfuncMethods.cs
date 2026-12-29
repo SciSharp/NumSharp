@@ -32,6 +32,17 @@ namespace NumSharp
         internal virtual NDArray ReduceAt(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
             => throw new NotSupportedException("This tensor engine does not implement ufunc indexed reductions.");
 
+        internal virtual NDArray ReduceOrderedUfunc(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool keepdims,
+            object initial, NDArray @where, string name)
+            => throw new NotSupportedException("This tensor engine does not implement this ufunc reduction.");
+
+        internal virtual NDArray AccumulateOrderedUfunc(NDArray array, NDAxis? axis, DType dtype, NDArray @out, string name)
+            => throw new NotSupportedException("This tensor engine does not implement this ufunc accumulation.");
+
+        internal virtual NDArray ReduceAtOrderedUfunc(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out,
+            string name)
+            => throw new NotSupportedException("This tensor engine does not implement this ufunc indexed reduction.");
+
         internal virtual NDArray ReduceBits(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool keepdims,
             bool initialGiven, object initial, NDArray @where, BinaryOp operation, bool logical)
             => throw new NotSupportedException("This tensor engine does not implement logical and bitwise reductions.");

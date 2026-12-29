@@ -232,7 +232,7 @@ namespace NumSharp.Backends
         [NDScopedCovered]
         private unsafe NDArray RunReduceAt<T>(NDArray array, NDArray starts, int axis, DType loop, NDArray @out,
             delegate*<T, T*, long, long, T> fold, delegate*<T*, T*, long, long, bool> tryFoldInPlace = null,
-            string overflowMessage = null)
+            Func<Exception> foldError = null)
             where T : unmanaged
         {
             if (@out is null && array.ndim == 1 && array.dtype == loop && array.Storage.IsDataAligned)
@@ -240,7 +240,7 @@ namespace NumSharp.Backends
                 NDArray result = NewArray(loop, Shape.Vector(starts.size), fillZeros: false);
                 if (starts.size != 0 && !ReduceAtLine((T*)array.Address + array.Shape.offset, (T*)result.Address,
                     ReduceAtContext.Create(array, starts, result, axis, fold, tryFoldInPlace)))
-                    throw new OverflowError(overflowMessage);
+                    throw foldError();
                 return result;
             }
 
@@ -284,7 +284,7 @@ namespace NumSharp.Backends
                     bool overflow = false;
                     iterator.ExecuteGeneric(new ReduceAtKernel<T>(ctx, &overflow));
                     if (overflow)
-                        throw new OverflowError(overflowMessage);
+                        throw foldError();
                 }
                 return @out ?? result;
             }
