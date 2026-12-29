@@ -51,7 +51,7 @@ namespace NumSharp.Backends
                     return ExecuteUnaryOp(tmp, UnaryOp.Positive, tmp.GetTypeCode, @out, where);
             }
 
-            return ExecuteUnaryOp(nd, UnaryOp.Reciprocal, ResolveUnaryReturnType(nd, typeCode), @out, where);
+            return ExecuteTrackedUnary(nd, UnaryOp.Reciprocal, ResolveUnaryReturnType(nd, typeCode), @out, where);
         }
 
         private unsafe NDArray ReciprocalInteger(NDArray nd)

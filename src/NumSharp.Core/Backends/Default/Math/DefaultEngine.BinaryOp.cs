@@ -222,8 +222,13 @@ namespace NumSharp.Backends
                 return @out is null ? result.PyArray_Return() : result;
             }
 
-            var resolved = ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
-            return @out is null ? resolved.PyArray_Return() : resolved;
+            FloatingPointErrors.State errorState = op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide
+                ? FloatingPointErrors.Active : null;
+            FloatingPointStatus status = errorState is null ? FloatingPointStatus.None
+                : FloatingPointErrors.Scan(lhs, rhs, where, @out, resultType, errorState.Needed, binary: op);
+            NDArray resolved = ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
+            NDArray answer = @out is null ? resolved.PyArray_Return() : resolved;
+            return status == FloatingPointStatus.None ? answer : FloatingPointErrors.ReportResult(errorState, UfuncName(op), status, answer, @out);
         }
 
         /// <summary>

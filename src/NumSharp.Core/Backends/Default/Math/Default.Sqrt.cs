@@ -11,7 +11,7 @@ namespace NumSharp.Backends
         public override NDArray Sqrt(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "sqrt", nd, null, @out, where);
-            return ExecuteUnaryOp(nd, UnaryOp.Sqrt, ResolveUnaryFloatReturnType(nd, typeCode, "sqrt"), @out, where);
+            return ExecuteTrackedUnary(nd, UnaryOp.Sqrt, ResolveUnaryFloatReturnType(nd, typeCode, "sqrt"), @out, where);
         }
     }
 }

@@ -46,6 +46,32 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "errstate":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
+                    NDArray where = p.ContainsKey("where") ? ops[^2] : null;
+                    NDArray output = p.ContainsKey("where") ? ops[^1] : null;
+                    return SurfStr(p, "ufunc") switch
+                    {
+                        "divide" => np.divide(ops[0], ops[1], output, where),
+                        "sqrt" => np.sqrt(ops[0]),
+                        "exp" => np.exp(ops[0]),
+                        "add" => np.add(ops[0], ops[1]),
+                        "subtract" => np.subtract(ops[0], ops[1]),
+                        "multiply" => np.multiply(ops[0], ops[1]),
+                        "log" => np.log(ops[0], output, where),
+                        "log2" => np.log2(ops[0], output, where),
+                        "log10" => np.log10(ops[0], output, where),
+                        "log1p" => np.log1p(ops[0], output, where),
+                        "arcsin" => np.arcsin(ops[0], output, where),
+                        "arccos" => np.arccos(ops[0], output, where),
+                        "arccosh" => np.arccosh(ops[0], output, where),
+                        "arctanh" => np.arctanh(ops[0], output, where),
+                        "reciprocal" => np.reciprocal(ops[0], output, where),
+                        "square" => np.square(ops[0], output, where),
+                        _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
+                    };
+                }
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -258,6 +284,46 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "geterr":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all") ?? "warn",
+                        under: SurfNullableStr(p, "under") ?? "ignore", divide: SurfNullableStr(p, "divide"),
+                        invalid: SurfNullableStr(p, "invalid"), over: SurfNullableStr(p, "over"));
+                    return string.Join(",", np.geterr().Values);
+                }
+                case "seterr":
+                {
+                    using IDisposable scope = np.errstate(all: "ignore");
+                    Dictionary<string, string> previous = np.seterr(all: SurfNullableStr(p, "all"), divide: SurfNullableStr(p, "divide"));
+                    return string.Join(",", previous.Values) + "/" + string.Join(",", np.geterr().Values);
+                }
+                case "geterrcall":
+                {
+                    string kind = SurfNullableStr(p, "handler");
+                    using StringWriter writer = kind == "writer" ? new StringWriter(CultureInfo.InvariantCulture) : null;
+                    Action<string, int> callback = static (_, _) => { };
+                    object handler = kind == "writer" ? writer : kind is null ? null : callback;
+                    using IDisposable scope = np.errstate(call: handler);
+                    if (kind is null)
+                        return PyRepr(np.geterrcall());
+                    if (kind == "nested")
+                    {
+                        bool disabled;
+                        using (np.errstate(call: null))
+                            disabled = np.geterrcall() is null;
+                        return PyRepr(disabled) + "/" + PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                    }
+                    return PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                }
+                case "seterrcall":
+                {
+                    using IDisposable scope = np.errstate(call: null, all: "call");
+                    List<(string kind, int flags)> events = new List<(string kind, int flags)>();
+                    Action<string, int> handler = (kind, flags) => events.Add((kind, flags));
+                    object previous = np.seterrcall(handler);
+                    using NDArray result = np.divide(ops[0], ops[1]);
+                    return PyRepr(previous) + "/" + string.Join(",", events.Select(item => $"{item.kind}:{item.flags}"));
+                }
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),

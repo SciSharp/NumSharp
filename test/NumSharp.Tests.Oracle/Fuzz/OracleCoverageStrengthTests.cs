@@ -170,6 +170,9 @@ namespace NumSharp.Tests.Fuzz
             ["broadcast_shapes"] = "shape arithmetic: shape lists in, an int64 shape out — no operand dtype exists",
             ["getbufsize"] = "thread-local config getter: the axis is the buffer-size PARAM sweep (int64 result)",
             ["setbufsize"] = "thread-local config setter: the axis is the buffer-size PARAM sweep (int64 previous size)",
+            ["geterr"] = "scoped configuration getter; the cases vary the error modes",
+            ["seterr"] = "scoped configuration setter; the cases vary the modes and validation outcome",
+            ["geterrcall"] = "scoped callback getter; the cases vary handler kind and scope",
             ["get_printoptions"] = "config getter: the axis is the (options, key) PARAM sweep, text results",
             // np.nditer's iteration-protocol section reads multi_index after k Python next() calls over ONE float32
             // operand; its four cases joined the gate when the strings rebase (2026-10-12) closed gap SU42, which had

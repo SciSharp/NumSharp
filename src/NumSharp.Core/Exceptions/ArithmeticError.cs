@@ -142,15 +142,7 @@ namespace NumSharp
     ///     <c>np.seterr(all='raise')</c> (or <c>np.errstate</c>) turns warnings into errors, with NumPy's text
     ///     (<c>divide by zero encountered in divide</c>, <c>overflow encountered in exp</c>).
     /// </summary>
-    /// <remarks>
-    ///     <para>
-    ///     NumSharp itself never raises it: it has no floating-point error state (no <c>np.seterr</c> /
-    ///     <c>np.errstate</c>) and computes IEEE results (<c>inf</c>, <c>nan</c>) silently, as NumPy does under its
-    ///     default <c>'warn'</c> mode minus the warning. The class exists so a port of code that raises or catches it
-    ///     compiles and behaves as in Python.
-    ///     </para>
-    ///     <para>A subclass of <see cref="ArithmeticError"/>, as in Python.</para>
-    /// </remarks>
+    /// <remarks>A subclass of <see cref="ArithmeticError"/>, as in Python.</remarks>
     public class FloatingPointError : ArithmeticError
     {
         /// <summary>

@@ -36,6 +36,7 @@ Run (needs the pinned NumPy (numpy-version.txt, 2.5.4); deterministic: a rerun i
 import argparse
 import builtins
 import collections
+import io
 import itertools
 import json
 import math
@@ -2389,9 +2390,154 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_floating_point_errors():
+    def call(ufunc, arrays, label, over=None, where=False):
+        def apply(ops):
+            with np.errstate(all="raise", over=over):
+                if where:
+                    return ufunc(ops[0], ops[1], where=ops[2], out=ops[3])
+                return ufunc(*ops)
+
+        params = {"ufunc": ufunc.__name__, "all": "raise"}
+        if over is not None:
+            params["over"] = over
+        if where:
+            params["where"] = True
+        emit("fpstate", "errstate", label, [operand(x, "c")[1] for x in arrays], params, "array", apply)
+
+    for dtype_name in FLOATS:
+        dtype = np.dtype(dtype_name).type
+        info = np.finfo(dtype)
+        numerator = np.array([1, 0], dtype=dtype)
+        call(np.divide, [numerator, dtype(0)], f"{dtype_name}:zero-and-invalid")
+        call(np.divide, [dtype(info.smallest_subnormal), dtype(2)], f"{dtype_name}:divide-under")
+        call(np.divide, [dtype(info.tiny), dtype(2)], f"{dtype_name}:exact-subnormal")
+        call(np.divide, [dtype(info.max), dtype(0.5)], f"{dtype_name}:divide-over")
+        call(np.add, [dtype(info.max), dtype(info.max)], f"{dtype_name}:add-over")
+        call(np.subtract, [dtype(np.inf), dtype(np.inf)], f"{dtype_name}:subtract-invalid")
+        call(np.multiply, [dtype(info.smallest_subnormal), dtype(0.5)], f"{dtype_name}:multiply-under")
+        call(np.multiply, [np.array([info.tiny], dtype=dtype), np.nextafter(dtype(1), dtype(0))],
+             f"{dtype_name}:multiply-rounds-inexact-to-smallest-normal")
+        call(np.multiply, [np.array([np.nextafter(dtype(info.tiny), dtype(0))]), np.nextafter(dtype(1), dtype(2))],
+             f"{dtype_name}:multiply-almost-exact-smallest-normal")
+        call(np.sqrt, [np.array([-2, 9], dtype=dtype)], f"{dtype_name}:sqrt-invalid")
+        call(np.exp, [np.array([1000, -1000], dtype=dtype)], f"{dtype_name}:exp-over")
+        call(np.exp, [np.array([1000, -1000], dtype=dtype)], f"{dtype_name}:exp-under", over="ignore")
+        call(np.exp, [np.array([-np.inf, 0], dtype=dtype)], f"{dtype_name}:exp-no-flags")
+        call(np.divide, [numerator, np.array([2, 0], dtype=dtype), np.array([True, False]), np.zeros(2, dtype=dtype)],
+             f"{dtype_name}:where-skips-invalid", where=True)
+
+    for uint_dtype, float_dtype, bits in ((np.uint16, np.float16, 0x7C01),
+                                         (np.uint32, np.float32, 0x7F800001),
+                                         (np.uint64, np.float64, 0x7FF0000000000001)):
+        sample = np.array([bits], dtype=uint_dtype).view(float_dtype)
+        call(np.exp, [sample], f"{sample.dtype.name}:exp-signaling-nan")
+
+    def get_modes(_):
+        with np.errstate(all="warn", under="ignore"):
+            return ",".join(np.geterr().values())
+
+    def set_modes(_, all_mode, divide_mode):
+        with np.errstate(all="ignore"):
+            previous = np.seterr(all=all_mode, divide=divide_mode)
+            return ",".join(previous.values()) + "/" + ",".join(np.geterr().values())
+
+    def get_handler(_):
+        with np.errstate(call=None):
+            return repr(np.geterrcall())
+
+    def set_handler(ops):
+        with np.errstate(call=None, all="call"):
+            events = []
+            previous = np.seterrcall(lambda kind, flags: events.append(f"{kind}:{flags}"))
+            np.divide(*ops)
+            return repr(previous) + "/" + ",".join(events)
+
+    emit("fpstate", "geterr", "modes", [], {}, "text", get_modes)
+    for all_mode, divide_mode in [("raise", "ignore"), ("warn", "call"), (None, "log"), (None, "invalid-mode")]:
+        emit("fpstate", "seterr", f"{all_mode}:{divide_mode}", [], {"all": all_mode, "divide": divide_mode}, "text",
+             lambda ops: set_modes(ops, all_mode, divide_mode))
+    emit("fpstate", "geterrcall", "none", [], {}, "text", get_handler)
+    emit("fpstate", "seterrcall", "combined-status", [operand(np.array([1.0, 0.0]), "c")[1], operand(np.array(0.0), "c")[1]],
+         {}, "text", set_handler)
+
+
+def gen_floating_point_domains():
+    def call(operation, name, values, dtype, masked=False):
+        operands = [operand(np.asarray(values, dtype=dtype), "c")[1]]
+        params = {"ufunc": operation.__name__, "all": "raise"}
+        if masked:
+            operands.extend([operand(np.array([False, True]), "c")[1],
+                             operand(np.array([-23, -23], dtype=dtype), "c")[1]])
+            params["where"] = True
+
+        def run(ops):
+            with np.errstate(all="raise"):
+                return operation(ops[0], where=ops[1], out=ops[2]) if masked else operation(ops[0])
+
+        emit("fpstate", "errstate", f"{np.dtype(dtype).name}:{operation.__name__}:{name}", operands, params, "array", run)
+
+    for dtype in (np.float16, np.float32, np.float64):
+        limits = np.finfo(dtype)
+        for operation in (np.log, np.log2, np.log10):
+            call(operation, "pole", [-1, -0.0, 1], dtype)
+            call(operation, "domain", [-np.inf, np.inf], dtype)
+            call(operation, "masked-domain", [-1, 1], dtype, masked=True)
+        call(np.log1p, "pole", [-2, -1], dtype)
+        call(np.log1p, "domain", [-2, np.inf], dtype)
+        call(np.log1p, "masked-domain", [-2, 0], dtype, masked=True)
+        for operation, values in ((np.arcsin, [1, 2]), (np.arccos, [-np.inf, -1]),
+                                  (np.arccosh, [0, 1]), (np.arctanh, [0, 2])):
+            call(operation, "domain", values, dtype)
+        call(np.arctanh, "pole", [-1, 1, 2], dtype)
+        call(np.reciprocal, "zero", [0, 1], dtype)
+        call(np.reciprocal, "overflow", [limits.smallest_subnormal], dtype)
+        call(np.reciprocal, "underflow", [limits.max], dtype)
+        call(np.square, "overflow", [limits.max], dtype)
+        call(np.square, "underflow", [limits.smallest_subnormal], dtype)
+        call(np.square, "masked-overflow", [limits.max, 2], dtype, masked=True)
+    call(np.log1p, "positive-normal-rounding", [np.finfo(np.float16).tiny], np.float16)
+    call(np.log1p, "exact-min-subnormal", [np.finfo(np.float16).smallest_subnormal], np.float16)
+
+
+def gen_floating_point_config():
+    def modes(params):
+        with np.errstate(under="ignore", **params):
+            return ",".join(np.geterr().values())
+
+    for params in ({"all": "ignore", "divide": "raise"}, {"all": "raise", "invalid": "ignore"},
+                   {"all": "warn", "over": "call"}):
+        emit("fpstate", "geterr", repr(params), [], params, "text", lambda _, p=params: modes(p))
+
+    def verify_callback(kind):
+        handler = io.StringIO() if kind == "writer" else lambda *_: None
+        with np.errstate(call=handler):
+            if kind == "nested":
+                with np.errstate(call=None):
+                    disabled = np.geterrcall() is None
+                return repr(disabled) + "/" + repr(np.geterrcall() is handler)
+            return repr(np.geterrcall() is handler)
+
+    for kind in ("callback", "writer", "nested"):
+        emit("fpstate", "geterrcall", kind, [], {"handler": kind}, "text", lambda _, k=kind: verify_callback(k))
+
+    def install_callback(ops):
+        with np.errstate(call=None, all="call"):
+            events = []
+            previous = np.seterrcall(lambda kind, flags: events.append(f"{kind}:{flags}"))
+            np.divide(*ops)
+            return repr(previous) + "/" + ",".join(events)
+
+    for name, dtype, numerator, denominator in (("divide", "float16", [1], [0]),
+                                                 ("invalid", "float32", [0], [0]),
+                                                 ("integer-promotion", "int32", [1, 0], [0, 0])):
+        args = [operand(np.asarray(value, dtype=dtype), "c")[1] for value in (numerator, denominator)]
+        emit("fpstate", "seterrcall", name, args, {}, "text", install_callback)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7]
+            gen_batch7, gen_floating_point_errors, gen_floating_point_domains, gen_floating_point_config]
 
 
 def write_jsonl(path, cases):

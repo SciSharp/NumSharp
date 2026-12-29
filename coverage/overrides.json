@@ -3,6 +3,14 @@
   "aliases": {
   },
   "support": {
+    "numpy.errstate": {
+      "status": "partial",
+      "notes": "Returns an IDisposable C# scope. Reports arithmetic status for 16 configured real ufuncs, including divide, square, exp, logarithms and inverse trigonometric functions. Dtype transfer flags and other loops are pending."
+    },
+    "numpy.seterr": {
+      "status": "partial",
+      "notes": "Sets the arithmetic error modes for 16 real ufuncs in the current execution context. Dtype transfer flags and other loops are pending."
+    },
     "numpy.ndarray.data": {
       "status": "partial",
       "notes": "Returns np.MemoryView, NumSharp's analog of the memoryview (tobytes, hex, shape, strides, format, readonly and the contiguity flags are gated by surface.jsonl); the Python buffer protocol itself (cast, release, slicing) has no C# counterpart."

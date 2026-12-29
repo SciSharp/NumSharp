@@ -4890,7 +4890,9 @@ namespace NumSharp
             using var scope = NDScope.Open();
             var d = AsData(a);
             // `result = self.f(d, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(d, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(d, @out?._data);
             // The domain over the raw data, evaluated once: the wrapper's mask and a masked out's wrap both read it.
             var dom = domain?.Invoke(d);
             if (@out is not null && !@out.IsPlainArrayWrapper)
@@ -5042,7 +5044,9 @@ namespace NumSharp
             if (promoteScalar && da is not null && db is not null)
                 PromoteMaScalar(a, b, ref da, ref db, strongOperand);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(da, db, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(da, db, @out?._data);
             if (@out is not null && !@out.IsPlainArrayWrapper)
                 WrapIntoMaskedOut(@out, unary: false, null, null);
             // `m = umath.logical_or(ma, getmaskarray(b))` (or the mirror, or both masks): a NEW array whenever either
@@ -5120,7 +5124,9 @@ namespace NumSharp
             // Same scalar-strong promotion as Binary (e.g. ma.floor_divide(int32, 2) → int64).
             PromoteMaScalar(a, b, ref da, ref db);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(da, db, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(da, db, @out?._data);
             // The domain over the raw data, evaluated once: the wrapper's mask and a masked out's wrap both read it.
             var dom = domain(ga, gb);
             NDArray addBackSkip = null;
@@ -5668,10 +5674,16 @@ namespace NumSharp
         /// (<see cref="StrongComparisonOperands"/>).</remarks>
         private static NDArray SafeDivideDomain(NDArray a, NDArray b)
         {
-            var scaled = np.multiply(np.abs(a).astype(np.float64, copy: false), SafeDivideTiny);
+            NDArray scaled = ScaledDivideMagnitude(a);
             var magnitude = np.abs(b);
             StrongComparisonOperands(ref scaled, ref magnitude);
             return np.greater_equal(scaled, magnitude);
+        }
+
+        private static NDArray ScaledDivideMagnitude(NDArray value)
+        {
+            using IDisposable errors = FloatingPointErrors.IgnoreDomainErrors(all: true);
+            return np.multiply(np.abs(value).astype(np.float64, copy: false), SafeDivideTiny);
         }
 
         // ─────────────────────────────────────────────────────────────────────────────
@@ -8071,7 +8083,7 @@ namespace NumSharp
         /// <returns>The domain mask (q's shape), or null when nothing hit (NumPy's mask_or shrinks it to nomask).</returns>
         private static NDArray ArrayWrapDivideDomainFill(NDArray q, long count)
         {
-            var hit = np.greater_equal(np.multiply(np.abs(q).astype(np.float64, copy: false), SafeDivideTiny), (double)Math.Abs(count));
+            NDArray hit = np.greater_equal(ScaledDivideMagnitude(q), (double)Math.Abs(count));
             if (!np.any(hit))
                 return null;
             np.copyto(q, NDArray.Scalar(1), casting: "unsafe", where: hit);
@@ -8388,7 +8400,8 @@ namespace NumSharp
             var tc = ca.typecode;
             var qdt = tc.IsFloatingPoint() || tc == NPTypeCode.Complex ? ca.dtype : np.float64;
             var result = UfuncResultBuffer(qdt, da, b);
-            np.true_divide(ca, cb, @out: result);
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                np.true_divide(ca, cb, @out: result);
             var m = np.logical_not(np.isfinite(result));
             if (a._mask is not null)
                 m = np.logical_or(m, a._mask);

@@ -11,7 +11,7 @@ namespace NumSharp.Backends
         public override NDArray Exp(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "exp", nd, null, @out, where);
-            return ExecuteUnaryOp(nd, UnaryOp.Exp, ResolveUnaryFloatReturnType(nd, typeCode, "exp"), @out, where);
+            return ExecuteTrackedUnary(nd, UnaryOp.Exp, ResolveUnaryFloatReturnType(nd, typeCode, "exp"), @out, where);
         }
     }
 }
