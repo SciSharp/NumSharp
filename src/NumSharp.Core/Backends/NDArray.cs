@@ -1071,16 +1071,18 @@ namespace NumSharp
         /// </remarks>
         public IEnumerator GetEnumerator()
         {
-            // Empty array: no iterations
-            if (Array == null || Shape.IsEmpty || Shape.size == 0)
+            if (Array == null || Shape.IsEmpty)
                 return _empty().GetEnumerator();
 
-            // 0-D scalar: not iterable (matches NumPy)
-            if (ndim == 0)
+            int rank = ndim;
+            if (rank == 0)
                 throw new TypeError("iteration over a 0-d array");
 
-            // N-D arrays (N > 1): iterate over slices along first axis
-            if (ndim > 1)
+            // NumPy iterates the first axis, even when its slices contain no elements.
+            if (Shape.dimensions[0] == 0)
+                return _empty().GetEnumerator();
+
+            if (rank > 1)
                 return _iterSlices().GetEnumerator();
 
             // 1-D arrays: iterate over scalar elements.
@@ -1127,13 +1129,9 @@ namespace NumSharp
 
             IEnumerable _iterSlices()
             {
-                // Iterate over slices along first axis
-                // For a (3, 4, 5) array, yields 3 slices of shape (4, 5)
-                var len = this.Shape.dimensions[0];
-                for (int i = 0; i < len; i++)
-                {
+                long length = Shape.dimensions[0];
+                for (long i = 0; i < length; i++)
                     yield return this[i];
-                }
             }
 
             System.Collections.Generic.IEnumerable<T> _iter1D<T>() where T : unmanaged
