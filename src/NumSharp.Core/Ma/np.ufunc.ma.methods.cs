@@ -19,7 +19,7 @@ namespace NumSharp
                     /// <summary>Accumulates along one axis after filling masked entries with zero.</summary>
                     /// <returns>A running result with no mask.</returns>
                     public static NDMaskedArray accumulate(object target, NDAxis? axis)
-                        => MaskedArrayModule.AccumulateUfunc(target, axis, np.ufunc.add.accumulate);
+                        => MaskedArrayModule.AccumulateUfunc(target, axis, 0, np.ufunc.add.accumulate);
 
                     /// <summary>Applies add to every pair of elements and combines the two masks.</summary>
                     public static NDMaskedArray outer(object a, object b)
@@ -75,7 +75,7 @@ namespace NumSharp
                     /// <summary>Accumulates along one axis after filling masked entries with zero.</summary>
                     /// <returns>A running result with no mask.</returns>
                     public static NDMaskedArray accumulate(object target, NDAxis? axis)
-                        => MaskedArrayModule.AccumulateUfunc(target, axis, np.ufunc.logical_and.accumulate);
+                        => MaskedArrayModule.AccumulateUfunc(target, axis, 0, np.ufunc.logical_and.accumulate);
 
                     /// <summary>Applies logical_and to every pair of elements and combines the two masks.</summary>
                     public static NDMaskedArray outer(object a, object b)
@@ -110,7 +110,7 @@ namespace NumSharp
                     /// <summary>Accumulates along one axis after filling masked entries with zero.</summary>
                     /// <returns>A running result with no mask.</returns>
                     public static NDMaskedArray accumulate(object target, NDAxis? axis)
-                        => MaskedArrayModule.AccumulateUfunc(target, axis, np.ufunc.logical_or.accumulate);
+                        => MaskedArrayModule.AccumulateUfunc(target, axis, 0, np.ufunc.logical_or.accumulate);
 
                     /// <summary>Applies logical_or to every pair of elements and combines the two masks.</summary>
                     public static NDMaskedArray outer(object a, object b)
@@ -145,7 +145,7 @@ namespace NumSharp
                     /// <summary>Accumulates along one axis after filling masked entries with zero.</summary>
                     /// <returns>A running result with no mask.</returns>
                     public static NDMaskedArray accumulate(object target, NDAxis? axis)
-                        => MaskedArrayModule.AccumulateUfunc(target, axis, np.ufunc.logical_xor.accumulate);
+                        => MaskedArrayModule.AccumulateUfunc(target, axis, 0, np.ufunc.logical_xor.accumulate);
 
                     /// <summary>Applies logical_xor to every pair of elements and combines the two masks.</summary>
                     public static NDMaskedArray outer(object a, object b)

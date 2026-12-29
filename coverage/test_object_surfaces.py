@@ -122,7 +122,7 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
         # Only a method on the matching ufunc host credits an object member.
         for row_id in ("numpy.ufunc.outer",
-                       "numpy.ma.equal.outer", "numpy.strings.add.reduce",
+                       "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
                        "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
@@ -353,9 +353,22 @@ class ObjectSurfaceTests(unittest.TestCase):
             "logical_and": ("reduce", "accumulate", "outer"),
             "logical_or": ("reduce", "accumulate", "outer"),
             "logical_xor": ("reduce", "accumulate", "outer"),
+            "bitwise_and": ("reduce", "accumulate", "outer"),
+            "bitwise_or": ("reduce", "accumulate", "outer"),
+            "bitwise_xor": ("reduce", "accumulate", "outer"),
+            "subtract": ("reduce", "accumulate", "outer"),
+            "hypot": ("reduce", "accumulate", "outer"),
+            "arctan2": ("reduce", "accumulate", "outer"),
+            "equal": ("accumulate", "outer"),
+            "not_equal": ("accumulate", "outer"),
+            "less": ("accumulate", "outer"),
+            "less_equal": ("accumulate", "outer"),
+            "greater": ("accumulate", "outer"),
+            "greater_equal": ("accumulate", "outer"),
         }
         targets = {f"numpy.ma.{name}.{method}": f"NumSharp.np.ufunc.ma.{name}.{method}"
                    for name, methods in implemented.items() for method in methods}
+        self.assertEqual(set(rows), set(targets))
         for row_id, row in rows.items():
             target = targets.get(row_id)
             self.assertEqual(target, row["numsharp_target"], row_id)

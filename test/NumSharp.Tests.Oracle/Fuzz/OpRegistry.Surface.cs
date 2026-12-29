@@ -217,6 +217,25 @@ namespace NumSharp.Tests.Fuzz
                 case "ufunc.copysign.reduceat":
                 case "ufunc.heaviside.reduceat":
                     return ApplyOrderedFold(op, p, ops);
+                case "ufunc.equal.reduce":
+                case "ufunc.not_equal.reduce":
+                case "ufunc.less.reduce":
+                case "ufunc.less_equal.reduce":
+                case "ufunc.greater.reduce":
+                case "ufunc.greater_equal.reduce":
+                case "ufunc.equal.accumulate":
+                case "ufunc.not_equal.accumulate":
+                case "ufunc.less.accumulate":
+                case "ufunc.less_equal.accumulate":
+                case "ufunc.greater.accumulate":
+                case "ufunc.greater_equal.accumulate":
+                case "ufunc.equal.reduceat":
+                case "ufunc.not_equal.reduceat":
+                case "ufunc.less.reduceat":
+                case "ufunc.less_equal.reduceat":
+                case "ufunc.greater.reduceat":
+                case "ufunc.greater_equal.reduceat":
+                    return ApplyComparisonReduction(op, p, ops);
                 case "ufunc.logical_and.reduce":
                 case "ufunc.logical_or.reduce":
                 case "ufunc.logical_xor.reduce":

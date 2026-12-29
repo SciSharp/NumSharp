@@ -14,6 +14,7 @@ namespace NumSharp.Backends
             UfuncLoopCode(dtype);
             ReductionArguments.ValidateParsedArguments(output, where);
             bool[] flags = ReductionArguments.AxisFlags(array.ndim, axis);
+            bool comparison = IsComparisonUfunc(name);
             DType loop = ResolveOrderedLoop(array.dtype, dtype, output?.dtype, name, "reduce", out DType operand);
             if (where is { WasPythonBool: true } && IsTrueScalarMask(where))
                 where = null;
@@ -49,20 +50,22 @@ namespace NumSharp.Backends
                     ReductionInitial.TryPack(value, loop.typecode, slot);
             }
 
-            if (output is null && where is null && !keepdims && array.ndim == 1 && flags[0] &&
+            bool directComparison = comparison && output is not null && output.dtype == loop && output.Storage.IsDataAligned;
+            if ((output is null || directComparison) && where is null && !keepdims && array.ndim == 1 && flags[0] &&
                 array.size != 0 && array.dtype == loop && operand == loop && array.Storage.IsDataAligned)
             {
-                NDArray scalar = NewArray(loop, Shape.Scalar, fillZeros: false);
+                NDArray scalar = output ?? NewArray(loop, Shape.Scalar, fillZeros: false);
                 try
                 {
                     byte* first = (byte*)array.Address + array.Shape.offset * loop.itemsize;
-                    Buffer.MemoryCopy(fromFirst ? first : seed, scalar.Address, loop.itemsize, loop.itemsize);
-                    ExecuteNumericFold(new OrderedFold(array, scalar, -1, loop), name, null, null, fromFirst ? 1 : 0, null);
-                    return scalar.PyArray_Return();
+                    OrderedFold fold = new(array, scalar, -1, loop, seed: (nint)(fromFirst ? first : seed));
+                    ExecuteResolvedFold(fold, name, comparison, null, null, fromFirst ? 1 : 0, null);
+                    return output ?? scalar.PyArray_Return();
                 }
                 catch
                 {
-                    scalar.Dispose();
+                    if (output is null)
+                        scalar.Dispose();
                     throw;
                 }
             }
@@ -78,12 +81,12 @@ namespace NumSharp.Backends
                 ? Shape.Scalar : new Shape(iterator.ResultDims, iterator.ResultStrides, copy: false), fillZeros: false) : output;
             try
             {
-                long skip = IsTemporal(loop)
+                long skip = comparison ? InitializeComparisonReduction(result, array, flags, keepdims, seed) : IsTemporal(loop)
                     ? InitializeTemporalReduction(result, array, flags, keepdims, loop, fromFirst, fromFirst ? 0 : *(long*)seed)
                     : InitializeReduction(result, array, flags, keepdims, loop.typecode, seed);
-                ExecuteNumericFold(new OrderedFold(array, result, -1, loop, operand), name, iterator, where, skip, null);
+                ExecuteResolvedFold(new OrderedFold(array, result, -1, loop, operand), name, comparison, iterator, where, skip, null);
                 if (writeback)
-                    CopyOrderedResult(output, result);
+                    CopyOrderedResult(output, result, comparison);
                 return output ?? result.PyArray_Return();
             }
             catch
@@ -105,6 +108,7 @@ namespace NumSharp.Backends
             UfuncLoopCode(dtype);
             ReductionArguments.ValidateParsedArguments(output, null);
             int ax = NDAxis.NormalizeUfuncSingleAxis(axis, array.ndim, "accumulate");
+            bool comparison = IsComparisonUfunc(name);
             DType loop = ResolveOrderedLoop(array.dtype, dtype, output?.dtype, name, "accumulate", out _);
             if (output is not null && !SameDimensions(output.Shape, array.Shape))
                 throw MisfitOutError(output, array, ax, loop);
@@ -112,19 +116,19 @@ namespace NumSharp.Backends
                 return output ?? NewArray(loop, AccumulateOutputLayout(array.Shape), fillZeros: false);
 
             using NDArray cast = array.dtype == loop && array.Storage.IsDataAligned ? null
-                : IsTemporal(loop) ? CastTemporalReduction(array, loop) : array.astype(loop, 'K');
+                : comparison ? CastComparisonInput(array) : IsTemporal(loop) ? CastTemporalReduction(array, loop) : array.astype(loop, 'K');
             NDArray source = cast ?? array;
             bool direct = output is not null && output.dtype == loop && output.Storage.IsDataAligned &&
                 NDMemOverlap.SolveMayHaveInternalOverlap(output, 1) == MemOverlap.No &&
                 (NDMemOverlap.IsElementwiseAlias(source, output) ||
                  NDMemOverlap.SolveMayShareMemory(output, source, 1) == MemOverlap.No);
-            NDArray result = direct ? output : NDStringUfuncs.IsText(output) ? output.astype(loop, 'K')
+            NDArray result = direct ? output : !comparison && NDStringUfuncs.IsText(output) ? output.astype(loop, 'K')
                 : NewArray(loop, AccumulateOutputLayout(array.Shape), fillZeros: false);
             try
             {
-                ExecuteNumericFold(new OrderedFold(source, result, ax, loop), name, null, null, 0, null);
+                ExecuteResolvedFold(new OrderedFold(source, result, ax, loop), name, comparison, null, null, 0, null);
                 if (!direct && output is not null)
-                    CopyOrderedResult(output, result);
+                    CopyOrderedResult(output, result, comparison);
                 return output ?? result;
             }
             catch
@@ -150,6 +154,8 @@ namespace NumSharp.Backends
             int ax = NDAxis.NormalizeUfuncSingleAxis(axis, array.ndim, "reduceat");
             ValidateReduceAtBounds(starts, array.Shape.dimensions[ax], name);
             DType loop = ResolveOrderedLoop(array.dtype, dtype, output?.dtype, name, "reduceat", out _);
+            if (IsComparisonUfunc(name))
+                return ExecuteComparisonFold(new OrderedFold(array, output, ax, loop), name, null, null, 0, starts);
             using NDArray cast = IsTemporal(loop) && (array.dtype != loop || !array.Storage.IsDataAligned)
                 ? CastTemporalReduction(array, loop) : OrderedReductionInput(array, loop);
             bool outputCast = output is not null && output.dtype != loop &&
@@ -173,9 +179,17 @@ namespace NumSharp.Backends
         private static NDArray OrderedReductionInput(NDArray array, DType loop)
             => NDStringUfuncs.IsText(array) || array.typecode == NPTypeCode.Void ? array.astype(loop, 'K') : null;
 
-        private static void CopyOrderedResult(NDArray output, NDArray input)
+        [NDScopedCovered]
+        private NDArray ExecuteResolvedFold(OrderedFold fold, string name, bool comparison, NumPyReduceIterator iterator,
+            NDArray mask, long skip, NDArray starts)
+            => comparison ? ExecuteComparisonFold(fold, name, iterator, mask, skip, starts)
+                : ExecuteNumericFold(fold, name, iterator, mask, skip, starts);
+
+        private static void CopyOrderedResult(NDArray output, NDArray input, bool comparison = false)
         {
-            if ((IsTemporal(output.dtype) || IsTemporal(input.dtype)) &&
+            if (comparison)
+                CopyComparisonOutput(output, input);
+            else if ((IsTemporal(output.dtype) || IsTemporal(input.dtype)) &&
                 !NDStringUfuncs.IsText(output) && !NDStringUfuncs.IsText(input))
                 CopyTemporalReduction(output, input);
             else
@@ -185,6 +199,8 @@ namespace NumSharp.Backends
         private static DType ResolveOrderedLoop(DType input, DType dtype, DType output, string name, string method,
             out DType operand)
         {
+            if (IsComparisonUfunc(name))
+                return operand = ResolveComparisonFoldLoop(input, dtype, output, name, method);
             DTypeMeta requested = dtype?.Meta;
             if (requested is not null && requested.Kind is not ('i' or 'u') && name is "gcd" or "lcm")
                 throw new UFuncNoLoopError(name, 2, requested, input.Meta, requested);

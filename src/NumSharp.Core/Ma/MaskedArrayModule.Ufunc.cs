@@ -6,8 +6,8 @@ namespace NumSharp
 {
     public partial class MaskedArrayModule
     {
-        internal static NDMaskedArray ReduceUfunc(object target, NDAxis? axis, DType dtype, int fill,
-            Func<NDArray, NDAxis?, DType, NDArray> reduce)
+        internal static NDMaskedArray ReduceUfunc<TFill>(object target, NDAxis? axis, DType dtype, TFill fill,
+            Func<NDArray, NDAxis?, DType, NDArray> reduce) where TFill : struct
         {
             using NDScope scope = NDScope.Open();
             NDMaskedArray masked = target as NDMaskedArray;
@@ -27,13 +27,12 @@ namespace NumSharp
             return Yield(scope, new NDMaskedArray(result, resultMask));
         }
 
-        internal static NDMaskedArray AccumulateUfunc(object target, NDAxis? axis,
-            Func<NDArray, NDAxis?, DType, NDArray, NDArray> accumulate)
+        internal static NDMaskedArray AccumulateUfunc<TFill>(object target, NDAxis? axis, TFill fill,
+            Func<NDArray, NDAxis?, DType, NDArray, NDArray> accumulate) where TFill : struct
         {
             using NDScope scope = NDScope.Open();
             NDMaskedArray masked = target as NDMaskedArray;
-            // _MaskedBinaryOperation.filly is zero for add and all three logical operations.
-            NDArray data = masked?._mask is null ? UfuncMethodData(target) : masked.filled(0);
+            NDArray data = masked?._mask is null ? UfuncMethodData(target) : masked.filled(fill);
             return Yield(scope, new NDMaskedArray(accumulate(data, axis, null, null), null));
         }
 

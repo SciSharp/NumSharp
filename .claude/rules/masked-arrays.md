@@ -2,7 +2,7 @@
 paths:
   - "src/NumSharp.Core/Ma/**"
   - "test/NumSharp.Tests/Ma/**"
-  - "test/oracle/{gen_ma_oracle,gen_ma_surface_oracle,ma_setops_reference}.py"
+  - "test/oracle/{gen_ma_oracle,gen_ma_surface_oracle,gen_ma_ufunc_extension,ma_setops_reference}.py"
 ---
 
 # `numpy.ma`: `NDMaskedArray`
@@ -12,11 +12,13 @@ the text classes included. The masked reductions' statistics (`ma.mean` / `ma.va
 
 ## Semantics, by result kind
 
-- `np.ufunc.ma.{add,multiply,logical_and,logical_or,logical_xor}.reduce(target, axis=0, dtype=None)` fills masked
-  elements with the operation's fill (one for multiply, zero for the others), passes `dtype` only for an explicit
-  mask and reduces that mask with logical AND. A 0-d input is reshaped to one element. An unmasked scalar is returned
+- The arithmetic, bitwise and logical `np.ufunc.ma` reductions fill masked elements with the operation's fill
+  (one for multiply, 1.0 for arctan2, zero for the others), pass `dtype` only for an explicit
+  mask and reduce that mask with logical AND. A 0-d input is reshaped to one element. An unmasked scalar is returned
   in the usual `NDMaskedArray` scalar wrapper. Their `accumulate(target, axis=0)` uses the same fills, requires
   a non-scalar operand and a single axis, and returns a result with `nomask`. Both use the default fill and soft mask.
+- Comparison `accumulate` fills with zero before applying the ordinary comparison scan's dtype restrictions.
+  NumPy's masked comparison objects expose `accumulate` and `outer`.
 - Their `outer(a, b)` runs the ordinary outer ufunc on the raw data, ORs the masks across all pairs, and restores the
   left data at masked positions using ordinary trailing-axis assignment. The assignment can fail the dtype cast
   or broadcast even after the outer operation succeeds. `maximum` / `minimum` outer use each operand's own fill before

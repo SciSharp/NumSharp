@@ -158,13 +158,14 @@ namespace NumSharp.Backends
 
         private readonly struct OrderedFold
         {
-            internal OrderedFold(NDArray input, NDArray output, int axis, DType loop, DType operand = null)
+            internal OrderedFold(NDArray input, NDArray output, int axis, DType loop, DType operand = null, nint seed = 0)
             {
                 Input = input;
                 Output = output;
                 Axis = axis;
                 Loop = loop;
                 Operand = operand ?? loop;
+                Seed = seed;
             }
 
             internal readonly NDArray Input;
@@ -172,6 +173,7 @@ namespace NumSharp.Backends
             internal readonly int Axis;
             internal readonly DType Loop;
             internal readonly DType Operand;
+            internal readonly nint Seed;
         }
 
         [NDScopedCovered]
@@ -217,12 +219,13 @@ namespace NumSharp.Backends
             {
                 if (fold.Axis < 0)
                 {
-                    T* accumulator = (T*)fold.Output.Address;
                     Shape inputShape = fold.Input.Shape;
                     long stride = inputShape.strides[0];
                     T* first = (T*)fold.Input.Address + inputShape.offset + skip * stride;
+                    T accumulator = *(T*)fold.Seed;
                     if (skip < fold.Input.size)
-                        *accumulator = loop.Reduce(*accumulator, first, stride, fold.Input.size - skip);
+                        accumulator = loop.Reduce(accumulator, first, stride, fold.Input.size - skip);
+                    *((T*)fold.Output.Address + fold.Output.Shape.offset) = accumulator;
                 }
                 else
                 {

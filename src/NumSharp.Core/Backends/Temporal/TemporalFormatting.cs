@@ -9,6 +9,39 @@ namespace NumSharp.Backends.Temporal
     {
         private const int MaxIsoLength = 62;
 
+        internal static int WriteFixedIso(Span<char> text, long ticks, DatetimeMetaData input)
+            => WriteIso(text, ticks, input, input.@base, null, false, false, NPY_CASTING.NPY_UNSAFE_CASTING);
+
+        internal static int WriteDuration(Span<char> text, long ticks, DatetimeMetaData unit)
+        {
+            if (ticks == TemporalCalendar.NaT)
+            {
+                "NaT".AsSpan().CopyTo(text);
+                return 3;
+            }
+            ReadOnlySpan<char> label = unit.@base switch
+            {
+                NPY_DATETIMEUNIT.NPY_FR_Y => "years",
+                NPY_DATETIMEUNIT.NPY_FR_M => "months",
+                NPY_DATETIMEUNIT.NPY_FR_W => "weeks",
+                NPY_DATETIMEUNIT.NPY_FR_D => "days",
+                NPY_DATETIMEUNIT.NPY_FR_h => "hours",
+                NPY_DATETIMEUNIT.NPY_FR_m => "minutes",
+                NPY_DATETIMEUNIT.NPY_FR_s => "seconds",
+                NPY_DATETIMEUNIT.NPY_FR_ms => "milliseconds",
+                NPY_DATETIMEUNIT.NPY_FR_us => "microseconds",
+                NPY_DATETIMEUNIT.NPY_FR_ns => "nanoseconds",
+                NPY_DATETIMEUNIT.NPY_FR_ps => "picoseconds",
+                NPY_DATETIMEUNIT.NPY_FR_fs => "femtoseconds",
+                NPY_DATETIMEUNIT.NPY_FR_as => "attoseconds",
+                _ => "generic time units"
+            };
+            unchecked(ticks * unit.num).TryFormat(text, out int length, default, CultureInfo.InvariantCulture);
+            text[length++] = ' ';
+            label.CopyTo(text[length..]);
+            return length + label.Length;
+        }
+
         private static readonly NDIterPerOpFlags[] s_formatOperands =
             { NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY };
 

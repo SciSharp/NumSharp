@@ -62,6 +62,37 @@ namespace NumSharp.Tests.Fuzz
                         ? np.ufunc.ma.add.reduce(target, axis, SurfDType(p, "dtype"))
                         : np.ufunc.ma.multiply.accumulate(target, axis);
                 }
+                case "bitwise_and.reduce":
+                case "bitwise_and.accumulate":
+                case "bitwise_and.outer":
+                case "bitwise_or.reduce":
+                case "bitwise_or.accumulate":
+                case "bitwise_or.outer":
+                case "bitwise_xor.reduce":
+                case "bitwise_xor.accumulate":
+                case "bitwise_xor.outer":
+                case "subtract.reduce":
+                case "subtract.accumulate":
+                case "subtract.outer":
+                case "hypot.reduce":
+                case "hypot.accumulate":
+                case "hypot.outer":
+                case "arctan2.reduce":
+                case "arctan2.accumulate":
+                case "arctan2.outer":
+                case "equal.accumulate":
+                case "equal.outer":
+                case "not_equal.accumulate":
+                case "not_equal.outer":
+                case "less.accumulate":
+                case "less.outer":
+                case "less_equal.accumulate":
+                case "less_equal.outer":
+                case "greater.accumulate":
+                case "greater.outer":
+                case "greater_equal.accumulate":
+                case "greater_equal.outer":
+                    return ApplyMaskedUfuncExtension(name, p, ops);
                 case "add.accumulate":
                 case "multiply.reduce":
                 case "maximum.reduce":

@@ -76,6 +76,11 @@ paths:
   order and accept at most one reduced axis. An aligned one-dimensional input can reduce directly
   when the result is a newly allocated scalar. Buffered outputs round-trip through the given dtype
   at each iterator fill. A configured floating-point policy reports the method name after traversal.
+  The portable status probes cover the committed cases. Some exceptional inputs to the real libm
+  loops can produce different underflow or invalid flags on different hosts.
+- All six comparison ufuncs fold the boolean loop. Nonboolean inputs generally require an explicit
+  boolean dtype. The first value in a reduction is cast into a disjoint output before the first
+  buffered fold. An overlapping output uses a bool scratch result and copies back after the fold.
 - The `reduce` methods of `add`, `multiply`, `maximum` and `minimum` default to axis 0. An axis tuple reduces
   all its axes together, and `axis: null` reduces every axis. Omitting `initial` uses the loop identity where
   available. Passing `initial: null` seeds each output from its first element and requires a nonempty reduced axis

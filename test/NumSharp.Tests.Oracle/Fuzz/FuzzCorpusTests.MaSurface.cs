@@ -33,6 +33,10 @@ namespace NumSharp.Tests.Fuzz
         [TestCategory("FuzzMatrix")]
         public void MaUfuncMethods() => RunMaCorpus("ma_ufunc_methods.jsonl");
 
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void MaUfuncExtension() => RunMaCorpus("ma_ufunc_extension.jsonl");
+
         /// <summary>The carved numpy.ma surface gaps, one verdict per case, grouped by gap id (see the class remarks).</summary>
         [TestMethod]
         [TestCategory("OpenBugs")]
