@@ -591,6 +591,8 @@ namespace NumSharp.Tests.Fuzz
                     return null;
                 case "np.rec":
                     return Has("rec." + m.Name) ? "corpus: rec" : null;
+                case "np.lib.recfunctions":
+                    return Has("recfunctions." + m.Name) ? "corpus: recfunctions" : null;
                 case "np.emath":
                     return Has("emath." + m.Name) ? "corpus: emath" : null;
                 // numpy.polynomial submodules: module-qualified corpus keys ("chebyshev.chebval", plan D5) —

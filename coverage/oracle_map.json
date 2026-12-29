@@ -26,6 +26,7 @@
       "broadcast": ["numpy.broadcast.{rest}"],
       "flatiter": ["numpy.flatiter.{rest}"],
       "nditer": ["numpy.nditer.{rest}"],
+      "recfunctions": ["numpy.lib.recfunctions.{rest}"],
       "matrix": ["numpy.matrix.{rest}"]
     },
     "files_without_op": {

@@ -339,6 +339,8 @@ namespace NumSharp
             // the memory). NOTE: `is null` (reference check) — `_mask == null` would invoke NDArray's ELEMENTWISE `==`.
             if (_mask is null)
                 return _data.view();
+            if (_data.dtype.RecordLayout is not null)
+                return NDRecordMask.FillMaskedRecords(this, fill_value);
 
             // A number given for TEXT data is formatted by `_check_fill_value` before the mask is read; the formatting
             // cannot fail, so with nothing masked the data is the answer and the formatting is skipped —
@@ -2190,6 +2192,7 @@ namespace NumSharp
                 using var filledData = filled(fill_value);
                 return BuildNestedList(filledData, null);
             }
+            NDRecordMask.CheckListIndexing(_mask);
             // Default ⇒ null at masked positions (NumPy's None).
             return BuildNestedList(_data, _mask);
         }

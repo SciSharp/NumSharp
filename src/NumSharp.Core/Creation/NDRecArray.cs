@@ -13,6 +13,10 @@ namespace NumSharp
         {
         }
 
+        internal NDRecArray(UnmanagedStorage storage) : base(storage)
+        {
+        }
+
         /// <summary>View a field by its declared name or title.</summary>
         /// <exception cref="System.NotSupportedException">
         ///     The field byte order is non-native or the record strides are not whole multiples of the field width.

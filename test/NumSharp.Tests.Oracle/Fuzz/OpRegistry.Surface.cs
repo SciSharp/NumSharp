@@ -573,6 +573,8 @@ namespace NumSharp.Tests.Fuzz
         /// <exception cref="NotSupportedException">The key is not a surface text op either.</exception>
         internal static string ApplySurfaceText(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (op.StartsWith("recfunctions.", StringComparison.Ordinal))
+                return ApplyRecFunctions(op["recfunctions.".Length..], p);
             switch (op)
             {
                 case "ndarray.__dlpack_device__": return ops[0].__dlpack_device__().ToString();
