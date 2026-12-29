@@ -62,6 +62,24 @@ namespace NumSharp.Tests.Fuzz
                         ? np.ufunc.ma.add.reduce(target, axis, SurfDType(p, "dtype"))
                         : np.ufunc.ma.multiply.accumulate(target, axis);
                 }
+                case "add.accumulate":
+                case "multiply.reduce":
+                case "maximum.reduce":
+                case "minimum.reduce":
+                case "logical_and.reduce":
+                case "logical_or.reduce":
+                case "logical_xor.reduce":
+                case "logical_and.accumulate":
+                case "logical_or.accumulate":
+                case "logical_xor.accumulate":
+                    return ApplyMaskedUfuncUnary(name, p, ops[0]);
+                case "add.outer": return np.ufunc.ma.add.outer(ops[0], ops[1]);
+                case "multiply.outer": return np.ufunc.ma.multiply.outer(ops[0], ops[1]);
+                case "maximum.outer": return np.ufunc.ma.maximum.outer(ops[0], ops[1]);
+                case "minimum.outer": return np.ufunc.ma.minimum.outer(ops[0], ops[1]);
+                case "logical_and.outer": return np.ufunc.ma.logical_and.outer(ops[0], ops[1]);
+                case "logical_or.outer": return np.ufunc.ma.logical_or.outer(ops[0], ops[1]);
+                case "logical_xor.outer": return np.ufunc.ma.logical_xor.outer(ops[0], ops[1]);
 
                 // ---- creation (no operand: NumPy's _convert2ma wrappers) -------------------------------------------
                 case "arange": return MaArange(p);

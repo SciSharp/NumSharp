@@ -22,6 +22,10 @@ namespace NumSharp.Backends
                     BinaryOp.Subtract => RunComplex64Chunk<Complex64Subtract>,
                     BinaryOp.Multiply => RunComplex64Chunk<Complex64Multiply>,
                     BinaryOp.Divide => RunComplex64Chunk<Complex64Divide>,
+                    BinaryOp.Maximum => RunComplex64Chunk<Complex64Maximum>,
+                    BinaryOp.Minimum => RunComplex64Chunk<Complex64Minimum>,
+                    BinaryOp.FMax => RunComplex64Chunk<Complex64FMax>,
+                    BinaryOp.FMin => RunComplex64Chunk<Complex64FMin>,
                     _ => throw new NotSupportedException($"{op} has no complex64 loop"),
                 }
                 : null;
@@ -137,6 +141,30 @@ namespace NumSharp.Backends
                 RunComplex64Chunk<Complex64Multiply>(pointers, strides, length, null);
             else
                 RunComplex64Chunk<Complex64Add>(pointers, strides, length, null);
+        }
+
+        private readonly struct Complex64Maximum : IComplex64Binary
+        {
+            public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool alternateNaNOrder)
+                => NDComplexMath.Extremum64(a, b, maximum: true, ignoreNaN: false);
+        }
+
+        private readonly struct Complex64Minimum : IComplex64Binary
+        {
+            public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool alternateNaNOrder)
+                => NDComplexMath.Extremum64(a, b, maximum: false, ignoreNaN: false);
+        }
+
+        private readonly struct Complex64FMax : IComplex64Binary
+        {
+            public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool alternateNaNOrder)
+                => NDComplexMath.Extremum64(a, b, maximum: true, ignoreNaN: true);
+        }
+
+        private readonly struct Complex64FMin : IComplex64Binary
+        {
+            public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool alternateNaNOrder)
+                => NDComplexMath.Extremum64(a, b, maximum: false, ignoreNaN: true);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

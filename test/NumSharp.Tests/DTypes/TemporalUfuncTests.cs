@@ -136,6 +136,57 @@ namespace NumSharp.Tests.DTypes
         }
 
         [TestMethod]
+        public void TemporalExtremaOuterPromotesUnitsAndFollowsTheNaTRule()
+        {
+            using NDScope scope = NDScope.Open();
+            const long nat = long.MinValue;
+            using NDArray days = np.array(new[] { nat, 2L, 7L }, np.dtype("M8[D]"));
+            using NDArray reversed = days["::-1"];
+            using NDArray hours = np.array(new[] { 48L, nat, 120L }, np.dtype("M8[h]"));
+            using NDArray maximum = np.ufunc.maximum.outer(reversed, hours);
+            using NDArray minimum = np.ufunc.minimum.outer(reversed, hours);
+            using NDArray fmax = np.ufunc.fmax.outer(reversed, hours);
+            using NDArray fmin = np.ufunc.fmin.outer(reversed, hours);
+            Assert.AreEqual(np.dtype("M8[h]"), maximum.dtype);
+            CollectionAssert.AreEqual(new long[] { 168, nat, 168, 48, nat, 120, nat, nat, nat }, maximum.view(DType.Int64).ToArray<long>());
+            CollectionAssert.AreEqual(new long[] { 48, nat, 120, 48, nat, 48, nat, nat, nat }, minimum.view(DType.Int64).ToArray<long>());
+            CollectionAssert.AreEqual(new long[] { 168, 168, 168, 48, 48, 120, 48, nat, 120 }, fmax.view(DType.Int64).ToArray<long>());
+            CollectionAssert.AreEqual(new long[] { 48, 168, 120, 48, 48, 48, 48, nat, 120 }, fmin.view(DType.Int64).ToArray<long>());
+        }
+
+        [TestMethod]
+        public void TemporalExtremaConvertUnitsAndWriteOnlySelectedCellsToStridedOut()
+        {
+            using NDScope scope = NDScope.Open();
+            using NDArray days = np.array(new long[] { 7, 2, long.MinValue }, np.dtype("M8[D]"));
+            using NDArray hours = np.array(new long[] { 48, long.MinValue, 120 }, np.dtype("M8[h]"));
+            using NDArray buffer = np.array(new long[] { 7, 7, 7, 7, 7, 7 }, np.dtype("M8[3h]"));
+            using NDArray output = buffer["5:0:-2"];
+            using NDArray selection = np.array(new[] { true, false, true });
+            Assert.AreSame(output, np.fmin(days, hours, @out: output, where: selection));
+            CollectionAssert.AreEqual(new long[] { 7, 40, 7, 7, 7, 16 }, buffer.view(DType.Int64).ToArray<long>());
+        }
+
+        [TestMethod]
+        public void TemporalExtremaValidateCastingAndUseTheDeltaUnitForIntegers()
+        {
+            using NDScope scope = NDScope.Open();
+            DType duration = np.dtype("m8[3h]");
+            using NDArray deltas = np.array(new long[] { 1, 3 }, duration);
+            using NDArray offsets = np.array(new short[] { 2, 4 });
+            using NDArray maximum = np.maximum(deltas, offsets);
+            Assert.AreEqual(duration, maximum.dtype);
+            CollectionAssert.AreEqual(new long[] { 2, 4 }, maximum.view(DType.Int64).ToArray<long>());
+
+            using NDArray dates = np.array(new long[] { 1, 3 }, np.dtype("M8[D]"));
+            UFuncInputCastingError error = Assert.ThrowsExactly<UFuncInputCastingError>(() => np.minimum(dates, deltas));
+            Assert.AreEqual(1, error.in_i);
+            Assert.AreEqual($"Cannot cast ufunc 'minimum' input 1 from {duration.ToString(true)} to {np.dtype("M8[3h]").ToString(true)} with casting rule 'same_kind'",
+                error.Message);
+            Assert.ThrowsExactly<TypeError>(() => np.maximum(dates, dates, dtype: np.dtype("M8[D]")));
+        }
+
+        [TestMethod]
         public void DatetimeAsStringReturnsSizedScalarAndValidatesCastingAndTimeZone()
         {
             using NDArray single = np.array("1970-01-02", np.dtype("M8[D]"));

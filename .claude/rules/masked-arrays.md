@@ -12,11 +12,16 @@ the text classes included. The masked reductions' statistics (`ma.mean` / `ma.va
 
 ## Semantics, by result kind
 
-- `np.ufunc.ma.add.reduce(target, axis=0, dtype=None)` fills masked elements with zero, passes `dtype` only for an
-  explicit mask and reduces that mask with logical AND. A 0-d input is reshaped to one element. An unmasked scalar is
-  returned in the usual `NDMaskedArray` scalar wrapper. `np.ufunc.ma.multiply.accumulate(target, axis=0)` fills with one
-  and returns a result with `nomask`; it requires a non-scalar input and exactly one axis. Both start with default fill
-  value and soft mask state.
+- `np.ufunc.ma.{add,multiply,logical_and,logical_or,logical_xor}.reduce(target, axis=0, dtype=None)` fills masked
+  elements with the operation's fill (one for multiply, zero for the others), passes `dtype` only for an explicit
+  mask and reduces that mask with logical AND. A 0-d input is reshaped to one element. An unmasked scalar is returned
+  in the usual `NDMaskedArray` scalar wrapper. Their `accumulate(target, axis=0)` uses the same fills, requires
+  a non-scalar operand and a single axis, and returns a result with `nomask`. Both use the default fill and soft mask.
+- Their `outer(a, b)` runs the ordinary outer ufunc on the raw data, ORs the masks across all pairs, and restores the
+  left data at masked positions using ordinary trailing-axis assignment. The assignment can fail the dtype cast
+  or broadcast even after the outer operation succeeds. `maximum` / `minimum` outer use each operand's own fill before
+  computing the outer, and their reductions use the dtype's extreme fill for masked slots. Extrema reduce defaults to
+  all axes, preserves the input metadata with `nomask`, and can return a whole masked 0-d array of the operand's dtype.
 - `sharedmask` follows NumPy's constructor and result metadata. Copying a supplied mask or reshaping it in the
   constructor clears the flag, slicing with a mask sets it, and ordinary views and copies inherit it. It may be set
   with `nomask` or on a copied result. `unshare_mask` copies an explicit mask when the flag is set and clears the flag.
@@ -157,6 +162,9 @@ Stored as NumPy stores it, for every dtype (`Ma/NDMaskedArray.cs`; `_fill_value`
   casts it under `same_kind` (63 in int8). The repr reads the getter, so printing materializes too.
   `ma.default_fill_value(obj)` takes an array, a scalar or a list as well as a dtype (NumPy's `_get_dtype_of`; None is
   `'?'`).
+- Single-unit datetime64 and timedelta64 default to `NaT` in the array's dtype. Generic and scaled units default to
+  `'?'`. If that default is needed for a masked cell, NumPy falls back to object storage and NumSharp raises
+  `NotSupportedException`. An explicit fill in the array's temporal dtype uses its native storage.
 - The setter writes INTO a stored array (`_fill_value[()] = target`, unsafe): `fill_value = 5` on a fresh int8 array reads
   back `(sbyte)5`, after a read of the default `5L`; `fill_value = null` after `fill_value = 5` writes 999999 into the int8
   fill (63). An array with dimensions into a stored 0-d fill is NumPy's `ValueError: setting an array element with a

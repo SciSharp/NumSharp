@@ -3331,7 +3331,12 @@ namespace NumSharp
                 // Complex fills as (1e20+0j): NumPy's default_fill_value(complex) is a COMPLEX scalar, not a
                 // bare double — so a call site reading it (e.g. via `fill_value`) sees the complex value NumPy
                 // does, and the imaginary part is an honest 0 rather than absent.
-                case NPTypeCode.Complex: return new Complex(1e20d, 0d);
+                case NPTypeCode.Complex:
+                case NPTypeCode.Complex64: return new Complex(1e20d, 0d);
+                case NPTypeCode.DateTime64:
+                    return obj.DatetimeMetadata is { IsGeneric: false, num: 1 } ? DateTime64Value.NaT : "?";
+                case NPTypeCode.TimeDelta64:
+                    return obj.DatetimeMetadata is { IsGeneric: false, num: 1 } ? TimeDelta64Value.NaT : "?";
                 case NPTypeCode.Half:
                 case NPTypeCode.Single:
                 case NPTypeCode.Double:
@@ -3405,6 +3410,12 @@ namespace NumSharp
         /// </remarks>
         internal static NDArray DefaultFill(DType ndtype)
         {
+            if (ndtype.DatetimeMetadata.HasValue)
+            {
+                object temporalFill = np.ma.default_fill_value(ndtype);
+                return temporalFill is string text ? NDArray.WritableScalar(text)
+                    : Backends.UnmanagedStorage.FromAnyScalar(temporalFill, ndtype);
+            }
             // `if ndtype.kind == "u": fill_value = np.uint(fill_value)`: the unsigned default is a uint64 scalar, so it stays
             // a same-kind cast into an unsigned array (NumPy 2.0's cast-safety change).
             // The stored fill is an ARRAY (np.array(...)), written in place by a later fill_value assignment, so it is built
@@ -3555,6 +3566,10 @@ namespace NumSharp
             NDArray converted;
             try
             {
+                // A temporal fill keeps the destination's time unit and byte order.
+                if (ndtype.DatetimeMetadata.HasValue)
+                    return fill_value is NDArray source ? source.astype(ndtype, copy: true)
+                        : Backends.UnmanagedStorage.FromAnyScalar(fill_value, ndtype);
                 // `np.asarray(fill_value, dtype=ndtype)` is PyArray_FromAny with a forced cast: a Python scalar is packed
                 // into a new 0-d array of ndtype (raising for a value that does not fit), a NumPy scalar or an array comes
                 // back as an array for the cast below.

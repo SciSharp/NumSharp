@@ -5,10 +5,10 @@ namespace NumSharp
         public static partial class ufunc
         {
             /// <summary>Method forms of numpy.ma's universal functions.</summary>
-            public static class ma
+            public static partial class ma
             {
                 /// <summary>Method forms of <c>np.ma.add</c>.</summary>
-                public static class add
+                public static partial class add
                 {
                     /// <inheritdoc cref="reduce(object, NDAxis?, DType)"/>
                     public static NDMaskedArray reduce(object target, int axis = 0, DType dtype = null)
@@ -57,7 +57,7 @@ namespace NumSharp
                 }
 
                 /// <summary>Method forms of <c>np.ma.multiply</c>.</summary>
-                public static class multiply
+                public static partial class multiply
                 {
                     /// <inheritdoc cref="accumulate(object, NDAxis?)"/>
                     public static NDMaskedArray accumulate(object target, int axis = 0)

@@ -16,8 +16,13 @@ namespace NumSharp.Backends
             UfuncLoopCode(dtype);
             if (@where is { WasPythonBool: true } && IsTrueScalarMask(@where))
                 @where = null;
-            if (operation != BinaryOp.Multiply && HasTemporalReductionOperand(array, dtype, @out))
-                return ReduceTemporal(array, axis, dtype, @out, keepdims, initial, @where, operation);
+            if (HasTemporalReductionOperand(array, dtype, @out))
+            {
+                if (operation != BinaryOp.Multiply)
+                    return ReduceTemporal(array, axis, dtype, @out, keepdims, initial, @where, operation);
+                if (IsTemporal(array.dtype))
+                    throw new UFuncBinaryResolutionError("multiply", array.dtype, array.dtype);
+            }
             RejectUnsupportedReductionOperands(array, dtype, @out, "reduce");
 
             NDArray result;

@@ -56,7 +56,15 @@ namespace NumSharp.Backends
         /// <returns>A bool array of <paramref name="x"/>'s truth values, or <paramref name="x"/> itself if already bool
         ///     (a caller must not dispose what it did not allocate: the caller's scope owns only a new array).</returns>
         private static NDArray AsTruthOperand(NDArray x)
-            => x.typecode == NPTypeCode.Boolean ? x : (x != 0);
+        {
+            if (x.typecode == NPTypeCode.Boolean)
+                return x;
+            using NDArray ticks = NumericTemporalView(x);
+            return (ticks ?? x) != 0;
+        }
+
+        private static NPTypeCode TruthLane(NPTypeCode lane)
+            => lane is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64 ? NPTypeCode.Int64 : lane;
 
         /// <summary>
         ///     logical_and / or / xor as two reductions to truth values and the bitwise ufunc of these: every call that
@@ -79,9 +87,10 @@ namespace NumSharp.Backends
             {
                 // The loops of the logical ufuncs read one dtype, so an operand of another is cast. (Of an int64 and a uint64 both
                 // are: the comparison's exact dtype for the pair is neither.)
-                var loop = ComparisonKernelKey.GetComparisonType(lhs.typecode, rhs.typecode);
+                NPTypeCode leftLane = TruthLane(lhs.typecode), rightLane = TruthLane(rhs.typecode);
+                NPTypeCode loop = ComparisonKernelKey.GetComparisonType(leftLane, rightLane);
                 return KOrderBinary(lhs, rhs, (engine: this, op), static (s, a, b) => s.engine.CombineTruths(a, b, s.op, null, null),
-                    lhs.typecode != loop, rhs.typecode != loop);
+                    leftLane != loop, rightLane != loop);
             }
 
             return CombineTruths(lhs, rhs, op, @out, where);
@@ -169,7 +178,7 @@ namespace NumSharp.Backends
         {
             if (where is not null || DisableLogicalRun)
                 return null;
-            NPTypeCode lType = lhs.typecode, rType = rhs.typecode;
+            NPTypeCode lType = TruthLane(lhs.typecode), rType = TruthLane(rhs.typecode);
             // Two bool operands: the composition is already one bitwise pass over their bytes.
             if (lType == NPTypeCode.Boolean && rType == NPTypeCode.Boolean)
                 return null;

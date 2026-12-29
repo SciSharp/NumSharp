@@ -263,7 +263,8 @@ namespace NumSharp.Backends
                                                        bool kOrderResolved = false)
         {
             if ((lhsType == NPTypeCode.Complex64 || rhsType == NPTypeCode.Complex64 || resultType == NPTypeCode.Complex64)
-                && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide)
+                && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide
+                    or BinaryOp.Maximum or BinaryOp.Minimum or BinaryOp.FMax or BinaryOp.FMin)
             {
                 return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where, hasComplex64: true);
             }
