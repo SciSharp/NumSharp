@@ -533,8 +533,8 @@ namespace NumSharp.Tests.Fuzz
                         p.TryGetValue("order", out var uriOrder) ? uriOrder.GetString()[0] : 'C'), p["piece"].GetInt32());
 
                 // ---- isin / set operations (arraysetops). ops[0]=element/ar1, ops[1]=test/ar2.
-                // Value-dependent membership: fixtures overlap so each op bites. intersect1d's
-                // return_indices (a tuple) is unit-tested, not corpus-gated (single-array here).
+                // Value-dependent membership: fixtures overlap so each op bites. ApplyTuple handles
+                // intersect1d with return_indices.
                 case "isin": return np.isin(ops[0], ops[1],
                     assume_unique: p.ContainsKey("assume_unique") && p["assume_unique"].GetBoolean(),
                     invert: p.ContainsKey("invert") && p["invert"].GetBoolean(),
