@@ -372,7 +372,7 @@ namespace NumSharp.Backends
     ///     the same elements gives the same bits: the forms fold whole calls, masked ones included, in whatever order is
     ///     fastest.
     /// </summary>
-    file static unsafe class NumPyIntegerAddMulLoops
+    internal static unsafe class NumPyIntegerAddMulLoops
     {
         /// <summary>The add loop (<c>@TYPE@_add</c>): all five call forms.</summary>
         /// <typeparam name="T">The integer type.</typeparam>

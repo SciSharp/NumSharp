@@ -2178,33 +2178,7 @@ namespace NumSharp.Backends.Iteration
                 (bFlags & NDIterPerOpFlags.OVERLAP_ASSUME_ELEMENTWISE_PER_OP) == 0)
                 return false;
 
-            // NumPy compares the descriptor objects (PyArray_DESCR(a) == PyArray_DESCR(b)); structural equality is that
-            // test for the views it can matter for, and it tells two string widths of the one String lane apart.
-            if (a.GetTypeCode != b.GetTypeCode || (a.typecode == NPTypeCode.String && a.dtype != b.dtype))
-                return false;
-
-            var sa = a.Shape;
-            var sb = b.Shape;
-            if (sa.NDim != sb.NDim)
-                return false;
-
-            int itemsize = ElementBytes(a);
-            byte* baseA = (byte*)a.Address + (long)sa.offset * itemsize;
-            byte* baseB = (byte*)b.Address + (long)sb.offset * itemsize;
-            if (baseA != baseB)
-                return false;
-
-            var dimsA = sa.dimensions;
-            var dimsB = sb.dimensions;
-            var stridesA = sa.strides;
-            var stridesB = sb.strides;
-            for (int d = 0; d < sa.NDim; d++)
-            {
-                if (dimsA[d] != dimsB[d] || stridesA[d] != stridesB[d])
-                    return false;
-            }
-
-            return NDMemOverlap.SolveMayHaveInternalOverlap(a, maxWork: 1) == MemOverlap.No;
+            return NDMemOverlap.IsElementwiseAlias(a, b);
         }
 
         /// <summary>
@@ -4702,7 +4676,7 @@ namespace NumSharp.Backends.Iteration
         ///     or <c>using</c> disposal, so the flag is set by the time the caller's <c>using</c> disposes the
         ///     iterator. A caller that catches a driver's exception and goes on with the same iterator keeps the flag:
         ///     its later write-backs are dropped too.</remarks>
-        private bool MarkFailed()
+        internal bool MarkFailed()
         {
             if (_state != null)
                 _state->Failed = true;

@@ -35,7 +35,7 @@ namespace NumSharp
 
         /// <summary>NumPy <c>HAS_*</c> index classification bitmask (mapping.h). Values match NumPy.</summary>
         [Flags]
-        private enum IndexType
+        internal enum IndexType
         {
             None = 0,
             Integer = 1,
@@ -49,11 +49,11 @@ namespace NumSharp
         }
 
         /// <summary>Kind of one classified index item (newaxis/0-d-bool consume no source axis).</summary>
-        private enum IndexKind : byte { Ellipsis, NewAxis, Slice, Integer, Fancy, Bool, ZeroDBool }
+        internal enum IndexKind : byte { Ellipsis, NewAxis, Slice, Integer, Fancy, Bool, ZeroDBool }
 
         /// <summary>One classified index item produced by <see cref="PrepareIndex"/>.</summary>
         [NDBorrowed] // an index array the caller passed in (or an ambient-scoped temp), never owned here
-        private readonly struct IndexOp
+        internal readonly struct IndexOp
         {
             public readonly IndexKind Kind;
             public readonly NDArray Array;   // Fancy: the integer index array; Bool: the full mask; ZeroDBool: its zeros(n,) index
@@ -79,7 +79,7 @@ namespace NumSharp
 
         /// <summary>Result of <see cref="PrepareIndex"/>: the classified op list + NumPy <c>index_type</c> + dims.</summary>
         [NDBorrowed] // holds IndexOps, which reference the caller's index arrays
-        private readonly struct PreparedIndex
+        internal readonly struct PreparedIndex
         {
             public readonly IndexOp[] Ops;
             public readonly IndexType Flags;
@@ -106,12 +106,14 @@ namespace NumSharp
         ///     the array's descriptor passes false: NumPy checks those values only in the MapIter, after the value's
         ///     conversion (<c>int32[[0, 99]] = 2**70</c> is the OverflowError, <c>float64[[0, 99]] = 2**70</c> the
         ///     IndexError), and the store itself checks them afterwards.</param>
+        /// <param name="allowFullBoolean">Use the full-mask path when the caller implements it. A MapIter for a ufunc
+        /// uses the mask's integer coordinates instead.</param>
         /// <returns>The classified op list, NumPy's <c>index_type</c> and the dimensions.</returns>
         /// <exception cref="IndexError">NumPy's <c>prepare_index</c> texts: an invalid entry, too many indices, a boolean
         ///     index of the wrong shape, an integer (or, with <paramref name="scanFancyBounds"/>, an index-array value) out of
         ///     bounds, index arrays that do not broadcast together.</exception>
         [NDScopedCovered] // only callers: the [NDScoped] FetchIndices(object[]) / SetIndices(object[], values) dispatches and NDArray.ValidateStoreIndex (mask nonzero components + aliases are scope-reclaimed)
-        private static PreparedIndex PrepareIndex(Shape shape, object[] raw, bool scanFancyBounds = true)
+        private static PreparedIndex PrepareIndex(Shape shape, object[] raw, bool scanFancyBounds = true, bool allowFullBoolean = true)
         {
             int arrayNdim = shape.NDim;
             var dims = shape.dimensions;
@@ -175,7 +177,7 @@ namespace NumSharp
                         // array that array has the array's own (empty) shape: the single full mask, HAS_BOOL — the boolean
                         // assignment's route, as for an np.array(True) entry below. (It was classified HAS_0D_BOOL there,
                         // which sent a StringDType store's list through MapIter's temporary instead.)
-                        if (indexNdim == 1 && arrayNdim == 0)
+                        if (allowFullBoolean && indexNdim == 1 && arrayNdim == 0)
                         {
                             ops.Add(IndexOp.FullBool(NDArray.Scalar(b)));
                             indexType = IndexType.Bool;
@@ -216,7 +218,7 @@ namespace NumSharp
                 if (arr.typecode == NPTypeCode.Boolean)
                 {
                     // Single full-array boolean mask (only item, exact shape) -> HAS_BOOL fast case.
-                    if (indexNdim == 1 && arr.ndim == arrayNdim && DimsEqual(arr.Shape.dimensions, dims))
+                    if (allowFullBoolean && indexNdim == 1 && arr.ndim == arrayNdim && DimsEqual(arr.Shape.dimensions, dims))
                     {
                         ops.Clear();
                         ops.Add(IndexOp.FullBool(arr));
@@ -619,6 +621,9 @@ namespace NumSharp
         ///     integer it names.
         /// </remarks>
         private static long[] MapIterResultDims(Shape shape, PreparedIndex prepared)
+            => MapIterResultDims(shape, prepared, out _);
+
+        internal static long[] MapIterResultDims(Shape shape, PreparedIndex prepared, out int fancyStart)
         {
             var dims = shape.dimensions;
             var kept = new List<long>();          // the dims the non-advanced entries keep, in order
@@ -699,6 +704,7 @@ namespace NumSharp
                         blockDims[blockNdim - d.Length + k] = d[k];
 
             int at = status == 2 ? 0 : consec;
+            fancyStart = at;
             var result = new long[kept.Count + blockNdim];
             for (int k = 0; k < at; k++)
                 result[k] = kept[k];

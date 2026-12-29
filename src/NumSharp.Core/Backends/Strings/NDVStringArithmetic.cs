@@ -326,7 +326,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="MemoryError"><c>Failed to load string in add</c>, <c>Failed to deallocate string in add</c>,
         ///     <c>Failed to allocate string in add</c>, <c>Failed to pack output string in add</c>.</exception>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void AddSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx)
+        internal static void AddSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx)
         {
             int na = ctx.InA.load(a, out byte* ba, out long sa);
             int nb = ctx.InB.load(b, out byte* bb, out long sb);
@@ -920,7 +920,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="ValueError">See <see cref="Compare"/>.</exception>
         /// <exception cref="OutOfMemoryException">A failed duplicate.</exception>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void MaxMinSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx, bool isMax)
+        internal static void MaxMinSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx, bool isMax)
         {
             int cmp = Compare(a, ctx.InA, b, ctx.InB, ctx);
             if (cmp == 0 && (a == o || b == o))

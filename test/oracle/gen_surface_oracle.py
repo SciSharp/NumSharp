@@ -2389,9 +2389,140 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_ufunc_extrema_accumulate():
+    def call(operands, fn, axis, dtype):
+        return fn(operands[0], axis=axis, dtype=dtype, out=operands[1] if len(operands) > 1 else None)
+
+    for ufunc in (np.maximum, np.minimum):
+        fn = ufunc.accumulate
+        op = f"ufunc.{ufunc.__name__}.accumulate"
+
+        def scan(layout, descs, axis, dtype=None):
+            params = {"axis": axis}
+            if dtype is not None:
+                params["dtype"] = dtype
+            emit("ufunc_accumulate", op, layout, descs, params, "array",
+                 lambda ops: call(ops, fn, axis, dtype))
+
+        for dt in ALL13:
+            data = values((2, 3, 4), dt, seed=1)
+            if dt == "bool":
+                data = np.arange(24).reshape(2, 3, 4) % 3 != 0
+            for layout, desc in kinds_of(data, ["c", "f", "permuted", "strided_neg", "bcast_offset", "readonly"]):
+                for ax in (0, -1, (1,)):
+                    scan(f"{dt}:{layout}:{ax}", [desc], ax)
+
+            _, line = operand(data.ravel(), "c")
+            scan(f"{dt}:none", [line], None)
+            scan(f"{dt}:empty", [operand(np.empty((3, 0), dtype=dt), "c")[1]], 1)
+            if dt in FLOATS:
+                samples = np.array([0.0, -0.0, np.inf, np.nan, -np.inf, np.nan], dtype=dt)
+                scan(f"{dt}:special", [operand(samples, "c")[1]], 0)
+
+        _, source = operand(np.array([2.25, 0, -0.0, 4.0], dtype=np.float64), "c")
+        for dt in ("int16", "float16", "float32", "complex128", "bool"):
+            _, output = operand(np.zeros(4, dtype=dt), "c")
+            scan(f"dtype:{dt}", [source], 0, dt)
+            scan(f"out:{dt}", [source, output], 0)
+        _, wrong_out = operand(np.zeros(5, dtype=np.float64), "c")
+        scan("wrong_out", [source, wrong_out], 0)
+        _, readonly_out = operand(np.zeros(4, dtype=np.float64), "readonly")
+        scan("readonly_out", [source, readonly_out], 3)
+        _, matrix = operand(np.zeros((2, 3), dtype=np.int64), "c")
+        for ax in (None, (), (0, 0), (0, 2), 2):
+            scan(f"matrix_axis:{ax}", [matrix], ax)
+        _, scalar = operand(np.array(1, dtype=np.int64), "c")
+        for ax in (0, -1, 1, None, (), (0,)):
+            scan(f"scalar_axis:{ax}", [scalar], ax)
+
+
+def gen_ufunc_add_reduceat():
+    def scan(layout, descs, indices, axis, dtype=None):
+        params = {"indices": indices, "axis": axis}
+        if dtype is not None:
+            params["dtype"] = dtype
+        emit("ufunc_reduceat", "ufunc.add.reduceat", layout, descs, params, "array",
+             lambda ops: np.add.reduceat(ops[0], indices, axis=axis, dtype=dtype,
+                                         out=ops[1] if len(ops) > 1 else None))
+
+    for dt in ALL13:
+        data = values((4, 4, 4), dt, seed=1)
+        if dt == "bool":
+            data = np.arange(64).reshape((4, 4, 4)) % 3 != 0
+        for layout, desc in kinds_of(data, ["c", "f", "permuted", "strided_neg", "bcast_offset", "readonly"]):
+            for ax in (0, -1, (1,)):
+                scan(f"{dt}:{layout}:{ax}", [desc], [0, 2, 2, 1], ax)
+        _, line = operand(data.ravel(), "c")
+        scan(f"{dt}:none", [line], [0, 3], None)
+        scan(f"{dt}:empty_indices", [line], [], 0)
+
+    _, source = operand(np.array([2.25, 0.0, -0.0, 4.0], dtype=np.float64), "c")
+    for dt in ("int16", "float16", "float32", "complex128", "bool"):
+        _, output = operand(np.zeros(3, dtype=dt), "c")
+        scan(f"dtype:{dt}", [source], [0, 1, 2], 0, dt)
+        scan(f"out:{dt}", [source, output], [0, 1, 2], 0)
+    for outshape in ((), (1,), (2, 2), (4,)):
+        _, output = operand(np.zeros(outshape, dtype=np.float64), "c")
+        scan(f"out_shape:{outshape}", [source, output], [0, 2], 0)
+    for ax in ((), (0, 0), (0, 2), 2):
+        scan(f"axis:{ax}", [source], [0], ax)
+    for starts in ([-1], [4], [1, 4]):
+        scan(f"bounds:{starts}", [source], starts, 0)
+    _, scalar = operand(np.array(1, dtype=np.int64), "c")
+    scan("scalar", [scalar], [0], 0)
+
+
+def gen_ufunc_at():
+    def index(spec, ops):
+        if isinstance(spec, dict):
+            if "op" in spec:
+                return ops[spec["op"]]
+            return tuple(index(item, ops) for item in spec["tuple"])
+        if isinstance(spec, str):
+            if spec == "...":
+                return Ellipsis
+            return slice(*(int(part) if part else None for part in spec.split(":")))
+        return spec
+
+    def update(label, a, b, selection, index_args=()):
+        for ufunc in (np.add, np.maximum):
+            def apply(ops, f=ufunc):
+                f.at(ops[0], index(selection, ops), ops[1])
+                return ops[0]
+
+            emit("ufunc_at", f"ufunc.{ufunc.__name__}.at", label, [a, b, *index_args],
+                 {"indices": selection}, "array", apply)
+
+    for dt in ALL13:
+        data = values((4, 4, 4), dt, seed=1)
+        for layout, desc in kinds_of(data, ["c", "f", "permuted", "reversed", "strided_neg", "readonly", "bcast_offset"]):
+            right = operand(values((4, 3, 1), dt, seed=2), "c")[1]
+            update(f"{dt}:{layout}:consecutive", desc, right, {"tuple": [":", [3, -4, 3], "::-1"]})
+            right = operand(values((3, 1), dt, seed=3), "c")[1]
+            update(f"{dt}:{layout}:separated", desc, right, {"tuple": [[0, 0, 2], ":", [1, 2, 1]]})
+        line = operand(values((4,), dt, seed=7), "strided_neg")[1]
+        for value in (np.array(300, dtype="int64"), np.array(2.5), np.array([4, 3, 2], dtype="uint8")):
+            update(f"{dt}:{value.dtype}:{value.shape}", line, operand(value, "c")[1], [0, 0, -1])
+
+    line = operand(np.arange(4, dtype="int64"), "c")[1]
+    rhs = operand(np.array(9, dtype="int64"), "c")[1]
+    mask = operand(np.array([True, False, False, True]), "c")[1]
+    index_array = operand(np.array([[0, 0], [-1, 1]], dtype="int32"), "f")[1]
+    for selection in (":", "::-1", "...", None, False, -1, [], [2, 5], {"tuple": []}):
+        update(f"simple:{selection}", line, rhs, selection)
+    for idx in (mask, index_array):
+        update(f"index-array:{idx['dtype']}:{idx['shape']}", line, rhs, {"op": 2}, [idx])
+    bad_fortran = operand(np.array([[0, 8], [9, 1]], dtype="int64"), "f")[1]
+    update("bounds-fortran-order", line, rhs, {"op": 2}, [bad_fortran])
+    update("bad-broadcast", line, operand(np.array([[1, 2]], dtype="int64"), "c")[1], [0, 1])
+    scalar = operand(np.array(3, dtype="int64"), "c")[1]
+    for selection in ({"tuple": []}, True, False, "...", [0]):
+        update(f"scalar:{selection}", scalar, rhs, selection)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7]
+            gen_batch7, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at]
 
 
 def write_jsonl(path, cases):

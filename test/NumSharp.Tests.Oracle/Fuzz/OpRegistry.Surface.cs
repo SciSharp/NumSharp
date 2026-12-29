@@ -46,6 +46,35 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ufunc.add.reduceat":
+                case "ufunc.maximum.accumulate":
+                case "ufunc.minimum.accumulate":
+                {
+                    JsonElement ax = p["axis"];
+                    NDAxis? axis = ax.ValueKind switch
+                    {
+                        JsonValueKind.Null => (NDAxis?)null,
+                        JsonValueKind.Array => (NDAxis?)ParseIntArray(ax),
+                        _ => new NDAxis(ax.GetInt32())
+                    };
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = ops.Length > 1 ? ops[1] : null;
+                    if (op == "ufunc.add.reduceat")
+                        return np.ufunc.add.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output);
+                    return op == "ufunc.maximum.accumulate"
+                        ? np.ufunc.maximum.accumulate(ops[0], axis, dtype, output)
+                        : np.ufunc.minimum.accumulate(ops[0], axis, dtype, output);
+                }
+                case "ufunc.add.at":
+                case "ufunc.maximum.at":
+                {
+                    object indices = SurfaceAtIndex(p["indices"], ops);
+                    if (op == "ufunc.add.at")
+                        np.ufunc.add.at(ops[0], indices, ops[1]);
+                    else
+                        np.ufunc.maximum.at(ops[0], indices, ops[1]);
+                    return ops[0];
+                }
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -894,6 +923,33 @@ namespace NumSharp.Tests.Fuzz
         /// <summary>An optional string param (absent or null → null).</summary>
         private static string SurfNullableStr(IReadOnlyDictionary<string, JsonElement> p, string key)
             => p.TryGetValue(key, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() : null;
+
+        /// <summary>Decodes an index passed to a ufunc's in-place method.</summary>
+        private static object SurfaceAtIndex(JsonElement spec, NDArray[] ops)
+        {
+            if (spec.ValueKind == JsonValueKind.Object && spec.TryGetProperty("op", out JsonElement op))
+                return ops[op.GetInt32()];
+            if (spec.ValueKind == JsonValueKind.Object && spec.TryGetProperty("tuple", out JsonElement tuple))
+            {
+                object[] items = tuple.EnumerateArray().Select(item => SurfaceAtIndex(item, ops)).ToArray();
+                return items.Length switch
+                {
+                    0 => default(ValueTuple),
+                    1 => ValueTuple.Create(items[0]),
+                    2 => (items[0], items[1]),
+                    3 => (items[0], items[1], items[2]),
+                    _ => throw new NotSupportedException("Unsupported ufunc.at oracle tuple length.")
+                };
+            }
+            return spec.ValueKind switch
+            {
+                JsonValueKind.Number => spec.GetInt64(),
+                JsonValueKind.Array => ParseIntArray(spec),
+                JsonValueKind.String => spec.GetString(),
+                JsonValueKind.Null => null,
+                _ => spec.GetBoolean()
+            };
+        }
 
         /// <summary>An optional dtype param (absent or null → null, NumPy's <c>dtype=None</c>).</summary>
         private static DType SurfDType(IReadOnlyDictionary<string, JsonElement> p, string key)

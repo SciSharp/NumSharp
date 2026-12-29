@@ -26,7 +26,7 @@ namespace NumSharp
     ///     weak C# literals (<c>result_type(int8_array, 300)</c> is <c>int8</c>, <c>result_type(int8_array, 1.5)</c> is
     ///     <c>float64</c>), and parametric classes (the datetime unit GCD).
     /// </remarks>
-    public static class DTypePromotion
+    public static partial class DTypePromotion
     {
         /// <summary>
         ///     NumPy's <c>PyArray_CommonDType</c>: <c>dtype1.common_dtype(dtype2)</c>, then the mirrored question, then

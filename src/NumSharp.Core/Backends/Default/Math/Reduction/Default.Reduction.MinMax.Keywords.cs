@@ -51,7 +51,7 @@ namespace NumSharp.Backends
     ///     <c>HALF_maximum</c>: keep the running value when it is NaN or <c>&gt;=</c> the next element (a ±0 tie keeps the
     ///     earlier zero), else take the next element — so the first NaN of the sequence wins, verbatim.
     /// </summary>
-    file readonly struct HalfMaxRule : ISequentialNanRule<Half>
+    internal readonly struct HalfMaxRule : ISequentialNanRule<Half>
     {
         /// <inheritdoc />
         /// <remarks>Compares through <c>float</c> — every <see cref="Half"/> converts exactly, and IEEE order is preserved.</remarks>
@@ -61,7 +61,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary><c>HALF_minimum</c>: the mirror of <see cref="HalfMaxRule"/> with <c>&lt;=</c>.</summary>
-    file readonly struct HalfMinRule : ISequentialNanRule<Half>
+    internal readonly struct HalfMinRule : ISequentialNanRule<Half>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -74,7 +74,7 @@ namespace NumSharp.Backends
     ///     <c>&gt;=</c> the next element (<c>CGE</c>); otherwise take the next element. A NaN element therefore always
     ///     replaces a non-NaN running value (every <c>CGE</c> against it is false), and a tie keeps the earlier element.
     /// </summary>
-    file readonly struct ComplexMaxRule : ISequentialNanRule<Complex>
+    internal readonly struct ComplexMaxRule : ISequentialNanRule<Complex>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -89,7 +89,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary><c>CDOUBLE_minimum</c>: the mirror of <see cref="ComplexMaxRule"/> with <c>CLE</c>.</summary>
-    file readonly struct ComplexMinRule : ISequentialNanRule<Complex>
+    internal readonly struct ComplexMinRule : ISequentialNanRule<Complex>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -104,7 +104,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The maximum of NumSharp's char (NumPy's uint16 analog): an unsigned compare, a tie keeping the running value.</summary>
-    file readonly struct CharMaxRule : ISequentialNanRule<char>
+    internal readonly struct CharMaxRule : ISequentialNanRule<char>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -112,7 +112,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The minimum of NumSharp's char: the mirror of <see cref="CharMaxRule"/>.</summary>
-    file readonly struct CharMinRule : ISequentialNanRule<char>
+    internal readonly struct CharMinRule : ISequentialNanRule<char>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -123,7 +123,7 @@ namespace NumSharp.Backends
     ///     The maximum of NumSharp's decimal (no NumPy analog): a tie keeps the running value — two equal decimals may differ
     ///     in scale (<c>1.0m</c> and <c>1.00m</c>), and the earlier one survives, as a sequential NumPy loop would keep it.
     /// </summary>
-    file readonly struct DecimalMaxRule : ISequentialNanRule<decimal>
+    internal readonly struct DecimalMaxRule : ISequentialNanRule<decimal>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -131,7 +131,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The minimum of NumSharp's decimal: the mirror of <see cref="DecimalMaxRule"/>.</summary>
-    file readonly struct DecimalMinRule : ISequentialNanRule<decimal>
+    internal readonly struct DecimalMinRule : ISequentialNanRule<decimal>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

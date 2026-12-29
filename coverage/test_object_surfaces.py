@@ -177,6 +177,13 @@ class ObjectSurfaceTests(unittest.TestCase):
 
     def test_all_106_ufunc_exports_have_every_ufunc_method_including_aliases(self):
         """Every top-level ufunc export (aliases included) has a row per ufunc method."""
+        targets = {
+            "numpy.add.at": "NumSharp.np.ufunc.add.at",
+            "numpy.add.reduceat": "NumSharp.np.ufunc.add.reduceat",
+            "numpy.maximum.at": "NumSharp.np.ufunc.maximum.at",
+            "numpy.maximum.accumulate": "NumSharp.np.ufunc.maximum.accumulate",
+            "numpy.minimum.accumulate": "NumSharp.np.ufunc.minimum.accumulate",
+        }
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:
@@ -186,7 +193,9 @@ class ObjectSurfaceTests(unittest.TestCase):
                 self.assertEqual(f"{name}.{method}", row["name"])
                 self.assertEqual("numpy." + name, row["object_type"])
                 self.assertEqual(documentation_url("ufunc", method, "method"), row["documentation_url"])
-                self.assertEqual("missing", row["status"])
+                target = targets.get(row["id"])
+                self.assertEqual(target, row["numsharp_target"], row["id"])
+                self.assertEqual("available" if target else "missing", row["status"], row["id"])
 
     def test_submodule_ufunc_exports_have_every_ufunc_method(self):
         """Ufuncs exported by a compared submodule (numpy.strings, numpy.char) are protocol owners too.

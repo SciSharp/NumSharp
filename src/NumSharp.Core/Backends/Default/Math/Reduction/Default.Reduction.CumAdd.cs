@@ -231,7 +231,7 @@ namespace NumSharp.Backends
         ///     1-D accumulation has one layout, so it is C; ranks past 64 sort only their longer axes
         ///     (<see cref="TryKOrderPlan"/>), so a deep input stays linear.</remarks>
         private static Shape AccumulateOutputLayout(in Shape input)
-            => TryKOrderPlan(input.dimensions, new[] { input }, out var layout, out _)
+            => TryKOrderPlan(input.dimensions, [input], out Shape layout, out _)
                 ? layout
                 : new Shape(input.dimensions, copy: false);
 
