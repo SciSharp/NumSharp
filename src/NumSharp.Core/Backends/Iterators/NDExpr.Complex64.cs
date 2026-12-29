@@ -1,8 +1,6 @@
 using System;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.Intrinsics.Arm;
-using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 
@@ -12,7 +10,7 @@ namespace NumSharp.Backends.Iteration
     {
         private void EmitComplex64Binary(ILGenerator il)
         {
-            bool fusedMultiply = Fma.IsSupported || AdvSimd.Arm64.IsSupported;
+            bool fusedMultiply = NDComplexMath.UseFusedComplex64Multiply;
             string method = _op switch
             {
                 BinaryOp.Add => nameof(NDComplexMath.Add64),

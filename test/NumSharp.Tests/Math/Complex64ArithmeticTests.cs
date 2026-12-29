@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Math
@@ -80,6 +81,42 @@ namespace NumSharp.Tests.Math
                 sum.ToArray<Complex64>());
             CollectionAssert.AreEqual(new[] { new Complex64(.1f, -.3f), new Complex64(-3.05f, -.3f) },
                 difference.ToArray<Complex64>());
+        }
+
+        [TestMethod]
+        [WindowsOnly]
+        public void EagerAndFusedComplex64MultiplyUseTheSameContraction()
+        {
+            if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                Assert.Inconclusive("The fixture records NumPy's Windows x64 complex multiplication.");
+            Complex64 left = new(BitConverter.UInt32BitsToSingle(0xbf136df3), BitConverter.UInt32BitsToSingle(0x3f4adc95));
+            Complex64 right = new(BitConverter.UInt32BitsToSingle(0xbc6a0464), BitConverter.UInt32BitsToSingle(0x3eb4b055));
+            using NDArray a = np.array(new[] { left, left });
+            using NDArray b = np.array(new[] { right, right });
+            using NDArray zero = np.zeros(2, DType.Complex64);
+            using NDArray product = np.multiply(a, b);
+            using NDArray eager = np.add(product, zero);
+            using NDArray fused = np.evaluate(NDExpr.Input(0) * NDExpr.Input(1) + NDExpr.Input(2), new[] { a, b, zero });
+            Assert.AreEqual(0xbe5bb4c8u, BitConverter.SingleToUInt32Bits(eager.GetAtIndex<Complex64>(0).Imaginary));
+            CollectionAssert.AreEqual(eager.tobytes(), fused.tobytes());
+        }
+
+        [TestMethod]
+        [WindowsOnly]
+        public void Complex64MultiplyPreservesInvalidCrossProductNaNSign()
+        {
+            if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                Assert.Inconclusive("The fixture records NumPy's Windows x64 complex multiplication.");
+            using NDArray zero = np.zeros(2, DType.Complex64);
+            using NDArray reversed = zero["::-1"];
+            using NDArray infinity = np.array(new[] { new Complex64(0f, float.PositiveInfinity) });
+            using NDArray contiguousResult = np.multiply(zero, infinity);
+            using NDArray reversedResult = np.multiply(reversed, infinity);
+            uint[] expected = { 0xffc00000, 0xffc00000, 0xffc00000, 0xffc00000 };
+            using NDArray contiguousBits = contiguousResult.view(DType.UInt32);
+            using NDArray reversedBits = reversedResult.view(DType.UInt32);
+            CollectionAssert.AreEqual(expected, contiguousBits.ToArray<uint>());
+            CollectionAssert.AreEqual(expected, reversedBits.ToArray<uint>());
         }
 
         [TestMethod]
@@ -176,9 +213,11 @@ namespace NumSharp.Tests.Math
             using NDArray forward = np.multiply(left, right);
             bool hasX86Fma = System.Runtime.Intrinsics.X86.Fma.IsSupported;
             bool hasArmFma = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
-            uint scalarReal = OperatingSystem.IsWindows() && hasX86Fma ? 0xBC1E7A49 : 0xBC1E7A48;
-            uint packedReal = hasX86Fma || hasArmFma ? 0xBC1E7A49 : 0xBC1E7A48;
-            uint packedImaginary = hasX86Fma || hasArmFma ? 0xBE555947 : 0xBE555946;
+            bool windowsX64 = OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+            bool packedContracts = hasX86Fma || hasArmFma || windowsX64;
+            uint scalarReal = OperatingSystem.IsWindows() && (hasX86Fma || windowsX64) ? 0xBC1E7A49 : 0xBC1E7A48;
+            uint packedReal = packedContracts ? 0xBC1E7A49 : 0xBC1E7A48;
+            uint packedImaginary = packedContracts ? 0xBE555947 : 0xBE555946;
             Assert.AreEqual(ComplexFromBits(scalarReal, 0xBE555946), forward.GetAtIndex<Complex64>(0));
             Assert.AreSame(output, np.multiply(left, right, @out: output));
             Assert.AreEqual(ComplexFromBits(packedReal, packedImaginary), output.GetAtIndex<Complex64>(0));

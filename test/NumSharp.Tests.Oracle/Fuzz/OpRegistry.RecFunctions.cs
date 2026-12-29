@@ -10,9 +10,10 @@ namespace NumSharp.Tests.Fuzz
 {
     public static partial class OpRegistry
     {
-        [NDScoped]
         private static string ApplyRecFunctions(string name, IReadOnlyDictionary<string, JsonElement> p)
         {
+            // The fixture inputs and any array results are local to the serialization of this case.
+            using NDScope scope = NDScope.Open();
             NDArray loaded = ReadRecordFixture(p["input"], Flag(p, "source_aligned"));
             bool reverse = Flag(p, "reverse");
             NDArray input = !reverse ? loaded : name == "unstructured_to_structured" ? loaded[":, ::-1"] : loaded["::-1"];

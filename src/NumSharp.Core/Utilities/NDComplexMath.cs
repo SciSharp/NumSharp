@@ -1,7 +1,9 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp.Utilities
@@ -1153,6 +1155,11 @@ namespace NumSharp.Utilities
             return keep ? a : b;
         }
 
+        // The Windows x64 oracle records the MSVC contracted multiply even when replayed without intrinsics.
+        internal static readonly bool WindowsX64ComplexContraction = OperatingSystem.IsWindows() &&
+            RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        internal static readonly bool UseFusedComplex64Multiply = Fma.IsSupported || AdvSimd.Arm64.IsSupported || WindowsX64ComplexContraction;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Complex64 Multiply64(Complex64 a, Complex64 b, bool crossProductFirst)
         {
@@ -1175,7 +1182,7 @@ namespace NumSharp.Utilities
                     Vector128.CreateScalarUnsafe(ai * br)).ToScalar();
                 return new Complex64(re, im);
             }
-            return new Complex64(MathF.FusedMultiplyAdd(ar, br, -(ai * bi)),
+            return new Complex64(SubtractComplexProduct(ar, br, ai * bi),
                 MathF.FusedMultiplyAdd(ar, bi, ai * br));
         }
 
@@ -1201,8 +1208,16 @@ namespace NumSharp.Utilities
                     Vector128.CreateScalarUnsafe(ai * bi)).ToScalar();
                 return new Complex64(real, MathF.FusedMultiplyAdd(ai, br, ar * bi));
             }
+            if (WindowsX64ComplexContraction)
+                return new Complex64(SubtractComplexProduct(ar, br, ai * bi),
+                    MathF.FusedMultiplyAdd(ai, br, ar * bi));
             return new Complex64(ar * br - ai * bi, ar * bi + ai * br);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float SubtractComplexProduct(float real, float factor, float cross)
+            // FMSUB preserves the sign of an invalid cross product.
+            => MathF.FusedMultiplyAdd(real, factor, float.IsNaN(cross) ? cross : -cross);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static float QuietNaNF(float value)

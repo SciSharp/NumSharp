@@ -2,7 +2,6 @@ using System;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
@@ -180,11 +179,12 @@ namespace NumSharp.Backends
             bool addRightNaN = typeof(TOp) == typeof(Complex64Add)
                 && (packed || (leftStep > 0 && rightStep == 0));
             bool useFusedMultiply = typeof(TOp) == typeof(Complex64Multiply)
-                && (Fma.IsSupported || AdvSimd.Arm64.IsSupported) && leftStep >= 0 && rightStep >= 0;
+                && NDComplexMath.UseFusedComplex64Multiply
+                && leftStep >= 0 && rightStep >= 0;
             // The AVX2 full unroll consumes eight complex cells. The partial load for a
             // packed tail changes operand order on competing NaNs. A left scalar uses that
             // same order for the whole chunk, while generic and right-scalar loads do not.
-            long crossProductFirstCount = useFusedMultiply && Fma.IsSupported && leftStep != 0
+            long crossProductFirstCount = useFusedMultiply && (Fma.IsSupported || NDComplexMath.WindowsX64ComplexContraction) && leftStep != 0
                 ? (packed ? count - count % 8 : count)
                 : 0;
             if (Avx.IsSupported && (typeof(TOp) == typeof(Complex64Add) || typeof(TOp) == typeof(Complex64Subtract)
