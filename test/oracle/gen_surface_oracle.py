@@ -1571,6 +1571,8 @@ def _with_bufsize(n, fn):
 # exact) and the NumPy 2.5.4 bump (finfo's text is NumPy 2.5's "data type dtype('int32') not compatible with
 # finfo"). Their rules are dropped.
 GAPS = {
+    "SU40": "NumPy's matching-dtype ufunc.at fast path can write through a read-only array. NumSharp checks writeability "
+            "before writing, even when the indexed kernel would work without buffering.",
     "SU10": "ndarray.setfield with a Python int outside the field dtype's range wraps it (-1 into a uint8 field is "
             "255); NumPy raises OverflowError 'Python integer -1 out of bounds for uint8'",
     "SU13": "np.finfo(float16 / float32).resolution is the decimal 10**-precision as a double; NumPy's is that value "
@@ -1610,6 +1612,8 @@ def _gap_of(case):
         matrix), so a fix shows up as a gap whose carved cases all match NumPy.
     """
     op, p, err = case["op"], case["params"], case.get("error")
+    if case["layout"].startswith("surface:ufunc_indexed:") and ":readonly:" in case["layout"] and not err:
+        return "SU40"
     # finfo / iinfo take dtype SPELLINGS ('half', 'f4', 'intp', ...): the rules key on the dtype they name. The
     # scalar-type section's finfo / iinfo cases name a scalar CLASS instead (params sctype / sctype_of) and no rule
     # carves them.
@@ -3123,12 +3127,55 @@ def gen_ufunc_bit_reduction_methods():
         bad_dtype = "int32" if logical else "float32"
         check(ufunc, "reduce", "invalid_dtype", [source], dtype=bad_dtype)
 
+
+def gen_ufunc_indexed_methods():
+    operators = (np.subtract, np.multiply, np.true_divide, np.remainder, np.minimum, np.fmax, np.fmin,
+                 np.logical_and, np.logical_or, np.logical_xor, np.bitwise_and, np.bitwise_or, np.bitwise_xor,
+                 np.negative, np.absolute, np.square)
+
+    def update(fn, label, a, selection, b=None):
+        def apply(ops):
+            indices = selection
+            if isinstance(selection, dict):
+                indices = tuple(slice(None) if item == ":" else item for item in selection["tuple"])
+            fn.at(ops[0], indices, *ops[1:])
+            return ops[0]
+
+        operands = [a] if b is None else [a, b]
+        name = "true_divide" if fn is np.true_divide else fn.__name__
+        emit("ufunc_indexed", f"ufunc.{name}.at", label, operands, {"indices": selection}, "array", apply)
+
+    for fn in operators:
+        for dtype in (*ALL13, "complex64"):
+            line = np.array([2, 3, 4, 1], dtype=dtype)
+            for layout, a in kinds_of(line, ["c", "strided_neg", "readonly"]):
+                b = operand(np.array([2, 3, 2], dtype=dtype), "c")[1] if fn.nin == 2 else None
+                update(fn, f"{dtype}:{layout}:repeat", a, [0, 0, -1], b)
+
+        data = np.arange(1, 13, dtype="int16").reshape(3, 4)
+        for layout, a in kinds_of(data, ["c", "f", "permuted", "strided_neg", "bcast_offset"]):
+            b = operand(np.array([2, 3, 2], dtype="int64"), "c")[1] if fn.nin == 2 else None
+            update(fn, f"{layout}:broadcast", a, {"tuple": [":", [0, 0, -1]]}, b)
+
+        a = operand(np.array([1, 3, 2], dtype="int16"), "c")[1]
+        b = operand(np.array(2.5, dtype="float32"), "c")[1] if fn.nin == 2 else None
+        for indices in ([0, 0, -1], [], True, False, [0, 5]):
+            update(fn, f"cast:{indices}", a, indices, b)
+
+    for fn in (np.minimum, np.fmax, np.fmin, np.absolute, np.negative):
+        for dtype in ("float16", "float32", "float64", "complex64", "complex128"):
+            a = operand(np.array([np.nan, 0., -0., 4.], dtype=dtype), "c")[1]
+            b = operand(np.array([1., -0., 0., np.nan], dtype=dtype), "c")[1] if fn.nin == 2 else None
+            update(fn, f"{dtype}:nan-zero", a, [0, 1, 2, 3], b)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
-            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods, gen_ufunc_bit_reduction_methods]
+            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods, gen_ufunc_bit_reduction_methods,
+            gen_ufunc_indexed_methods]
 
 
 def write_jsonl(path, cases):

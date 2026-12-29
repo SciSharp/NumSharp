@@ -285,12 +285,45 @@ namespace NumSharp.Tests.Fuzz
                 }
                 case "ufunc.add.at":
                 case "ufunc.maximum.at":
+                case "ufunc.subtract.at":
+                case "ufunc.multiply.at":
+                case "ufunc.true_divide.at":
+                case "ufunc.remainder.at":
+                case "ufunc.minimum.at":
+                case "ufunc.fmax.at":
+                case "ufunc.fmin.at":
+                case "ufunc.logical_and.at":
+                case "ufunc.logical_or.at":
+                case "ufunc.logical_xor.at":
+                case "ufunc.bitwise_and.at":
+                case "ufunc.bitwise_or.at":
+                case "ufunc.bitwise_xor.at":
+                case "ufunc.negative.at":
+                case "ufunc.absolute.at":
+                case "ufunc.square.at":
                 {
                     object indices = SurfaceAtIndex(p["indices"], ops);
-                    if (op == "ufunc.add.at")
-                        np.ufunc.add.at(ops[0], indices, ops[1]);
-                    else
-                        np.ufunc.maximum.at(ops[0], indices, ops[1]);
+                    switch (op)
+                    {
+                        case "ufunc.add.at": np.ufunc.add.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.maximum.at": np.ufunc.maximum.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.subtract.at": np.ufunc.subtract.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.multiply.at": np.ufunc.multiply.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.true_divide.at": np.ufunc.true_divide.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.remainder.at": np.ufunc.remainder.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.minimum.at": np.ufunc.minimum.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.fmax.at": np.ufunc.fmax.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.fmin.at": np.ufunc.fmin.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.logical_and.at": np.ufunc.logical_and.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.logical_or.at": np.ufunc.logical_or.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.logical_xor.at": np.ufunc.logical_xor.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.bitwise_and.at": np.ufunc.bitwise_and.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.bitwise_or.at": np.ufunc.bitwise_or.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.bitwise_xor.at": np.ufunc.bitwise_xor.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.negative.at": np.ufunc.negative.at(ops[0], indices); break;
+                        case "ufunc.absolute.at": np.ufunc.absolute.at(ops[0], indices); break;
+                        case "ufunc.square.at": np.ufunc.square.at(ops[0], indices); break;
+                    }
                     return ops[0];
                 }
                 case "isnat":

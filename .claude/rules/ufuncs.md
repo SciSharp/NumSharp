@@ -90,12 +90,20 @@ paths:
 - Explicit numeric extrema reductions require a numeric output. Arithmetic reductions with a mask or supplied
   initial value reject text outputs whose resolved loops need text conversion. Calls without these arguments
   retain the existing text output routes.
-- `np.ufunc.add.at(a, indices, b)` and `np.ufunc.maximum.at(a, indices, b)` iterate the advanced index block before
-  its basic subspace and broadcast `b` in the indexing result's axis order. Each visit casts the result back to `a`
-  before revisiting an index. Overlapping indices or values trigger a destination copy with writeback after success.
-  Read-only targets are refused on every route, including the single-index integer loop.
-  Fixed-width add writes within the original field. `StringDType` uses the existing cell operations and casts with
-  reusable scalar buffers where the descriptors differ.
+- The binary `.at(a, indices, b)` methods cover add, subtract, multiply, true_divide, remainder, maximum, minimum,
+  fmax, fmin, and logical/bitwise and, or and xor. Negative, absolute and square take only `a, indices`.
+  They iterate the advanced index block before its basic subspace and broadcast `b` in the indexed result's axis
+  order. Each visit casts the result back to `a` before revisiting an index. Overlapping indices or values trigger
+  a destination copy with writeback after success.
+- The aligned one-dimensional integer route runs directly over the index vector. The general route resolves casts
+  once and reuses scalar buffers, including for text casts. Fixed-width text addition and repetition use the
+  destination width. The `StringDType` loops use the existing cell operations and allocator.
+- All routes reject read-only destinations. NumPy 2.5.4's matching-dtype fast path can bypass writeability on an
+  advanced index (oracle gap SU40). NumSharp checks the flag there as well so mapped read-only buffers are safe.
+- The new indexed loops report status under a configured floating-point policy for real subtract, multiply, divide,
+  remainder and square, and for integer remainder and timedelta divide/remainder. The trivial real indexed loop
+  reports the ufunc's name. Other reporting routes use `at`. Complex indexed loops currently do not report those
+  statuses.
 
 ## The result layout: NumPy's trivial loop, else K order
 

@@ -17,7 +17,38 @@ namespace NumSharp.Backends
             NPTypeCode loop = text ? NPTypeCode.String : ResolveAtLoop(a, value);
             NDArray.PreparedIndex prepared = NDArray.PrepareUfuncAtIndex(a.Shape, indices);
 
-            bool copy = NDMemOverlap.SolveMayShareMemory(a, value, maxWork: 1) != MemOverlap.No;
+            bool copy = ValidateAtSelection(a, value, prepared);
+            NDArray target = copy ? a.copy('A') : a;
+
+            if (!text && TryUpdateAtInteger1D(target, value, prepared, loop, maximum ? BinaryOp.Maximum : BinaryOp.Add))
+            {
+                if (copy)
+                    UnmanagedStorage.Copyto(a, target, NPY_CASTING.NPY_NO_CASTING);
+                return;
+            }
+
+            int rank = AtIndexRank(prepared);
+            Span<long> dims = stackalloc long[rank];
+            Span<long> targetStrides = stackalloc long[rank];
+            Span<long> valueStrides = stackalloc long[rank];
+            Span<long> coordinates = stackalloc long[rank];
+            NDAtIndex selection = new NDAtIndex(target.Shape, value.Shape, prepared, dims, targetStrides, valueStrides, coordinates);
+            if (selection.IsEmpty)
+                return;
+            if (stringLoop is not null)
+                UpdateAtVString(target, value, stringLoop, maximum ? BinaryOp.Maximum : BinaryOp.Add, ref selection);
+            else if (text)
+                AddAtFixedText(target, value, ref selection);
+            else
+                UpdateAtNumeric(target, value, loop, maximum, ref selection);
+
+            if (copy)
+                UnmanagedStorage.Copyto(a, target, NPY_CASTING.NPY_NO_CASTING);
+        }
+
+        private static bool ValidateAtSelection(NDArray a, NDArray value, NDArray.PreparedIndex prepared)
+        {
+            bool copy = value is not null && NDMemOverlap.SolveMayShareMemory(a, value, maxWork: 1) != MemOverlap.No;
             if (!copy)
                 foreach (NDArray.IndexOp op in prepared.Ops)
                     if (op.Array is not null && NDMemOverlap.SolveMayShareMemory(a, op.Array, maxWork: 1) != MemOverlap.No)
@@ -31,39 +62,20 @@ namespace NumSharp.Backends
             NDAtIndex.ValidateIndices(a.Shape, prepared);
             if (!a.Shape.IsWriteable)
                 throw new ValueError("operand array with iterator write flag set is read-only");
-            NDArray target = copy ? a.copy('A') : a;
+            return copy;
+        }
 
-            if (!text && TryUpdateAtInteger1D(target, value, prepared, loop, maximum))
-            {
-                if (copy)
-                    UnmanagedStorage.Copyto(a, target, NPY_CASTING.NPY_NO_CASTING);
-                return;
-            }
-
+        private static int AtIndexRank(NDArray.PreparedIndex prepared)
+        {
             int rank = prepared.FancyNdim + prepared.NewNdim;
             if (rank > 64)
                 throw new IndexError(FormattableString.Invariant($"number of dimensions must be within [0, 64], indexing result would have {rank}"));
-            Span<long> dims = stackalloc long[rank];
-            Span<long> targetStrides = stackalloc long[rank];
-            Span<long> valueStrides = stackalloc long[rank];
-            Span<long> coordinates = stackalloc long[rank];
-            NDAtIndex selection = new NDAtIndex(target.Shape, value.Shape, prepared, dims, targetStrides, valueStrides, coordinates);
-            if (selection.IsEmpty)
-                return;
-            if (stringLoop is not null)
-                UpdateAtVString(target, value, stringLoop, maximum, ref selection);
-            else if (text)
-                AddAtFixedText(target, value, ref selection);
-            else
-                UpdateAtNumeric(target, value, loop, maximum, ref selection);
-
-            if (copy)
-                UnmanagedStorage.Copyto(a, target, NPY_CASTING.NPY_NO_CASTING);
+            return rank;
         }
 
         // NumPy's indexed loop for one integer index vector. Resolve the strides and operation once.
         private static bool TryUpdateAtInteger1D(NDArray target, NDArray value, NDArray.PreparedIndex prepared,
-            NPTypeCode loop, bool maximum)
+            NPTypeCode loop, BinaryOp operation)
         {
             if (target.ndim != 1 || value.ndim > 1 || prepared.Ops.Length != 1 || target.typecode != loop ||
                 (value.typecode != loop && value.ndim != 0) || !target.Storage.IsDataAligned || !value.Storage.IsDataAligned)
@@ -85,29 +97,29 @@ namespace NumSharp.Backends
             NDArray operand = castValue ?? value;
             switch (loop)
             {
-                case NPTypeCode.SByte: UpdateAtInteger1D<sbyte>(target, indices, operand, maximum); break;
-                case NPTypeCode.Byte: UpdateAtInteger1D<byte>(target, indices, operand, maximum); break;
-                case NPTypeCode.Int16: UpdateAtInteger1D<short>(target, indices, operand, maximum); break;
-                case NPTypeCode.UInt16: UpdateAtInteger1D<ushort>(target, indices, operand, maximum); break;
-                case NPTypeCode.Int32: UpdateAtInteger1D<int>(target, indices, operand, maximum); break;
-                case NPTypeCode.UInt32: UpdateAtInteger1D<uint>(target, indices, operand, maximum); break;
-                case NPTypeCode.Int64: UpdateAtInteger1D<long>(target, indices, operand, maximum); break;
-                case NPTypeCode.UInt64: UpdateAtInteger1D<ulong>(target, indices, operand, maximum); break;
+                case NPTypeCode.SByte: UpdateAtInteger1D<sbyte>(target, indices, operand, operation); break;
+                case NPTypeCode.Byte: UpdateAtInteger1D<byte>(target, indices, operand, operation); break;
+                case NPTypeCode.Int16: UpdateAtInteger1D<short>(target, indices, operand, operation); break;
+                case NPTypeCode.UInt16: UpdateAtInteger1D<ushort>(target, indices, operand, operation); break;
+                case NPTypeCode.Int32: UpdateAtInteger1D<int>(target, indices, operand, operation); break;
+                case NPTypeCode.UInt32: UpdateAtInteger1D<uint>(target, indices, operand, operation); break;
+                case NPTypeCode.Int64: UpdateAtInteger1D<long>(target, indices, operand, operation); break;
+                case NPTypeCode.UInt64: UpdateAtInteger1D<ulong>(target, indices, operand, operation); break;
                 default: return false;
             }
             return true;
         }
 
-        private static void UpdateAtInteger1D<T>(NDArray target, NDArray index, NDArray value, bool maximum)
+        private static void UpdateAtInteger1D<T>(NDArray target, NDArray index, NDArray value, BinaryOp operation)
             where T : unmanaged, IBinaryInteger<T>
         {
             if (index.typecode == NPTypeCode.Int64)
-                UpdateAtInteger1D<T, long>(target, index, value, maximum);
+                UpdateAtInteger1D<T, long>(target, index, value, operation);
             else
-                UpdateAtInteger1D<T, int>(target, index, value, maximum);
+                UpdateAtInteger1D<T, int>(target, index, value, operation);
         }
 
-        private static unsafe void UpdateAtInteger1D<T, TIndex>(NDArray target, NDArray index, NDArray value, bool maximum)
+        private static unsafe void UpdateAtInteger1D<T, TIndex>(NDArray target, NDArray index, NDArray value, BinaryOp operation)
             where T : unmanaged, IBinaryInteger<T>
             where TIndex : unmanaged, IBinaryInteger<TIndex>
         {
@@ -119,7 +131,7 @@ namespace NumSharp.Backends
             long indexStride = index.Shape.strides[0];
             long rhsStride = value.size <= 1 ? 0 : value.Shape.strides[0];
             long count = index.size;
-            if (maximum)
+            if (operation == BinaryOp.Maximum)
             {
                 for (long i = 0; i < count; i++)
                 {
@@ -128,13 +140,32 @@ namespace NumSharp.Backends
                     *element = T.Max(*element, rhs[i * rhsStride]);
                 }
             }
-            else
+            else if (operation == BinaryOp.Add)
             {
                 for (long i = 0; i < count; i++)
                 {
                     long offset = long.CreateTruncating(idx[i * indexStride]);
                     T* element = dst + (offset < 0 ? offset + length : offset) * dstStride;
                     *element = unchecked(*element + rhs[i * rhsStride]);
+                }
+            }
+            else
+            {
+                for (long i = 0; i < count; i++)
+                {
+                    long offset = long.CreateTruncating(idx[i * indexStride]);
+                    T* element = dst + (offset < 0 ? offset + length : offset) * dstStride;
+                    T first = *element, second = rhs[i * rhsStride];
+                    *element = operation switch
+                    {
+                        BinaryOp.Subtract => unchecked(first - second),
+                        BinaryOp.Multiply => unchecked(first * second),
+                        BinaryOp.FMax => T.Max(first, second),
+                        BinaryOp.Minimum or BinaryOp.FMin => T.Min(first, second),
+                        BinaryOp.BitwiseAnd => first & second,
+                        BinaryOp.BitwiseOr => first | second,
+                        _ => first ^ second
+                    };
                 }
             }
             GC.KeepAlive(target);
@@ -279,7 +310,7 @@ namespace NumSharp.Backends
             return end;
         }
 
-        private static unsafe void UpdateAtVString(NDArray target, NDArray value, DType loop, bool maximum, ref NDAtIndex selection)
+        private static unsafe void UpdateAtVString(NDArray target, NDArray value, DType loop, BinaryOp operation, ref NDAtIndex selection)
         {
             DType str = DTypeRegistry.VString.default_descr();
             using NDArray leftScalar = target.Storage.IsVString ? null : new NDArray(str, Shape.NewScalar(), fillZeros: true);
@@ -302,7 +333,7 @@ namespace NumSharp.Backends
                 Out = resultAllocator,
                 Rule = NDVStringCells.RuleOf(loop),
                 InPlace = ReferenceEquals(leftAllocator, resultAllocator) || ReferenceEquals(rightAllocator, resultAllocator),
-                Name = maximum ? "maximum" : "add"
+                Name = UfuncName(operation)
             };
             List<VStringAllocator> locks = [leftAllocator, rightAllocator, resultAllocator];
             byte[] defaultText = NDUtf8.Encode(loop.VString.default_string);
@@ -325,8 +356,8 @@ namespace NumSharp.Backends
 
                         castLeft?.Run(targetCell, 0, leftCell, 0, 1);
                         castRight?.Run(valueCell, 0, rightCell, 0, 1);
-                        if (maximum)
-                            NDVStringArithmetic.MaxMinSlow(leftCell, rightCell, resultCell, context, isMax: true);
+                        if (operation != BinaryOp.Add)
+                            NDVStringArithmetic.MaxMinSlow(leftCell, rightCell, resultCell, context, isMax: operation == BinaryOp.Maximum);
                         else
                             NDVStringArithmetic.AddSlow(leftCell, rightCell, resultCell, context);
                         castResult?.Run(resultCell, 0, targetCell, 0, 1);

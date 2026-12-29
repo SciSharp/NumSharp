@@ -47,6 +47,12 @@ namespace NumSharp
         internal virtual NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
             => throw new NotSupportedException("This tensor engine does not implement ufunc accumulations.");
 
+        internal virtual void UpdateAt(NDArray a, object indices, object b, BinaryOp operation, bool logical)
+            => throw new NotSupportedException("This tensor engine does not implement this indexed binary operation.");
+
+        internal virtual void UpdateAt(NDArray a, object indices, UnaryOp operation)
+            => throw new NotSupportedException("This tensor engine does not implement this indexed unary operation.");
+
         internal virtual void UpdateAt(NDArray a, object indices, object b, bool maximum)
             => throw new NotSupportedException("This tensor engine does not implement in-place ufunc indexing.");
     }
