@@ -263,6 +263,11 @@ namespace NumSharp.Tests.Fuzz
                 else Bump(documented, reason);
                 return;
             }
+            if ((tc is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64) && result.dtype != np.dtype(exp.Dtype))
+            {
+                failures.Add($"{c.Id} [{c.Layout}]{at}: result dtype {result.dtype} != NumPy {exp.Dtype}");
+                return;
+            }
             // Broadcasting: result shape must match NumPy.
             if (!ShapeEquals(result.Shape.dimensions, exp.Shape))
             {

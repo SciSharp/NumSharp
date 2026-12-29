@@ -29,9 +29,17 @@ namespace NumSharp.Backends
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
             ValidateReduceAtBounds(starts, array.Shape.dimensions[ax], name);
+            if (operation != BinaryOp.Multiply && HasTemporalReductionOperand(array, dtype, @out))
+                return ReduceAtTemporal(array, starts, ax, dtype, @out, operation);
 
             bool widen = operation is BinaryOp.Add or BinaryOp.Multiply;
             DType loop = ReduceAtLoop(array.dtype, dtype, @out?.dtype, name, widen);
+            return ExecuteReduceAt(array, starts, ax, loop, @out, operation, name);
+        }
+
+        [NDScopedCovered]
+        private unsafe NDArray ExecuteReduceAt(NDArray array, NDArray starts, int ax, DType loop, NDArray @out, BinaryOp operation, string name)
+        {
             NDArray result = loop.GetTypeCode() switch
             {
                 NPTypeCode.Boolean => RunReduceAt(array, starts, ax, loop, @out,
@@ -223,15 +231,16 @@ namespace NumSharp.Backends
 
         [NDScopedCovered]
         private unsafe NDArray RunReduceAt<T>(NDArray array, NDArray starts, int axis, DType loop, NDArray @out,
-            delegate*<T, T*, long, long, T> fold)
+            delegate*<T, T*, long, long, T> fold, delegate*<T*, T*, long, long, bool> tryFoldInPlace = null,
+            string overflowMessage = null)
             where T : unmanaged
         {
             if (@out is null && array.ndim == 1 && array.dtype == loop && array.Storage.IsDataAligned)
             {
                 NDArray result = NewArray(loop, Shape.Vector(starts.size), fillZeros: false);
-                if (starts.size != 0)
-                    ReduceAtLine<T>((T*)array.Address + array.Shape.offset, (T*)result.Address,
-                        ReduceAtContext.Create(array, starts, result, axis, fold));
+                if (starts.size != 0 && !ReduceAtLine((T*)array.Address + array.Shape.offset, (T*)result.Address,
+                    ReduceAtContext.Create(array, starts, result, axis, fold, tryFoldInPlace)))
+                    throw new OverflowError(overflowMessage);
                 return result;
             }
 
@@ -268,11 +277,14 @@ namespace NumSharp.Backends
                 NDArray source = operands[1];
                 if (iterator.IterSize != 0 && result.size != 0)
                 {
-                    ReduceAtContext ctx = ReduceAtContext.Create(source, operands[2], result, axis, fold);
+                    ReduceAtContext ctx = ReduceAtContext.Create(source, operands[2], result, axis, fold, tryFoldInPlace);
                     iterator.RemoveAxis(axis);
                     iterator.RemoveMultiIndex();
                     iterator.EnableExternalLoop();
-                    iterator.ExecuteGeneric(new ReduceAtKernel<T>(ctx));
+                    bool overflow = false;
+                    iterator.ExecuteGeneric(new ReduceAtKernel<T>(ctx, &overflow));
+                    if (overflow)
+                        throw new OverflowError(overflowMessage);
                 }
                 return @out ?? result;
             }
@@ -294,8 +306,9 @@ namespace NumSharp.Backends
             internal readonly long InputStride;
             internal readonly long OutputStride;
             internal readonly nint Fold;
+            internal readonly nint TryFoldInPlace;
 
-            private ReduceAtContext(long* starts, long count, long axisLength, long inputStride, long outputStride, nint fold)
+            private ReduceAtContext(long* starts, long count, long axisLength, long inputStride, long outputStride, nint fold, nint foldInPlace)
             {
                 Starts = starts;
                 Count = count;
@@ -303,16 +316,17 @@ namespace NumSharp.Backends
                 InputStride = inputStride;
                 OutputStride = outputStride;
                 Fold = fold;
+                TryFoldInPlace = foldInPlace;
             }
 
             internal static ReduceAtContext Create<T>(NDArray source, NDArray starts, NDArray target, int axis,
-                delegate*<T, T*, long, long, T> fold)
+                delegate*<T, T*, long, long, T> fold, delegate*<T*, T*, long, long, bool> tryFoldInPlace)
                 where T : unmanaged
                 => new((long*)starts.Address + starts.Shape.offset, starts.size, source.Shape.dimensions[axis],
-                    source.Shape.strides[axis], target.Shape.strides[axis], (nint)fold);
+                    source.Shape.strides[axis], target.Shape.strides[axis], (nint)fold, (nint)tryFoldInPlace);
         }
 
-        private readonly unsafe struct ReduceAtKernel<T>(ReduceAtContext ctx) : INDInnerLoop where T : unmanaged
+        private readonly unsafe struct ReduceAtKernel<T>(ReduceAtContext ctx, bool* overflow) : INDInnerLoop where T : unmanaged
         {
             public void Execute(void** p, long* s, long count)
             {
@@ -320,7 +334,8 @@ namespace NumSharp.Backends
                 byte* output = (byte*)p[0];
                 for (long i = 0; i < count; i++)
                 {
-                    ReduceAtLine((T*)input, (T*)output, ctx);
+                    if (!ReduceAtLine((T*)input, (T*)output, ctx))
+                        *overflow = true;
                     input += s[1];
                     output += s[0];
                 }
@@ -328,19 +343,45 @@ namespace NumSharp.Backends
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static unsafe void ReduceAtLine<T>(T* input, T* output, ReduceAtContext ctx) where T : unmanaged
+        private static unsafe bool ReduceAtLine<T>(T* input, T* output, ReduceAtContext ctx) where T : unmanaged
         {
+            if (ctx.TryFoldInPlace != 0)
+                return ReduceAtLineInPlace(input, output, ctx);
+
             delegate*<T, T*, long, long, T> fold = (delegate*<T, T*, long, long, T>)ctx.Fold;
             for (long i = 0; i < ctx.Count; i++)
             {
-                long start = ctx.Starts[i];
-                long end = i + 1 < ctx.Count ? ctx.Starts[i + 1] : ctx.AxisLength;
-                T* first = input + start * ctx.InputStride;
-                *output = end - start > 1
-                    ? fold(*first, first + ctx.InputStride, ctx.InputStride, end - start - 1)
-                    : *first;
+                T* first = StartReduceAtSegment(input, ctx, i, out long rest);
+                *output = rest > 0 ? fold(*first, first + ctx.InputStride, ctx.InputStride, rest) : *first;
                 output += ctx.OutputStride;
             }
+            return true;
+        }
+
+        private static unsafe bool ReduceAtLineInPlace<T>(T* input, T* output, ReduceAtContext ctx) where T : unmanaged
+        {
+            delegate*<T*, T*, long, long, bool> tryFold = (delegate*<T*, T*, long, long, bool>)ctx.TryFoldInPlace;
+            bool success = true;
+            for (long i = 0; i < ctx.Count; i++)
+            {
+                T* first = StartReduceAtSegment(input, ctx, i, out long rest);
+                *output = *first;
+                // NumPy's iterator visits every segment of this output line.
+                if (rest > 0)
+                    success &= tryFold(output, first + ctx.InputStride, ctx.InputStride, rest);
+                output += ctx.OutputStride;
+            }
+            return success;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe T* StartReduceAtSegment<T>(T* input, in ReduceAtContext ctx, long index, out long rest)
+            where T : unmanaged
+        {
+            long start = ctx.Starts[index];
+            long end = index + 1 < ctx.Count ? ctx.Starts[index + 1] : ctx.AxisLength;
+            rest = end - start - 1;
+            return input + start * ctx.InputStride;
         }
     }
 }

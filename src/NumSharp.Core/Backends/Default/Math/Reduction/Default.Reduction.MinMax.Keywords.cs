@@ -1836,7 +1836,7 @@ namespace NumSharp.Backends
         /// <param name="op">The reduction.</param>
         /// <returns><paramref name="out"/>, or the fresh result.</returns>
         private unsafe NDArray MaxMinThroughIterator(NDArray a, bool[] flags, bool keepdims, NDArray @out, NDArray @where,
-            NPTypeCode loop, byte* seed, MinMaxOp op)
+            NPTypeCode loop, byte* seed, MinMaxOp op, NDArray temporalSeedSource = null, NDArray temporalSeedOutput = null)
         {
             // COPY_IF_OVERLAP: an input or mask that may share memory with the out is read from a copy, as NumPy's iterator
             // does (the out is written while they are still read).
@@ -1847,7 +1847,9 @@ namespace NumSharp.Backends
             {
                 if (@out is not null)
                 {
-                    if (NDMemOverlap.SolveMayShareMemory(@out, a, 0) != MemOverlap.No)
+                    // The temporal seed depends on whether NumPy's bounded overlap test would make a copy.
+                    long overlapWork = temporalSeedSource is null ? 0 : 1;
+                    if (NDMemOverlap.SolveMayShareMemory(@out, a, overlapWork) != MemOverlap.No)
                         input = inputCopy = a.copy('K');
                     if (mask is not null && NDMemOverlap.SolveMayShareMemory(@out, mask, 0) != MemOverlap.No)
                         mask = maskCopy = mask.copy('K');
@@ -1861,7 +1863,12 @@ namespace NumSharp.Backends
                 // The result: the out, or a fresh array in the loop dtype laid out in the iteration order
                 // (npyiter_new_temp_array).
                 result = @out ?? NewArray(loop, it.ResultDims.Length == 0 ? Shape.Scalar : new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
-                long skip = InitializeReduction(result, a, flags, keepdims, loop, seed);
+                // The independent out receives the first value through the original temporal descriptors
+                // before the loop reads its ticks. NumPy seeds an overlap-protection temporary numerically.
+                long skip = temporalSeedSource is not null && inputCopy is null
+                    ? InitializeTemporalReduction(temporalSeedOutput, temporalSeedSource, flags, keepdims,
+                        temporalSeedSource.dtype, seedFromFirst: true, seed: 0)
+                    : InitializeReduction(result, a, flags, keepdims, loop, seed);
 
                 RunMaxMin(it, result, input, mask, loop, skip, op);
                 if (@out is not null)

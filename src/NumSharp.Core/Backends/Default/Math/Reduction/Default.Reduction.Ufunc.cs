@@ -14,9 +14,11 @@ namespace NumSharp.Backends
             object initial, NDArray @where, BinaryOp operation)
         {
             UfuncLoopCode(dtype);
-            RejectUnsupportedReductionOperands(array, dtype, @out, "reduce");
             if (@where is { WasPythonBool: true } && IsTrueScalarMask(@where))
                 @where = null;
+            if (operation != BinaryOp.Multiply && HasTemporalReductionOperand(array, dtype, @out))
+                return ReduceTemporal(array, axis, dtype, @out, keepdims, initial, @where, operation);
+            RejectUnsupportedReductionOperands(array, dtype, @out, "reduce");
 
             NDArray result;
             if (operation is BinaryOp.Add or BinaryOp.Multiply)
@@ -99,6 +101,8 @@ namespace NumSharp.Backends
         internal override NDArray AccumulateUfunc(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool multiply)
         {
             UfuncLoopCode(dtype);
+            if (!multiply && HasTemporalReductionOperand(array, dtype, @out))
+                return AccumulateTemporal(array, axis, dtype, @out, BinaryOp.Add);
             RejectUnsupportedReductionOperands(array, dtype, @out, "accumulate");
             NDArray result = base.AccumulateUfunc(array, axis, dtype, @out, multiply);
             return PreserveReductionDescriptor(result, array, dtype, @out);

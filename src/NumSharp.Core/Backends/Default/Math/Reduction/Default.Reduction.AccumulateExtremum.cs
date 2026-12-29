@@ -13,6 +13,8 @@ namespace NumSharp.Backends
         internal override NDArray AccumulateExtremum(NDArray array, NDAxis? axis, DType dtype, NDArray @out, BinaryOp operation)
         {
             UfuncLoopCode(dtype);
+            if (HasTemporalReductionOperand(array, dtype, @out))
+                return AccumulateTemporal(array, axis, dtype, @out, operation);
             ReductionArguments.ValidateParsedArguments(@out, null);
             int ax = NDAxis.NormalizeUfuncSingleAxis(axis, array.ndim, "accumulate");
 

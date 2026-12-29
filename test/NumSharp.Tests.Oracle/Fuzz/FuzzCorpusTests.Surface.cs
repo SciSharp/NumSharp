@@ -34,6 +34,10 @@ namespace NumSharp.Tests.Fuzz
         [TestCategory("FuzzMatrix")]
         public void Surface() => RunCorpus("surface.jsonl");
 
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void TemporalReductions() => RunCorpus("temporal_reductions.jsonl");
+
         /// <summary>The carved gaps of <see cref="Surface"/>: fails while any of them still diverges from NumPy.</summary>
         [TestMethod]
         [TestCategory("OpenBugs")]

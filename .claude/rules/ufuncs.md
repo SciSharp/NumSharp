@@ -86,9 +86,15 @@ paths:
 - The four `reduceat` methods seed each segment with its first indexed element, then run the selected typed
   reduction across the rest. Decreasing and repeated starts select one element. The iterator remaps the
   segment-index axis independently of the source axis and handles casts, output aliases and writeback.
+- Temporal `maximum`, `minimum`, `fmax` and `fmin` implement `reduce`, `accumulate` and `reduceat`.
+  The first two propagate `NaT`; the latter two use the other operand when only one is `NaT`.
+  The same three methods of `add` sum `timedelta64` in the resolved unit, propagate `NaT` and raise
+  `OverflowError` on a sum outside the representable tick range. `multiply` refuses the temporal lanes.
+  A cast `reduce` output round-trips through its own descriptor at each iterator fill. Scans and
+  indexed reductions use a typed temporary when the output needs a cast. The element lanes are native
+  signed 64-bit counts, and the descriptors carry the temporal class, unit and multiplier.
 - Arithmetic and extrema reductions, scans and indexed reductions have native `complex64` loops.
-  The temporal lanes are unavailable to these reduction methods. Indexed reductions reject reference-backed
-  text loops.
+  Indexed reductions reject reference-backed text loops.
 - Explicit numeric extrema reductions require a numeric output. Arithmetic reductions with a mask or supplied
   initial value reject text outputs whose resolved loops need text conversion. Calls without these arguments
   retain the existing text output routes.

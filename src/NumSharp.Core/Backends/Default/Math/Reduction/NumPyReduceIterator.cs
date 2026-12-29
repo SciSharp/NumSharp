@@ -126,10 +126,11 @@ namespace NumSharp.Backends
         ///     is buffered).</param>
         /// <param name="inCast">True when the input's dtype is not the loop dtype (the input is buffered).</param>
         /// <param name="bufferSize">NumPy's maximum buffer size in elements (<see cref="np.getbufsize"/>).</param>
+        /// <param name="replaceOut">Allocate accumulator strides after the given out votes on axis order.</param>
         /// <returns>The iterator.</returns>
         /// <exception cref="ArgumentException"><paramref name="axisFlags"/> does not have one entry per input axis.</exception>
         internal static NumPyReduceIterator Build(Shape input, bool[] axisFlags, bool keepdims, Shape? outShape, Shape? maskShape,
-            bool outCast, bool inCast, long bufferSize)
+            bool outCast, bool inCast, long bufferSize, bool replaceOut = false)
         {
             int nd = input.NDim;
             if (axisFlags.Length != nd)
@@ -239,7 +240,7 @@ namespace NumSharp.Backends
             // npyiter_new_temp_array (an allocated out): strides assigned walking the iteration order innermost first, each
             // result axis taking the running stride, which grows by its length (a kept reduced axis is 1 long). Then
             // npyiter_replace_axisdata gives the operand those strides wherever its length is not 1.
-            if (!outShape.HasValue)
+            if (!outShape.HasValue || replaceOut)
             {
                 it.ResultStrides = new long[curr];
                 long stride = 1;
@@ -627,7 +628,7 @@ namespace NumSharp.Backends
         /// <exception cref="Exception">Whatever a conversion raises (a text that does not parse into the loop dtype), at the
         ///     fill NumPy's iterator raises it in; the fills before it are written back already.</exception>
         internal void Run<T>(byte* outBase, int outItemSize, Transfer outToLoop, Transfer loopToOut, byte* inBase, int inItemSize,
-            Transfer inToLoop, long skipFirst, in Loop<T> loop) where T : unmanaged
+            Transfer inToLoop, long skipFirst, in Loop<T> loop, byte* maskBase = null) where T : unmanaged
         {
             if (IterSize == 0)
                 return;
@@ -641,7 +642,7 @@ namespace NumSharp.Backends
             var fromLoopOut = Buffered[OpOut]
                 ? new Conversion(loopToOut ?? throw new ArgumentNullException(nameof(loopToOut)), tSz, outItemSize)
                 : null;
-            RunCore(outBase, outItemSize, toLoopOut, fromLoopOut, inBase, inItemSize, toLoopIn, null, skipFirst, loop);
+            RunCore(outBase, outItemSize, toLoopOut, fromLoopOut, inBase, inItemSize, toLoopIn, maskBase, skipFirst, loop);
         }
 
         /// <summary>
@@ -694,6 +695,7 @@ namespace NumSharp.Backends
                 // outer dimension is 0. Outside the reduce double loop NumPy passes no previous pointers: never reused.
                 long prevOffOut = long.MinValue;
                 bool outReusable = false;
+                OverflowError failure = null;
                 while (iterIndex < IterSize)
                 {
                     // npyiter_goto_iterindex: the fill's multi-index (innermost fastest).
@@ -775,9 +777,9 @@ namespace NumSharp.Backends
                         if (count > 0)
                         {
                             if (m == null)
-                                Call(loop, o, os, x, xsI, count);
+                                Call(loop, o, os, x, xsI, count, ref failure);
                             else
-                                CallMasked(loop, o, os, x, xsI, m, InnerStride[OpMask], count);
+                                CallMasked(loop, o, os, x, xsI, m, InnerStride[OpMask], count, ref failure);
                         }
                     }
 
@@ -787,6 +789,8 @@ namespace NumSharp.Backends
 
                     iterIndex += transfer;
                 }
+                if (failure is not null)
+                    throw failure;
             }
             finally
             {
@@ -826,12 +830,29 @@ namespace NumSharp.Backends
         /// <param name="xs">The input's stride in the call.</param>
         /// <param name="n">The element count (&gt;= 1).</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void Call<T>(in Loop<T> loop, T* o, long os, T* x, long xs, long n) where T : unmanaged
+        private static void Call<T>(in Loop<T> loop, T* o, long os, T* x, long xs, long n, ref OverflowError failure) where T : unmanaged
         {
-            if (os == 0)
+            if (loop.Reduce == null)
+                CallInPlace(loop, o, os, x, xs, n, ref failure);
+            else if (os == 0)
                 *o = loop.Reduce(*o, x, xs, n);
             else
                 loop.Binary(o, os, x, xs, n);
+        }
+
+        private static void CallInPlace<T>(in Loop<T> loop, T* o, long os, T* x, long xs, long n,
+            ref OverflowError failure) where T : unmanaged
+        {
+            try
+            {
+                loop.Binary(o, os, x, xs, n);
+            }
+            catch (OverflowError error)
+            {
+                // The legacy temporal loop stops this run, then the iterator
+                // writes back the fill and processes its remaining runs.
+                failure ??= error;
+            }
         }
 
         /// <summary>
@@ -847,13 +868,14 @@ namespace NumSharp.Backends
         /// <param name="m">The call's first mask byte.</param>
         /// <param name="ms">The mask's stride (bytes; 0 for a mask broadcast along the call).</param>
         /// <param name="n">The element count.</param>
-        private static void CallMasked<T>(in Loop<T> loop, T* o, long os, T* x, long xs, byte* m, long ms, long n) where T : unmanaged
+        private static void CallMasked<T>(in Loop<T> loop, T* o, long os, T* x, long xs, byte* m, long ms, long n,
+            ref OverflowError failure) where T : unmanaged
         {
             if (ms == 0)
             {
                 // One mask value for the whole call: one run or none.
                 if (*m != 0)
-                    Call(loop, o, os, x, xs, n);
+                    Call(loop, o, os, x, xs, n, ref failure);
                 return;
             }
 
@@ -882,7 +904,7 @@ namespace NumSharp.Backends
                     if (start == n)
                         return;
                     long end = ScanMask(m, start, n, selected: false);
-                    Call(loop, o + start * os, os, x + start * xs, xs, end - start);
+                    Call(loop, o + start * os, os, x + start * xs, xs, end - start, ref failure);
                     i = end;
                 }
 
@@ -897,7 +919,7 @@ namespace NumSharp.Backends
                 while (i < n && m[i * ms] != 0)
                     i++;
                 if (i > start)
-                    Call(loop, o + start * os, os, x + start * xs, xs, i - start);
+                    Call(loop, o + start * os, os, x + start * xs, xs, i - start, ref failure);
             }
         }
 
