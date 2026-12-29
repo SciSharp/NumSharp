@@ -106,15 +106,38 @@ namespace NumSharp.Backends
 
         private static void RejectUnsupportedReductionOperands(NDArray input, DType dtype, NDArray @out, string method)
         {
-            // The shared reduce and scan kernels do not yet implement complex64 arithmetic or input conversion.
-            if (input.typecode == NPTypeCode.Complex64 || dtype?.GetTypeCode() == NPTypeCode.Complex64 ||
-                @out?.typecode == NPTypeCode.Complex64)
-                throw new NotSupportedException($"ufunc.{method} does not support complex64 operands or dtype.");
             if (IsTemporal(input.dtype) || IsTemporal(dtype) || IsTemporal(@out?.dtype))
                 throw new NotSupportedException($"ufunc.{method} does not support datetime64 or timedelta64 operands or dtype.");
         }
 
         private static bool IsTemporal(DType dtype)
             => dtype?.GetTypeCode() is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64;
+
+        private static bool HasComplex64ReductionOperand(NDArray input, DType dtype, NDArray @out)
+            => input?.typecode == NPTypeCode.Complex64 || dtype?.GetTypeCode() == NPTypeCode.Complex64
+                || @out?.typecode == NPTypeCode.Complex64;
+
+        [NDAnchored]
+        private unsafe NDArray TryComplex64ArithmeticLine(NDArray input, int? axis, DType dtype, bool keepdims, bool multiply)
+        {
+            if (input.dtype != DType.Complex64 || dtype is not null && dtype != DType.Complex64 ||
+                input.size == 0 || !input.Storage.IsDataAligned)
+                return null;
+
+            // A vector, or all axes of a dense array, is one unbuffered NumPy loop call.
+            Shape shape = input.Shape;
+            bool vector = input.ndim == 1;
+            if (!vector && (axis.HasValue || !shape.IsContiguous && !shape.IsFContiguous))
+                return null;
+            ReductionArguments.CheckReduceAxis(input.ndim, axis);
+
+            Complex64 seed = multiply ? new Complex64(1f, 0f) : default;
+            NumPyReduceIterator.Loop<Complex64> loop = multiply ? NumPyComplex64Loops.Multiply() : NumPyComplex64Loops.Add();
+            Complex64 result = loop.Reduce(seed, (Complex64*)input.Address + shape.offset,
+                vector ? shape.strides[0] : 1, input.size);
+            NDArray output = NewFlatReductionResult(NPTypeCode.Complex64, input.ndim, keepdims);
+            *(Complex64*)output.Address = result;
+            return output.PyArray_Return();
+        }
     }
 }

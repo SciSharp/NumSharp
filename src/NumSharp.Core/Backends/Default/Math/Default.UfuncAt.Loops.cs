@@ -211,23 +211,11 @@ namespace NumSharp.Backends
             BinaryOp.Subtract => static (p, _, _, _) => *(Complex64*)p[2] = NDComplexMath.Subtract64(*(Complex64*)p[0], *(Complex64*)p[1]),
             BinaryOp.Multiply => static (p, _, _, _) => *(Complex64*)p[2] = NDComplexMath.Multiply64Scalar(*(Complex64*)p[0], *(Complex64*)p[1]),
             BinaryOp.Divide => static (p, _, _, _) => *(Complex64*)p[2] = NDComplexMath.Divide64(*(Complex64*)p[0], *(Complex64*)p[1]),
-            BinaryOp.Minimum => static (p, _, _, _) => *(Complex64*)p[2] = IndexedComplexExtremum(*(Complex64*)p[0], *(Complex64*)p[1], false, false),
-            BinaryOp.FMax => static (p, _, _, _) => *(Complex64*)p[2] = IndexedComplexExtremum(*(Complex64*)p[0], *(Complex64*)p[1], true, true),
-            BinaryOp.FMin => static (p, _, _, _) => *(Complex64*)p[2] = IndexedComplexExtremum(*(Complex64*)p[0], *(Complex64*)p[1], false, true),
+            BinaryOp.Minimum => static (p, _, _, _) => *(Complex64*)p[2] = NDComplexMath.Extremum64(*(Complex64*)p[0], *(Complex64*)p[1], false, false),
+            BinaryOp.FMax => static (p, _, _, _) => *(Complex64*)p[2] = NDComplexMath.Extremum64(*(Complex64*)p[0], *(Complex64*)p[1], true, true),
+            BinaryOp.FMin => static (p, _, _, _) => *(Complex64*)p[2] = NDComplexMath.Extremum64(*(Complex64*)p[0], *(Complex64*)p[1], false, true),
             _ => throw new ArgumentOutOfRangeException(nameof(op))
         };
-
-        private static Complex64 IndexedComplexExtremum(Complex64 a, Complex64 b, bool maximum, bool ignoreNaN)
-        {
-            bool aNan = float.IsNaN(a.Real) || float.IsNaN(a.Imaginary);
-            bool bNan = float.IsNaN(b.Real) || float.IsNaN(b.Imaginary);
-            if (aNan || bNan)
-                return (ignoreNaN ? bNan : aNan) ? a : b;
-            bool chooseA = maximum
-                ? a.Real > b.Real || a.Real == b.Real && a.Imaginary >= b.Imaginary
-                : a.Real < b.Real || a.Real == b.Real && a.Imaginary <= b.Imaginary;
-            return chooseA ? a : b;
-        }
 
         private static unsafe void RunIndexedAt(NDArray target, NDArray value, NDArray.PreparedIndex prepared,
             DType left, DType right, DType output, NDInnerLoopFunc kernel, BinaryOp binaryOp, UnaryOp? unaryOp)

@@ -78,6 +78,9 @@ namespace NumSharp.Backends
         private NDArray ReduceAMaxAlong(NDArray arr, int? axis_, bool keepdims, DType dtype, NDArray @out, object initial,
             NDArray @where)
         {
+            if (HasComplex64ReductionOperand(arr, dtype, @out) && !arr.Shape.IsEmpty)
+                return MaxMinNumPy(arr, axis_, @out, keepdims, initial, @where, MinMaxOp.Max, dtype);
+
             // NumPy's out= / initial= / where=: ufunc.reduce's keyword path, the reduction iterator and the seeded exact
             // engines (MaxMinNumPy), whose prologue checks the arguments in NumPy's order. A keyword-less call keeps the
             // route below. dtype= has no keyword route: the keyword path's loop is promote_types(out, arr).

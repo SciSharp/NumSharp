@@ -1128,10 +1128,30 @@ namespace NumSharp.Utilities
                 float.IsNaN(preferred.Imaginary) ? QuietNaNF(preferred.Imaginary) : a.Imaginary + b.Imaginary);
         }
 
+        // The scalar CFLOAT add uses the accumulator's NaN for the real component
+        // and the new operand's NaN for the imaginary component on win-x64.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Add64Scalar(Complex64 a, Complex64 b)
+            => new(float.IsNaN(a.Real) ? QuietNaNF(a.Real) : a.Real + b.Real,
+                float.IsNaN(b.Imaginary) ? QuietNaNF(b.Imaginary) : a.Imaginary + b.Imaginary);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Complex64 Subtract64(Complex64 a, Complex64 b)
             => new Complex64(float.IsNaN(a.Real) ? QuietNaNF(a.Real) : a.Real - b.Real,
                 float.IsNaN(a.Imaginary) ? QuietNaNF(a.Imaginary) : a.Imaginary - b.Imaginary);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Extremum64(Complex64 a, Complex64 b, bool maximum, bool ignoreNaN)
+        {
+            bool aNaN = float.IsNaN(a.Real) || float.IsNaN(a.Imaginary);
+            bool bNaN = float.IsNaN(b.Real) || float.IsNaN(b.Imaginary);
+            if (aNaN || bNaN)
+                return (ignoreNaN ? bNaN : aNaN) ? a : b;
+            bool keep = maximum
+                ? a.Real > b.Real || a.Real == b.Real && a.Imaginary >= b.Imaginary
+                : a.Real < b.Real || a.Real == b.Real && a.Imaginary <= b.Imaginary;
+            return keep ? a : b;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Complex64 Multiply64(Complex64 a, Complex64 b, bool crossProductFirst)
@@ -1163,20 +1183,25 @@ namespace NumSharp.Utilities
         internal static Complex64 Multiply64Scalar(Complex64 a, Complex64 b)
         {
             float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
-            // NumPy's MSVC AVX2 dispatch uses /fp:contract. Its scalar fallback contracts
-            // the other product in the imaginary component compared to simd_cmul_f32.
-            if (OperatingSystem.IsWindows() && Fma.IsSupported
-                && float.IsFinite(ar) && float.IsFinite(ai) && float.IsFinite(br) && float.IsFinite(bi))
+            // A NaN operand survives an invalid operation in the other product.
+            // The scalar MSVC loop gives br highest priority in both components.
+            if (float.IsNaN(br))
+                return RepeatedNaNF(br);
+            if (float.IsNaN(ar) || float.IsNaN(ai) || float.IsNaN(bi))
             {
-                return new Complex64(MathF.FusedMultiplyAdd(ar, br, -(ai * bi)),
-                    MathF.FusedMultiplyAdd(ai, br, ar * bi));
+                float realNaN = float.IsNaN(ar) ? ar : float.IsNaN(bi) ? bi : ai;
+                float imaginaryNaN = float.IsNaN(ai) ? ai : float.IsNaN(bi) ? bi : ar;
+                return new Complex64(QuietNaNF(realNaN), QuietNaNF(imaginaryNaN));
             }
-            float realProduct = float.IsNaN(br) ? QuietNaNF(br) : ar * br;
-            float realCross = float.IsNaN(bi) ? QuietNaNF(bi) : ai * bi;
-            float imagProduct = float.IsNaN(bi) ? QuietNaNF(bi) : ar * bi;
-            float imagCross = float.IsNaN(br) ? QuietNaNF(br) : ai * br;
-            return new Complex64(float.IsNaN(realProduct) ? realProduct : realProduct - realCross,
-                float.IsNaN(imagCross) ? imagCross : imagProduct + imagCross);
+            // The MSVC AVX2 scalar loop contracts a different imaginary product
+            // from SIMD. Keep the contraction for infinities as well as finite inputs.
+            if (OperatingSystem.IsWindows() && Fma.IsSupported)
+            {
+                float real = Fma.MultiplySubtractScalar(Vector128.CreateScalarUnsafe(ar), Vector128.CreateScalarUnsafe(br),
+                    Vector128.CreateScalarUnsafe(ai * bi)).ToScalar();
+                return new Complex64(real, MathF.FusedMultiplyAdd(ai, br, ar * bi));
+            }
+            return new Complex64(ar * br - ai * bi, ar * bi + ai * br);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

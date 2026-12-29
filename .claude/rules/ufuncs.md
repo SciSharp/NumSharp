@@ -78,15 +78,17 @@ paths:
   buffer fill.
 - The four `accumulate` methods default to axis 0 and take a scalar axis or a one-axis tuple. Add and multiply
   use the cumulative engines, including their small-integer and bool widening without dtype or out. With a
-  numeric `out`, the arithmetic engines copy from their completed scan. The extrema preserve the input dtype
-  unless loop resolution selects another one. An aligned, same-dtype extrema output that is disjoint from or
-  identical to the input is written directly. A partially overlapping output is written from a temporary.
+  numeric `out`, the arithmetic engines can copy from a completed scan. An aligned `complex64` output
+  in the loop dtype can receive the scan directly when it is disjoint from the input or aliases it element for
+  element and has no internal overlap. The extrema preserve the input dtype unless loop resolution selects another one. An aligned,
+  same-dtype extrema output that is disjoint from or identical to the input is written directly. A partially
+  overlapping output is written from a temporary.
 - The four `reduceat` methods seed each segment with its first indexed element, then run the selected typed
   reduction across the rest. Decreasing and repeated starts select one element. The iterator remaps the
   segment-index axis independently of the source axis and handles casts, output aliases and writeback.
-- The four `reduce` methods and arithmetic `accumulate` reject `complex64`, `datetime64` and `timedelta64`
-  operands and dtype requests. Indexed reductions reject loops on those lanes and reference-backed text loops.
-  `complex128` uses the existing typed arithmetic.
+- Arithmetic and extrema reductions, scans and indexed reductions have native `complex64` loops.
+  The temporal lanes are unavailable to these reduction methods. Indexed reductions reject reference-backed
+  text loops.
 - Explicit numeric extrema reductions require a numeric output. Arithmetic reductions with a mask or supplied
   initial value reject text outputs whose resolved loops need text conversion. Calls without these arguments
   retain the existing text output routes.

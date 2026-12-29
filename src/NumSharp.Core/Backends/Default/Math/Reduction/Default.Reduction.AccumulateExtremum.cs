@@ -118,6 +118,12 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: RunFloatingExtremumScan<float>(input, output, axis, maximum, ignoreNaN); break;
                 case NPTypeCode.Double: RunFloatingExtremumScan<double>(input, output, axis, maximum, ignoreNaN); break;
                 case NPTypeCode.Decimal: RunExtremumScan<decimal, DecimalMaxRule, DecimalMinRule>(input, output, axis, maximum); break;
+                case NPTypeCode.Complex64:
+                    if (ignoreNaN)
+                        RunExtremumScan<Complex64, Complex64FMaxRule, Complex64FMinRule>(input, output, axis, maximum);
+                    else
+                        RunExtremumScan<Complex64, Complex64MaxRule, Complex64MinRule>(input, output, axis, maximum);
+                    break;
                 case NPTypeCode.Complex:
                     if (ignoreNaN)
                         RunExtremumScan<Complex, ComplexFMaxRule, ComplexFMinRule>(input, output, axis, maximum);
@@ -147,9 +153,9 @@ namespace NumSharp.Backends
             where TMin : struct, ISequentialNanRule<T>
         {
             if (maximum)
-                NDAxisIter.ExecuteSameType<T, ExtremumScan<T, TMax>>(input, output, axis);
+                NDAxisIter.ExecuteSameType<T, SequentialScan<T, TMax>>(input, output, axis);
             else
-                NDAxisIter.ExecuteSameType<T, ExtremumScan<T, TMin>>(input, output, axis);
+                NDAxisIter.ExecuteSameType<T, SequentialScan<T, TMin>>(input, output, axis);
         }
 
         private readonly struct LaneScan<T, TLane> : ISequentialNanRule<T>
@@ -169,7 +175,7 @@ namespace NumSharp.Backends
             public static bool Fold(bool acc, bool next) => acc & next;
         }
 
-        private readonly struct ExtremumScan<T, TRule> : INDAxisSameTypeKernel<T>
+        private readonly struct SequentialScan<T, TRule> : INDAxisSameTypeKernel<T>
             where T : unmanaged
             where TRule : struct, ISequentialNanRule<T>
         {

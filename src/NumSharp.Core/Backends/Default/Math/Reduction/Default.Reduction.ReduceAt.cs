@@ -62,6 +62,12 @@ namespace NumSharp.Backends
                     BinaryOp.Maximum or BinaryOp.FMax => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMaxRule>().Reduce),
                     _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMinRule>().Reduce)
                 },
+                NPTypeCode.Complex64 => RunReduceAt(array, starts, ax, loop, @out, (operation switch
+                {
+                    BinaryOp.Add => NumPyComplex64Loops.Add(),
+                    BinaryOp.Multiply => NumPyComplex64Loops.Multiply(),
+                    _ => NumPyComplex64Loops.Extremum(ExtremumReductionOperation(operation))
+                }).Reduce),
                 NPTypeCode.Complex => operation switch
                 {
                     BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Complex().Reduce),

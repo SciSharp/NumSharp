@@ -118,6 +118,12 @@ namespace NumSharp.Backends
                 @where = null;
             if (initial is not null || @where is not null)
                 return AddMulNumPy(arr, axis_, keepdims, dtype, @out, initial, @where, multiply: false);
+            if (HasComplex64ReductionOperand(arr, dtype, @out) && !arr.Shape.IsEmpty)
+            {
+                if (@out is null && TryComplex64ArithmeticLine(arr, axis_, dtype, keepdims, multiply: false) is { } singleLine)
+                    return singleLine;
+                return AddMulNumPy(arr, axis_, keepdims, dtype, @out, null, null, multiply: false);
+            }
 
             // out=: add.reduce with an out operand (ReduceIntoOut) — the text routes into out, the reduce prologue on
             // (out, arr), the loop promote_types(out, arr) when dtype= is null (NumPy adds no NEP 50 widening once out is

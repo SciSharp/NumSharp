@@ -1940,6 +1940,9 @@ namespace NumSharp.Backends
                     }
 
                     break;
+                case NPTypeCode.Complex64:
+                    it.Run(o, oT, x, xT, m, loop, skip, NumPyComplex64Loops.Extremum(op));
+                    break;
                 case NPTypeCode.Complex:
                     switch (op)
                     {

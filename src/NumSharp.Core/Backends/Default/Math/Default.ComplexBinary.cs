@@ -120,6 +120,25 @@ namespace NumSharp.Backends
                 => NDComplexMath.Divide64(a, b);
         }
 
+        internal static unsafe void RunComplex64ReductionChunk(Complex64* output, long outputStride, Complex64* input,
+            long inputStride, long length, bool multiply)
+        {
+            if (!multiply && (outputStride != 1 || inputStride is not (0 or 1)))
+            {
+                for (long i = 0; i < length; i++)
+                    output[i * outputStride] = NDComplexMath.Add64Scalar(output[i * outputStride], input[i * inputStride]);
+                return;
+            }
+
+            void** pointers = stackalloc void*[3] { output, input, output };
+            long outputStep = outputStride * sizeof(Complex64);
+            long* strides = stackalloc long[3] { outputStep, inputStride * sizeof(Complex64), outputStep };
+            if (multiply)
+                RunComplex64Chunk<Complex64Multiply>(pointers, strides, length, null);
+            else
+                RunComplex64Chunk<Complex64Add>(pointers, strides, length, null);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunComplex64Chunk<TOp>(void** pointers, long* strides, long count, void* unused)
             where TOp : struct, IComplex64Binary

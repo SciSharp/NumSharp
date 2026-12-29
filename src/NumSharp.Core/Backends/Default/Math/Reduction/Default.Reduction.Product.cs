@@ -93,6 +93,12 @@ namespace NumSharp.Backends
                 @where = null;
             if (initial is not null || @where is not null)
                 return AddMulNumPy(arr, axis_, keepdims, dtype, @out, initial, @where, multiply: true);
+            if (HasComplex64ReductionOperand(arr, dtype, @out) && !arr.Shape.IsEmpty)
+            {
+                if (@out is null && TryComplex64ArithmeticLine(arr, axis_, dtype, keepdims, multiply: true) is { } singleLine)
+                    return singleLine;
+                return AddMulNumPy(arr, axis_, keepdims, dtype, @out, null, null, multiply: true);
+            }
 
             // out=: multiply.reduce with an out operand, whose checks and loop differ from the plain call's (the text routes
             // into out, the reduce prologue on (out, arr), promote_types(out, arr) as the loop). It computes the product

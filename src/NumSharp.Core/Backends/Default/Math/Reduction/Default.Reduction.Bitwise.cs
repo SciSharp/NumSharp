@@ -212,7 +212,7 @@ namespace NumSharp.Backends
                 return RunReduceAt(fold.Input, starts, fold.Axis, fold.Loop, fold.Output, NumPyMinMaxLoops.Seq<T, TRule>().Reduce);
             if (iterator is null)
             {
-                NDAxisIter.ExecuteSameType<T, ExtremumScan<T, TRule>>(fold.Input.Storage, fold.Output.Storage, fold.Axis);
+                NDAxisIter.ExecuteSameType<T, SequentialScan<T, TRule>>(fold.Input.Storage, fold.Output.Storage, fold.Axis);
                 return fold.Output;
             }
 

@@ -1568,6 +1568,7 @@ namespace NumSharp.Tests.Fuzz
             // and the 373 of SU6-SU9 / SU18 / SU19 when the port of NumPy's dragon4.c fixed them, 2026-10-18, with SU5's 4
             // found fixed by 287c3e2e; the port added the dragon4 section's 3,330 cases):
             ["surface.jsonl"] = 25000,     // 25,698 cases over 149 op keys
+            ["complex64_reductions.jsonl"] = 447,
             // The matrix tier (gen_matrix_oracle.py, 2026-10-09): numpy.matrix as NDMatrix. Delivered count (the 172
             // carved gaps of the array library below the class live in corpus/gaps/matrix_gaps.jsonl):
             ["matrix.jsonl"] = 25400,      // 26,822 cases over 87 op keys (26,761 at delivery): values, result class, memory facet, errors

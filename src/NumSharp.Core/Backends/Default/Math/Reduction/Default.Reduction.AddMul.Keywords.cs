@@ -163,6 +163,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: Unsafe.WriteUnaligned(ref slot[0], 1f); break;
                 case NPTypeCode.Double: Unsafe.WriteUnaligned(ref slot[0], 1d); break;
                 case NPTypeCode.Decimal: Unsafe.WriteUnaligned(ref slot[0], 1m); break;
+                case NPTypeCode.Complex64: Unsafe.WriteUnaligned(ref slot[0], new Complex64(1f, 0f)); break;
                 case NPTypeCode.Complex: Unsafe.WriteUnaligned(ref slot[0], System.Numerics.Complex.One); break;
                 default: throw new NotSupportedException($"multiply.reduce: dtype {loop} has no identity here.");
             }
@@ -325,6 +326,9 @@ namespace NumSharp.Backends
                 case NPTypeCode.Half:
                     if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Half());
                     else it.Run(o, oT, x, xT, m, loop, skip, NumPyAddLoops.Half());
+                    break;
+                case NPTypeCode.Complex64:
+                    it.Run(o, oT, x, xT, m, loop, skip, multiply ? NumPyComplex64Loops.Multiply() : NumPyComplex64Loops.Add());
                     break;
                 case NPTypeCode.Complex:
                     if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Complex());
