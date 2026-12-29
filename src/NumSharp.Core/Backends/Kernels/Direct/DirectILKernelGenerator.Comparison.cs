@@ -1624,6 +1624,24 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
+            if (comparisonType == NPTypeCode.Complex64)
+            {
+                if (op is ComparisonOp.Equal or ComparisonOp.NotEqual)
+                {
+                    string method = op == ComparisonOp.Equal ? "op_Equality" : "op_Inequality";
+                    il.EmitCall(OpCodes.Call, ScalarMethodCache.BinaryOp(typeof(Complex64), method), null);
+                    return;
+                }
+
+                LocalBuilder right = il.DeclareLocal(typeof(Complex64));
+                il.Emit(OpCodes.Stloc, right);
+                EmitConvertTo(il, NPTypeCode.Complex64, NPTypeCode.Complex);
+                il.Emit(OpCodes.Ldloc, right);
+                EmitConvertTo(il, NPTypeCode.Complex64, NPTypeCode.Complex);
+                EmitComplexComparison(il, op);
+                return;
+            }
+
             bool isUnsigned = IsUnsigned(comparisonType);
             bool isFloat = comparisonType == NPTypeCode.Single || comparisonType == NPTypeCode.Double;
 

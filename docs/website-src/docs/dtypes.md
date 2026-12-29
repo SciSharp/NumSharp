@@ -216,8 +216,10 @@ Use `.type` or an explicit `(Type)` cast only when a .NET API needs the CLR elem
 Use `NumSharp.Complex64` for two float32 components per element and `System.Numerics.Complex` for two float64
 components. A million `complex64` elements use 8 MB of element storage. `np.real` and `np.imag` return views
 of the two components, with the matching real dtype.
-Native-width loops cover addition, subtraction, multiplication, division and FFT. Support for other complex64
-operations varies by API.
+Native-width loops cover addition, subtraction, multiplication, division, magnitude, exponential, and FFT.
+Some unary operations evaluate each element using the complex128 scalar kernel before storing a complex64
+result. Fused multiplication over reversed views can round differently in the last bit from eager
+multiplication because the latter selects its loop using the input strides.
 
 ```csharp
 // These all resolve to Complex (complex128):

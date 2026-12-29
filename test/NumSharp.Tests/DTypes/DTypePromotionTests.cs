@@ -370,7 +370,7 @@ namespace NumSharp.Tests.DTypes
                      {
                          ("(int8, 300)", np.result_type(i8, 300), DType.SByte), ("(300, int8)", np.result_type(300, i8), DType.SByte),
                          ("(int8, 1.5)", np.result_type(i8, 1.5), DType.Double), ("(float32, 1.5)", np.result_type(f4, 1.5), DType.Single),
-                         ("(bool, 5)", np.result_type(flag, 5), DType.Int64), ("(float32, 1j)", np.result_type(f4, new Complex(0, 1)), DType.Complex),
+                         ("(bool, 5)", np.result_type(flag, 5), DType.Int64), ("(float32, 1j)", np.result_type(f4, new Complex(0, 1)), DType.Complex64),
                          ("(int8, 5, float32)", np.result_type(i8, 5, f4), DType.Single), ("(int8, 5, 1.5)", np.result_type(i8, 5, 1.5), DType.Double),
                          ("(5)", np.result_type(5), DType.Int64), ("(5, 6)", np.result_type(5, 6), DType.Int64),
                          ("(2**64 - 1)", np.result_type(ulong.MaxValue), DType.UInt64), ("(5, 2**64 - 1)", np.result_type(5, ulong.MaxValue), DType.Int64),

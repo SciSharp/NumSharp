@@ -23,8 +23,7 @@ namespace NumSharp.Tests.Math
             ("Half", () => (Half)2.5), ("float", () => 2.5f), ("double", () => 2.5), ("Complex", () => new Complex(1, 2)),
         };
 
-        /// <summary>The dtype of <c>np.multiply</c> over each pair, a row for the first number and a column for the second. NumPy has
-        ///     complex64 for a complex beside a float16 or a float32; NumSharp has one complex dtype.</summary>
+        /// <summary>The dtype of <c>np.multiply</c> over each pair of C# scalar types.</summary>
         private static readonly Dictionary<string, string> PairDtypes = new()
         {
             ["bool"] = "bool int8 uint8 int16 uint16 int64 uint32 int64 uint64 float16 float32 float64 complex128",
@@ -36,10 +35,10 @@ namespace NumSharp.Tests.Math
             ["uint"] = "uint32 int64 uint32 int64 uint32 uint32 uint32 uint32 uint64 float64 float64 float64 complex128",
             ["long"] = "int64 int8 uint8 int16 uint16 int64 uint32 int64 uint64 float16 float32 float64 complex128",
             ["ulong"] = "uint64 float64 uint64 float64 uint64 uint64 uint64 uint64 uint64 float64 float64 float64 complex128",
-            ["Half"] = "float16 float16 float16 float32 float32 float16 float64 float16 float64 float16 float32 float16 complex128",
+            ["Half"] = "float16 float16 float16 float32 float32 float16 float64 float16 float64 float16 float32 float16 complex64",
             ["float"] = "float32 float32 float32 float32 float32 float32 float64 float32 float64 float32 float32 float32 complex128",
             ["double"] = "float64 float64 float64 float64 float64 float64 float64 float64 float64 float16 float32 float64 complex128",
-            ["Complex"] = "complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128",
+            ["Complex"] = "complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex128 complex64 complex128 complex128 complex128",
         };
 
         /// <summary>The dtype of each ufunc over one number, in the order of <see cref="Numbers"/>; <c>-</c> where NumPy has no loop.</summary>
@@ -115,7 +114,8 @@ namespace NumSharp.Tests.Math
                 {
                     var (second, x2) = Numbers[i];
                     np.multiply(x1(), x2()).dtype.ToString().Should().Be(expected[i], "{0} * {1}", first, second);
-                    np.maximum(x1(), x2()).dtype.ToString().Should().Be(expected[i], "np.maximum of {0} and {1}", first, second);
+                    string maximumType = expected[i] == "complex64" ? "complex128" : expected[i];
+                    np.maximum(x1(), x2()).dtype.ToString().Should().Be(maximumType, "np.maximum of {0} and {1}", first, second);
                 }
             }
         }

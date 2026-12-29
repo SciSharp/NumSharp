@@ -714,6 +714,45 @@ namespace NumSharp.Utilities
             return ExpSpecial(z.Real, z.Imaginary);
         }
 
+        internal static Complex64 Conjugate64(Complex64 value) => new(value.Real, -value.Imaginary);
+
+        internal static Complex64 Negate64(Complex64 value) => new(-value.Real, -value.Imaginary);
+
+        internal static float Angle64(Complex64 value) => MathF.Atan2(value.Imaginary, value.Real);
+
+        internal static Complex64 Exp64(Complex64 value)
+        {
+            float real = value.Real;
+            float imaginary = value.Imaginary;
+            if (!float.IsFinite(real) || !float.IsFinite(imaginary))
+                return (Complex64)ExpSpecial(real, imaginary);
+
+            float cosine = MathF.Cos(imaginary);
+            float sine = MathF.Sin(imaginary);
+            // Scale the complex exponential in the range where the real exponential would overflow
+            // before multiplication by a small sine or cosine (NumPy's _npy_scaled_cexpf).
+            // The Windows wheel uses UCRT cexpf and retains the direct product on overflow.
+            if (!OperatingSystem.IsWindows() && real is >= 88.722839f and <= 192.69492f)
+            {
+                const int exponent = 235;
+                float scaled = MathF.Exp(real - exponent * 0.6931471805599453f);
+                return new Complex64(ScaleExpComponent(scaled, cosine, exponent), ScaleExpComponent(scaled, sine, exponent));
+            }
+
+            float magnitude = MathF.Exp(real);
+            if (UseGlibc && imaginary == 0f)
+                return new Complex64(magnitude, imaginary);
+            return new Complex64(magnitude * cosine, magnitude * sine);
+        }
+
+        private static float ScaleExpComponent(float scaled, float component, int exponent)
+        {
+            if (component == 0f)
+                return component;
+            int shift = MathF.ILogB(component);
+            return MathF.ScaleB(scaled * MathF.ScaleB(component, -shift), exponent + shift);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static Complex ExpSpecial(double x, double y)
         {
@@ -1080,6 +1119,19 @@ namespace NumSharp.Utilities
                 Math.FusedMultiplyAdd(ar, br, -(ai * bi)),
                 Math.FusedMultiplyAdd(ar, bi, ai * br));
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Add64(Complex64 a, Complex64 b, bool preferRightNaN)
+        {
+            Complex64 preferred = preferRightNaN ? b : a;
+            return new Complex64(float.IsNaN(preferred.Real) ? QuietNaNF(preferred.Real) : a.Real + b.Real,
+                float.IsNaN(preferred.Imaginary) ? QuietNaNF(preferred.Imaginary) : a.Imaginary + b.Imaginary);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Subtract64(Complex64 a, Complex64 b)
+            => new Complex64(float.IsNaN(a.Real) ? QuietNaNF(a.Real) : a.Real - b.Real,
+                float.IsNaN(a.Imaginary) ? QuietNaNF(a.Imaginary) : a.Imaginary - b.Imaginary);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Complex64 Multiply64(Complex64 a, Complex64 b, bool crossProductFirst)

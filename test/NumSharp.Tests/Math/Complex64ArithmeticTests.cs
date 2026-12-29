@@ -1,11 +1,71 @@
 using System;
 using System.Numerics;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Math
 {
     [TestClass]
     public class Complex64ArithmeticTests
     {
+        [TestMethod]
+        public void ExponentialPreservesComplex64AndHandlesSignedZeroAndNonfiniteComponents()
+        {
+            using NDArray input = np.array(new[]
+            {
+                new Complex64(0f, -0f), new Complex64(1f, 2f),
+                new Complex64(float.PositiveInfinity, 0f), new Complex64(-101f, 0f),
+            });
+            using NDArray result = np.exp(input);
+            Assert.AreSame(DType.Complex64, result.dtype);
+            Complex64 zero = result.GetAtIndex<Complex64>(0);
+            Assert.AreEqual(1f, zero.Real);
+            Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(zero.Imaginary));
+            Complex64 finite = result.GetAtIndex<Complex64>(1);
+            Assert.AreEqual(-1.1312044f, finite.Real, 0.0000005f);
+            Assert.AreEqual(2.4717267f, finite.Imaginary, 0.000001f);
+            Assert.AreEqual(new Complex64(float.PositiveInfinity, 0f), result.GetAtIndex<Complex64>(2));
+            Assert.AreEqual(10, BitConverter.SingleToInt32Bits(result.GetAtIndex<Complex64>(3).Real));
+
+            using NDArray output = np.full(4, new Complex64(-1f, -1f), dtype: DType.Complex64);
+            using NDArray mask = np.array(new[] { true, false, true, true });
+            using NDArray reversed = input["::-1"];
+            Assert.AreSame(output, np.exp(reversed, @out: output, where: mask));
+            Assert.AreEqual(new Complex64(-1f, -1f), output.GetAtIndex<Complex64>(1));
+            Assert.AreEqual(finite, output.GetAtIndex<Complex64>(2));
+        }
+
+        [TestMethod]
+        public void FusedAndEagerUnaryOperationsKeepThePromotedWidth()
+        {
+            using NDArray input = np.array(new[] { 0f, 1f });
+            NDExpr promoted = NDExpr.Input(0) + Complex.ImaginaryOne;
+            NDArray[] operands = { input };
+
+            using NDArray magnitude = np.evaluate(NDExpr.Abs(promoted), operands);
+            using NDArray real = np.evaluate(NDExpr.Real(promoted), operands);
+            using NDArray imag = np.evaluate(NDExpr.Imag(promoted), operands);
+            using NDArray angle = np.evaluate(NDExpr.Angle(promoted), operands);
+            Assert.AreSame(DType.Single, magnitude.dtype);
+            Assert.AreSame(DType.Single, real.dtype);
+            Assert.AreSame(DType.Single, imag.dtype);
+            Assert.AreSame(DType.Single, angle.dtype);
+            Assert.AreEqual(1f, magnitude.GetAtIndex<float>(0));
+            Assert.AreEqual(1.4142135f, magnitude.GetAtIndex<float>(1), 0.0000002f);
+            CollectionAssert.AreEqual(new[] { 0f, 1f }, real.ToArray<float>());
+            CollectionAssert.AreEqual(new[] { 1f, 1f }, imag.ToArray<float>());
+            Assert.AreEqual(1.5707964f, angle.GetAtIndex<float>(0), 0.0000002f);
+            Assert.AreEqual(0.7853982f, angle.GetAtIndex<float>(1), 0.0000002f);
+
+            using NDArray actual = np.evaluate(NDExpr.Sin(promoted), operands);
+            using NDArray complex = np.evaluate(promoted, operands);
+            using NDArray eager = np.sin(complex);
+            Assert.AreSame(DType.Complex64, actual.dtype);
+            Assert.AreSame(DType.Complex64, eager.dtype);
+            CollectionAssert.AreEqual(eager.tobytes(), actual.tobytes());
+            Assert.AreEqual(1.2984576f, actual.GetAtIndex<Complex64>(1).Real, 0.0000003f);
+            Assert.AreEqual(0.6349639f, actual.GetAtIndex<Complex64>(1).Imaginary, 0.0000003f);
+        }
+
         [TestMethod]
         public void WeakComplexUsesTheFloat32OperandWidth()
         {

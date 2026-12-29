@@ -278,6 +278,9 @@ namespace NumSharp.Backends.Iteration
             if (a == b)
                 return a;
 
+            if (a == NPTypeCode.Complex64 || b == NPTypeCode.Complex64)
+                return DTypePromotion.PromoteTypes(a, b);
+
             // bool is the weakest kind: promotes to the other operand.
             if (a == NPTypeCode.Boolean) return b;
             if (b == NPTypeCode.Boolean) return a;
@@ -359,13 +362,11 @@ namespace NumSharp.Backends.Iteration
                 case NDExprWeak.Int:
                     return strong == NPTypeCode.Boolean ? NPTypeCode.Int64 : strong;
                 case NDExprWeak.Float:
-                    if (IsFloatKind(strong) || strong == NPTypeCode.Decimal || strong == NPTypeCode.Complex)
+                    if (IsFloatKind(strong) || strong is NPTypeCode.Decimal or NPTypeCode.Complex or NPTypeCode.Complex64)
                         return strong;
                     return NPTypeCode.Double; // bool / any integer + float literal → f64
                 default:
-                    // A Python complex forces the complex kind; NumSharp has ONE complex width, so
-                    // f4+1j lands on Complex where NumPy narrows to complex64 (width-only divergence).
-                    return NPTypeCode.Complex;
+                    return strong == NPTypeCode.Complex64 ? strong : NPTypeCode.Complex;
             }
         }
 
@@ -396,6 +397,21 @@ namespace NumSharp.Backends.Iteration
             var weak = l.IsWeak ? l : r;
             var strong = l.IsWeak ? r.Code : l.Code;
             return np._FindCommonArrayScalarType(strong, weak.Own);
+        }
+
+        internal static NPTypeCode NarrowWeakComplex(in NDExprTypeInfo left, in NDExprTypeInfo right,
+            NPTypeCode common, bool numbersArePythonScalars = false)
+        {
+            if (common != NPTypeCode.Complex)
+                return common;
+
+            NDExprTypeInfo weak = left.Own == NPTypeCode.Complex ? left : right;
+            NDExprTypeInfo other = left.Own == NPTypeCode.Complex ? right : left;
+            if (!weak.IsWeak || weak.Own != NPTypeCode.Complex)
+                return common;
+
+            return other.Own == NPTypeCode.Half || other.Own == NPTypeCode.Single && !numbersArePythonScalars
+                ? NPTypeCode.Complex64 : common;
         }
 
         /// <summary>Whether an operand takes its dtype from the other one alone, as <see cref="NDArray.WeakOperands"/> tells it of the
@@ -495,7 +511,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         internal static NPTypeCode UnaryFloatResult(NPTypeCode input)
         {
-            if (input == NPTypeCode.Decimal || input == NPTypeCode.Complex || IsFloatKind(input))
+            if (input is NPTypeCode.Decimal or NPTypeCode.Complex or NPTypeCode.Complex64 || IsFloatKind(input))
                 return input;
             return FloatTier(input);
         }
@@ -1021,7 +1037,9 @@ namespace NumSharp.Backends.Iteration
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
             var rt = _right.InferType(inputTypes, nodeTypes);
-            var common = NDExprTypeRules.PromoteUfunc(lt, rt);
+            NPTypeCode common = NDExprTypeRules.PromoteUfunc(lt, rt);
+            if (_op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide)
+                common = NDExprTypeRules.NarrowWeakComplex(lt, rt, common, numbersArePythonScalars: lt.IsNumber && rt.IsNumber);
             bool intish = common == NPTypeCode.Boolean || NDExprTypeRules.IsIntegerKind(common);
 
             NPTypeCode result = _op switch
@@ -1227,11 +1245,11 @@ namespace NumSharp.Backends.Iteration
             var ct = _child.InferType(inputTypes, nodeTypes);
             var childType = ct.Own;
 
+            bool complex = childType is NPTypeCode.Complex or NPTypeCode.Complex64;
             NPTypeCode result;
-            if (_op == UnaryOp.Abs && childType == NPTypeCode.Complex)
+            if (_op == UnaryOp.Abs && complex)
             {
-                // np.absolute's complex loop is D->d: |z| is a float64 magnitude (probed 2.4.2).
-                result = NPTypeCode.Double;
+                result = childType == NPTypeCode.Complex64 ? NPTypeCode.Single : NPTypeCode.Double;
             }
             else if (_op == UnaryOp.Fabs || _op == UnaryOp.Spacing)
             {
@@ -1242,7 +1260,7 @@ namespace NumSharp.Backends.Iteration
                 // IsFloatPromoting below, which PRESERVES complex (sqrt(complex) → complex).
                 // Every no-loop refusal below is NumPy's plain TypeError (probed 2.5.4), as the library's own np.*
                 // function raises it; the fused nodes raised NotSupportedException.
-                if (childType == NPTypeCode.Complex)
+                if (complex)
                     throw new TypeError(
                         $"ufunc '{(_op == UnaryOp.Fabs ? "fabs" : "spacing")}' not supported for the input types, " +
                         "and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''");
@@ -1252,7 +1270,7 @@ namespace NumSharp.Backends.Iteration
             {
                 // np.signbit — bool result at every REAL dtype (signed-int two's-complement MSB;
                 // unsigned/bool/char always False; float raw sign bit). COMPLEX has NO loop.
-                if (childType == NPTypeCode.Complex)
+                if (complex)
                     throw new TypeError(
                         "ufunc 'signbit' not supported for the input types, and the inputs could not be safely " +
                         "coerced to any supported types according to the casting rule ''safe''");
@@ -1263,9 +1281,9 @@ namespace NumSharp.Backends.Iteration
                 // np.isposinf / np.isneginf are FUNCTIONS (not ufuncs): bool result at every real dtype
                 // (integers all-False), and a COMPLEX input raises the AMBIGUITY TypeError — a DIFFERENT
                 // message from the ufunc no-loop family (auto-skipped by the oracle; unit-test-pinned).
-                if (childType == NPTypeCode.Complex)
+                if (complex)
                     throw new TypeError(
-                        "This operation is not supported for complex128 values because it would be ambiguous.");
+                        $"This operation is not supported for {childType.AsNumpyDtypeName()} values because it would be ambiguous.");
                 result = NPTypeCode.Boolean;
             }
             else if (_op == UnaryOp.BitwiseCount)
@@ -1279,7 +1297,7 @@ namespace NumSharp.Backends.Iteration
                         "safely coerced to any supported types according to the casting rule ''safe''");
                 result = NPTypeCode.Byte;
             }
-            else if (childType == NPTypeCode.Complex && RealOnlyName(_op) is { } ufunc)
+            else if (complex && RealOnlyName(_op) is { } ufunc)
             {
                 // Typing let a complex child through to the emitter, whose NotSupportedException ("Unary operation
                 // Floor not supported for Complex") was the only report; NumPy raises its coercion TypeError, and so
@@ -1294,7 +1312,12 @@ namespace NumSharp.Backends.Iteration
                 // child extracts a float64 lane; every REAL dtype is PRESERVED (real→identity,
                 // imag→zeros, both keep the input dtype — probed 2.4.2). They are NOT float-promoting
                 // (an int child stays int), which is why they cannot ride IsFloatPromoting below.
-                result = childType == NPTypeCode.Complex ? NPTypeCode.Double : childType;
+                result = childType switch
+                {
+                    NPTypeCode.Complex64 => NPTypeCode.Single,
+                    NPTypeCode.Complex => NPTypeCode.Double,
+                    _ => childType,
+                };
             }
             else if (_op == UnaryOp.Angle)
             {
@@ -1302,7 +1325,12 @@ namespace NumSharp.Backends.Iteration
                 // per-dtype float tier of arctan2(0, x) (bool/int32+/f64→f64, int8/uint8/f16→f16,
                 // int16/uint16/char/f32→f32), reusing np.angle's OWN table (DefaultEngine.AngleRealTier) so the fused node and the
                 // library function resolve the dtype identically. Char rides uint16→float32; Decimal→f64.
-                result = childType == NPTypeCode.Complex ? NPTypeCode.Double : DefaultEngine.AngleRealTier(childType);
+                result = childType switch
+                {
+                    NPTypeCode.Complex64 => NPTypeCode.Single,
+                    NPTypeCode.Complex => NPTypeCode.Double,
+                    _ => DefaultEngine.AngleRealTier(childType),
+                };
             }
             else if (IsFloatPromoting(_op))
             {
@@ -1453,7 +1481,9 @@ namespace NumSharp.Backends.Iteration
 
             var at = _a.InferType(inputTypes, nodeTypes);
             var bt = _b.InferType(inputTypes, nodeTypes);
-            var common = _dtype == NPTypeCode.Empty ? NDExprTypeRules.PromoteMixed(at, bt) : _dtype;
+            NPTypeCode common = _dtype == NPTypeCode.Empty
+                ? NDExprTypeRules.NarrowWeakComplex(at, bt, NDExprTypeRules.PromoteMixed(at, bt), at.IsNumber && bt.IsNumber)
+                : _dtype;
 
             ResolveChild(_a, at, common, nodeTypes);
             ResolveChild(_b, bt, common, nodeTypes);

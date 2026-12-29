@@ -97,18 +97,13 @@ namespace NumSharp.Backends
         private readonly struct Complex64Add : IComplex64Binary
         {
             public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool preferRightNaN)
-            {
-                Complex64 preferred = preferRightNaN ? b : a;
-                return new(float.IsNaN(preferred.Real) ? NDComplexMath.QuietNaNF(preferred.Real) : a.Real + b.Real,
-                    float.IsNaN(preferred.Imaginary) ? NDComplexMath.QuietNaNF(preferred.Imaginary) : a.Imaginary + b.Imaginary);
-            }
+                => NDComplexMath.Add64(a, b, preferRightNaN);
         }
 
         private readonly struct Complex64Subtract : IComplex64Binary
         {
             public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool preferRightNaN)
-                => new(float.IsNaN(a.Real) ? NDComplexMath.QuietNaNF(a.Real) : a.Real - b.Real,
-                    float.IsNaN(a.Imaginary) ? NDComplexMath.QuietNaNF(a.Imaginary) : a.Imaginary - b.Imaginary);
+                => NDComplexMath.Subtract64(a, b);
         }
 
         private readonly struct Complex64Multiply : IComplex64Binary

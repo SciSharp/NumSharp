@@ -1139,6 +1139,9 @@ namespace NumSharp.Backends.Kernels
                 case NPTypeCode.Complex:
                     il.Emit(OpCodes.Ldobj, typeof(System.Numerics.Complex));
                     break;
+                case NPTypeCode.Complex64:
+                    il.Emit(OpCodes.Ldobj, typeof(Complex64));
+                    break;
                 default:
                     throw new NotSupportedException($"Type {type} not supported for ldind");
             }
@@ -1184,6 +1187,9 @@ namespace NumSharp.Backends.Kernels
                 case NPTypeCode.Complex:
                     il.Emit(OpCodes.Stobj, typeof(System.Numerics.Complex));
                     break;
+                case NPTypeCode.Complex64:
+                    il.Emit(OpCodes.Stobj, typeof(Complex64));
+                    break;
                 default:
                     throw new NotSupportedException($"Type {type} not supported for stind");
             }
@@ -1204,6 +1210,26 @@ namespace NumSharp.Backends.Kernels
         {
             if (from == to)
                 return; // No conversion needed
+
+            if (from == NPTypeCode.Complex64)
+            {
+                il.EmitCall(OpCodes.Call, typeof(Complex64).GetMethod("op_Implicit", new[] { typeof(Complex64) }), null);
+                EmitConvertTo(il, NPTypeCode.Complex, to);
+                return;
+            }
+
+            if (to == NPTypeCode.Complex64)
+            {
+                if (from == NPTypeCode.Complex)
+                {
+                    il.EmitCall(OpCodes.Call, typeof(Complex64).GetMethod("op_Explicit", new[] { typeof(System.Numerics.Complex) }), null);
+                    return;
+                }
+                EmitConvertTo(il, from, NPTypeCode.Single);
+                il.Emit(OpCodes.Ldc_R4, 0f);
+                il.Emit(OpCodes.Newobj, typeof(Complex64).GetConstructor(new[] { typeof(float), typeof(float) }));
+                return;
+            }
 
             // A Boolean's numeric value is exactly 0 or 1 — never its raw storage byte. A bool buffer
             // can legally hold non-0/1 bytes (np.frombuffer is a zero-copy VIEW, like NumPy; interop
