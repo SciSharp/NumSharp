@@ -17,13 +17,16 @@ namespace NumSharp
                     result = projected;
                     return true;
                 }
-                if (IsStructuredScalar && field.RecordLayout is null)
+                if (IsStructuredScalar && field.RecordLayout is null && field.SubarrayLayout is null)
                 {
                     result = ReadStructuredScalarField(field, offset);
                     return true;
                 }
-                NDArray fieldView = new NDArray(Storage.GetFieldAliasDescr(field, offset)) { TensorEngine = TensorEngine };
-                fieldView.IsStructuredScalar = IsStructuredScalar;
+                UnmanagedStorage fieldStorage = Storage.GetFieldAliasDescr(field, offset);
+                bool keepMapping = field.SubarrayLayout is not null && fieldStorage.Shape.size != 0 &&
+                    this is NDMemmap { HasMapping: true };
+                NDArray fieldView = WrapStorageView(fieldStorage, subok: keepMapping);
+                fieldView.IsStructuredScalar = IsStructuredScalar && field.SubarrayLayout is null;
                 result = fieldView;
                 return true;
             }

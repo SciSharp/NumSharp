@@ -272,7 +272,7 @@ namespace NumSharp
         /// of <c>'=' '|' '&lt;' '&gt;'</c>.</exception>
         internal DType(DTypeMeta meta, char byteorder, DatetimeMetaData? datetime, int itemsize, char typeChar,
             VStringParameters vstring = null, IReadOnlyDictionary<string, object> metadata = null,
-            StructuredDTypeLayout structured = null)
+            StructuredDTypeLayout structured = null, SubarrayDTypeLayout subarray = null)
         {
             Meta = meta ?? throw new ArgumentNullException(nameof(meta));
             if (meta._abstract)
@@ -299,7 +299,8 @@ namespace NumSharp
             }
             else if (meta is VoidDTypeMeta)
             {
-                if (itemsize < 0 || (structured is not null && structured.ItemSize != itemsize) || typeChar != 'V')
+                if (itemsize < 0 || (structured is not null && structured.ItemSize != itemsize)
+                    || (subarray is { ItemSize: > 0 } && subarray.ItemSize != itemsize) || typeChar != 'V')
                     throw new ArgumentException("The void dtype item size must agree with its fields.", nameof(itemsize));
             }
             else if (itemsize != meta.ItemSize || typeChar != meta.TypeChar)
@@ -310,6 +311,7 @@ namespace NumSharp
             _datetime = datetime;
             _metadata = metadata;
             RecordLayout = structured;
+            SubarrayLayout = subarray;
             _typeChar = typeChar;
             this.type = meta.type;
             this.typecode = meta.TypeCode;
@@ -513,7 +515,7 @@ namespace NumSharp
         public NPY_TYPES type_num => (NPY_TYPES)Meta.type_num;
 
         /// <summary>The required alignment (bytes) of this data-type (<c>dtype.alignment</c>).</summary>
-        public int alignment => RecordLayout?.Alignment ?? Meta.Alignment;
+        public int alignment => RecordLayout?.Alignment ?? SubarrayLayout?.BaseType.alignment ?? Meta.Alignment;
 
         /// <summary>The instance parameters of a <c>datetime64</c>/<c>timedelta64</c> descriptor (NumPy's <c>c_metadata</c>); null for every other class.</summary>
         public DatetimeMetaData? DatetimeMetadata => _datetime;
@@ -538,10 +540,14 @@ namespace NumSharp
             }
         }
 
-        /// <summary>The field names and their array-interface typestrings, with unnamed entries for padding.</summary>
+        /// <summary>
+        /// The field names and their typestrings, with unnamed entries for padding. The array-interface form returned
+        /// by <c>np.lib.format.dtype_to_descr</c> also represents nested fields and subarray dimensions.
+        /// </summary>
         public IReadOnlyList<(string name, string typestr)> descr => RecordLayout?.DescribeFlat() ?? new[] { ("", str) };
 
         internal StructuredDTypeLayout RecordLayout { get; }
+        internal SubarrayDTypeLayout SubarrayLayout { get; }
 
         /// <summary>
         ///     <c>dtype.isbuiltin</c>: 1 for the canonical instance of a builtin class, 2 for a user-defined class (the
@@ -567,7 +573,7 @@ namespace NumSharp
         ///     <c>dtype.flags</c>: the item flags (NumPy's <c>NPY_ITEM_REFCOUNT | NPY_NEEDS_INIT | …</c>) — 107 for
         ///     <c>StringDType</c>, 8 (<c>NPY_NEEDS_INIT</c>) for <c>U</c>, 0 otherwise (<see cref="DTypeMeta.ItemFlags"/>).
         /// </summary>
-        public int flags => RecordLayout?.Flags ?? Meta.ItemFlags;
+        public int flags => RecordLayout?.Flags ?? SubarrayLayout?.BaseType.flags ?? Meta.ItemFlags;
 
         /// <summary>
         ///     <c>dtype.metadata</c>: the user metadata attached with <c>np.dtype(..., metadata=...)</c>, or null when none
@@ -587,17 +593,17 @@ namespace NumSharp
         /// </summary>
         public bool isalignedstruct => RecordLayout?.Aligned ?? false;
 
-        /// <summary><c>dtype.shape</c>: the sub-array shape — always empty (no sub-array dtypes).</summary>
-        public int[] shape => Array.Empty<int>();
+        /// <summary>The dimensions of a subarray descriptor, or an empty array.</summary>
+        public int[] shape => SubarrayLayout?.CopyDimensions() ?? Array.Empty<int>();
 
-        /// <summary><c>dtype.ndim</c>: the sub-array rank — always 0.</summary>
-        public int ndim => 0;
+        /// <summary>The rank of a subarray descriptor.</summary>
+        public int ndim => SubarrayLayout is { } subarray ? subarray.Dimensions.Length : 0;
 
-        /// <summary><c>dtype.base</c>: the base of a sub-array dtype — this descriptor itself.</summary>
-        public DType @base => this;
+        /// <summary>The immediate base descriptor of a subarray, or this descriptor.</summary>
+        public DType @base => SubarrayLayout?.BaseType ?? this;
 
-        /// <summary><c>dtype.subdtype</c>: always null (no sub-array dtypes).</summary>
-        public (DType, int[])? subdtype => null;
+        /// <summary>The base descriptor and dimensions of a subarray, or null.</summary>
+        public (DType, int[])? subdtype => SubarrayLayout is { } subarray ? (subarray.BaseType, subarray.CopyDimensions()) : null;
 
         /// <summary><c>dtype.fields</c>: the field descriptors and their byte offsets, keyed by name or title.</summary>
         public IReadOnlyDictionary<string, (DType, int)> fields => RecordLayout?.Fields;
@@ -909,7 +915,8 @@ namespace NumSharp
             if (ReferenceEquals(mine, theirs))
             {
                 if (mine is VoidDTypeMeta)
-                    return StructuredDTypeLayout.AreEqual(RecordLayout, other.RecordLayout);
+                    return StructuredDTypeLayout.AreEqual(RecordLayout, other.RecordLayout)
+                        && SubarrayDTypeLayout.AreEqual(SubarrayLayout, other.SubarrayLayout);
                 return CanonicalByteOrder == other.CanonicalByteOrder && Nullable.Equals(_datetime, other._datetime)
                        && VStringParameters.AreEqual(_vstring, other._vstring);
             }
@@ -998,7 +1005,7 @@ namespace NumSharp
         /// </remarks>
         public override int GetHashCode()
             => _vstring != null ? HashCode.Combine(Meta.type_num, _vstring.Hash())
-                : Meta is VoidDTypeMeta ? HashCode.Combine(Meta.type_num, itemsize, RecordLayout?.Hash())
+                : Meta is VoidDTypeMeta ? HashCode.Combine(Meta.type_num, itemsize, RecordLayout?.Hash(), SubarrayLayout?.Hash())
                 : Meta is StringDTypeMeta ? HashCode.Combine(Meta.type_num, CanonicalByteOrder, itemsize)
                 : Meta is LegacyBuiltinDTypeMeta { IsNumPyNumeric: true } ? HashCode.Combine(kind, itemsize, CanonicalByteOrder)
                 : HashCode.Combine(Meta.type_num, CanonicalByteOrder);
@@ -1089,7 +1096,8 @@ namespace NumSharp
         /// </summary>
         /// <returns>The <c>str()</c> text.</returns>
         public override string ToString()
-            => RecordLayout?.Format(repr: false) ?? (_vstring != null ? _vstring.Repr() : (!isnative || kind == 'U' || kind == 'S' || kind == 'V') ? str : name);
+            => SubarrayLayout is { } subarray ? PyLiteral.Repr(subarray.Construction())
+                : RecordLayout?.Format(repr: false) ?? (_vstring != null ? _vstring.Repr() : (!isnative || kind == 'U' || kind == 'S' || kind == 'V') ? str : name);
 
         /// <summary>
         ///     <paramref name="repr"/> false: <c>str(dtype)</c>. <paramref name="repr"/> true: NumPy's <c>repr(dtype)</c> —
@@ -1115,6 +1123,8 @@ namespace NumSharp
         {
             if (RecordLayout is not null)
                 return RecordLayout.Format(repr: true);
+            if (SubarrayLayout is { } subarray)
+                return PyLiteral.Repr(subarray.Construction());
             if (kind == 'V')
                 return itemsize == 0 ? "'V'" : "'V" + itemsize.ToString(CultureInfo.InvariantCulture) + "'";
             if (kind == 'b')
@@ -1148,7 +1158,7 @@ namespace NumSharp
         ///     <c>&gt;U5</c> and <c>np.dtype('c').newbyteorder()</c> still reports <c>char == 'c'</c>; a <c>StringDType</c>
         ///     descriptor keeps its parameters.</returns>
         /// <exception cref="ArgumentException"><paramref name="newByteOrder"/> is not one of <c>'=' '|' '&lt;' '&gt;'</c>.</exception>
-        internal DType WithByteOrder(char newByteOrder) => new DType(Meta, newByteOrder, _datetime, itemsize, _typeChar, _vstring, _metadata, RecordLayout);
+        internal DType WithByteOrder(char newByteOrder) => new DType(Meta, newByteOrder, _datetime, itemsize, _typeChar, _vstring, _metadata, RecordLayout, SubarrayLayout);
 
         /// <summary>
         ///     A copy of this descriptor (NumPy's <c>PyArray_DescrNew</c>, what <c>np.dtype(d, copy=True)</c> makes of a
@@ -1156,7 +1166,7 @@ namespace NumSharp
         ///     a fresh object.
         /// </summary>
         /// <returns>A fresh descriptor equal to this one, reporting <c>isbuiltin == 0</c> for a builtin class.</returns>
-        public DType Copy() => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, _metadata, RecordLayout);
+        public DType Copy() => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, _metadata, RecordLayout, SubarrayLayout);
 
         /// <summary>
         ///     A copy of this descriptor carrying <paramref name="metadata"/> instead of its own — the step of NumPy's
@@ -1165,7 +1175,7 @@ namespace NumSharp
         /// <param name="metadata">The complete metadata to carry (an immutable dictionary the caller built), or null.</param>
         /// <returns>A fresh descriptor.</returns>
         internal DType WithMetadata(IReadOnlyDictionary<string, object> metadata)
-            => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, metadata, RecordLayout);
+            => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, metadata, RecordLayout, SubarrayLayout);
 
         /// <summary>
         ///     Return a new dtype with a different byte order — NumPy's <c>dtype.newbyteorder</c>
@@ -1262,6 +1272,9 @@ namespace NumSharp
             if (RecordLayout is not null)
                 return new DType(Meta, NPY_IGNORE, null, itemsize, _typeChar, metadata: _metadata,
                     structured: RecordLayout.NewByteOrder(newendian));
+            if (SubarrayLayout is { } subarray)
+                return new DType(Meta, NPY_IGNORE, null, itemsize, _typeChar, metadata: _metadata,
+                    subarray: new SubarrayDTypeLayout(subarray.BaseType.NewByteorder(newendian), subarray.Dimensions));
             char endian = byteorder;
             if (endian != NPY_IGNORE)
             {

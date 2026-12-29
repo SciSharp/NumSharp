@@ -172,8 +172,7 @@ namespace NumSharp
                 if (padding != 0)
                     fields.Add(new PyTuple([string.Empty, VoidTypeString(padding)]));
                 object name = field.Title is null ? field.Name : new PyTuple([field.Title, field.Name]);
-                object format = field.DType.RecordLayout is { } nested ? nested.ArrayProtocolDescr() : field.DType.str;
-                fields.Add(new PyTuple([name, format]));
+                fields.Add(FieldTuple(name, field.DType, arrayProtocol: true));
                 end = field.Offset + field.DType.itemsize;
             }
             if (end != ItemSize)
@@ -202,11 +201,10 @@ namespace NumSharp
             bool hasTitles = false;
             foreach (Field field in _ordered)
             {
-                object format = field.DType.RecordLayout is { } nested ? nested.Construction() : FieldTypeString(field.DType);
                 if (asDictionary)
                 {
                     entries.Add(field.Name);
-                    formats.Add(format);
+                    formats.Add(FieldFormat(field.DType, arrayProtocol: false));
                     offsets.Add((long)field.Offset);
                     titles.Add(field.Title);
                     hasTitles |= field.Title is not null;
@@ -214,7 +212,7 @@ namespace NumSharp
                 else
                 {
                     object name = field.Title is null ? field.Name : new PyTuple([field.Title, field.Name]);
-                    entries.Add(new PyTuple([name, format]));
+                    entries.Add(FieldTuple(name, field.DType, arrayProtocol: false));
                 }
             }
             if (!asDictionary)
@@ -233,6 +231,20 @@ namespace NumSharp
             return dictionary;
         }
 
+        private static PyTuple FieldTuple(object name, DType dtype, bool arrayProtocol)
+            => dtype.SubarrayLayout is { } subarray
+                ? new PyTuple([name, FieldFormat(subarray.BaseType, arrayProtocol), subarray.ShapeTuple()])
+                : new PyTuple([name, FieldFormat(dtype, arrayProtocol)]);
+
+        internal static object FieldFormat(DType dtype, bool arrayProtocol)
+        {
+            if (dtype.SubarrayLayout is { } subarray)
+                return subarray.Construction(arrayProtocol);
+            if (dtype.RecordLayout is { } nested)
+                return arrayProtocol ? nested.ArrayProtocolDescr() : nested.Construction();
+            return arrayProtocol ? dtype.str : FieldTypeString(dtype);
+        }
+
         private static int GetPadding(int offset, int end)
             => offset >= end ? offset - end : throw new ValueError("dtype.descr is not defined for types with overlapping or out-of-order fields");
 
@@ -240,6 +252,8 @@ namespace NumSharp
 
         private static string FieldTypeString(DType dtype)
         {
+            if (dtype.kind == 'b')
+                return "?";
             string typestr = dtype.str;
             if (dtype.itemsize == 0)
                 typestr = typestr[..^1];

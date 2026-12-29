@@ -189,6 +189,14 @@ namespace NumSharp.Backends
             if (offset > oldSize - newSize)
                 throw new ValueError("new type plus offset is larger than original type");
 
+            bool subarrayField = descr.SubarrayLayout is not null;
+            int outerRank = _shape.NDim;
+            long[] dims = _shape.dimensions;
+            if (subarrayField)
+            {
+                dims = SubarrayDTypeLayout.ExpandDimensions(dims, descr, out descr);
+                newSize = descr.itemsize;
+            }
             bool stringField = descr.Meta is StringDTypeMeta;
             bool voidField = descr.Meta is VoidDTypeMeta;
             if (voidField && newSize == 0)
@@ -203,18 +211,35 @@ namespace NumSharp.Backends
                     "every access; NumSharp stores every array in host order and has no big-endian view.");
 
             NPTypeCode fieldCode = descr.GetTypeCode();
-            var dims = _shape.dimensions;
             int ndim = dims.Length;
+            bool emptyField = _shape.size == 0 || InternalArray == null;
+            long[] newStrides = subarrayField ? new long[ndim] : null;
+            if (subarrayField)
+            {
+                AllocationGuard.CheckDimensions(dims, newSize);
+                long stride = 1;
+                for (int axis = ndim - 1; axis >= outerRank; axis--)
+                {
+                    newStrides[axis] = stride;
+                    long length = dims[axis];
+                    emptyField |= length == 0;
+                    stride *= Math.Max(1, length);
+                }
+                for (int axis = 0; axis < outerRank; axis++)
+                    newStrides[axis] = FieldStride(axis, dims[axis], newSize, descr, emptyField);
+            }
 
             // Empty array: no bytes to alias - an empty storage of the field dtype with the same dims that is still a VIEW
             // of this one (the numeric path's answer, EmptyFieldView; NumPy's empty view addresses nothing either).
-            if (_shape.size == 0 || InternalArray == null)
+            if (emptyField)
             {
-                var emptyShape = ndim == 0 ? Shape.NewScalar() : new Shape(dims, 'C', copy: false);
+                Shape emptyShape = subarrayField ? new Shape(dims, newStrides, 0, 0)
+                    : ndim == 0 ? Shape.NewScalar() : new Shape(dims, 'C', copy: false);
                 IArraySlice emptySlice = voidField ? VoidArraySlice.Allocate(descr, emptyShape.size, false)
                     : stringField ? StringArraySlice.Allocate(descr, emptyShape.size, false)
                         : ArraySlice.Allocate(fieldCode, emptyShape.size, false);
                 UnmanagedStorage empty = EmptyFieldView(emptySlice, emptyShape);
+                empty.WriteProtected = WriteProtected;
                 empty.SetLaneDescr(descr);
                 return empty;
             }
@@ -222,17 +247,11 @@ namespace NumSharp.Backends
             // Element strides (old dtype) -> field strides with the BYTE stride kept. An axis longer than 1 whose byte
             // stride is not a whole number of field items cannot be expressed in NumSharp's element strides; a length-1
             // axis is only read at index 0, so its stride is free (the truncated quotient is as good as any).
-            var oldStrides = _shape.strides;
-            var newStrides = new long[ndim];
-            for (int i = 0; i < ndim; i++)
+            if (!subarrayField)
             {
-                long byteStride = oldStrides[i] * oldSize;
-                if (dims[i] > 1 && byteStride % newSize != 0)
-                    throw new NotSupportedException(
-                        string.Create(CultureInfo.InvariantCulture, $"getfield {descr.ToString(true)} of a {Descr.ToString(true)} array: the byte stride {byteStride} of axis " +
-                        $"{i} is not a multiple of the field size {newSize}. NumSharp stores strides in whole elements, so it ") +
-                        "cannot lay out this view (NumPy keeps byte strides).");
-                newStrides[i] = byteStride / newSize;
+                newStrides = new long[ndim];
+                for (int axis = 0; axis < ndim; axis++)
+                    newStrides[axis] = FieldStride(axis, dims[axis], newSize, descr, empty: false);
             }
 
             // Byte position of element [0,...,0] from the buffer base; its remainder modulo the field size goes into the
@@ -251,10 +270,7 @@ namespace NumSharp.Backends
 
             // The alias counts its references on THIS storage's block: disposing the owner while the field view lives
             // does not free the buffer under it. A string field is the span's bytes read as items of its descriptor.
-            IArraySlice newSlice = voidField
-                ? new VoidArraySlice(ArraySlice.WrapShared<byte>(wrapBase, newBufferCount * newSize, InternalArray), descr, newBufferCount)
-                : stringField ? new StringArraySlice(ArraySlice.WrapShared<byte>(wrapBase, newBufferCount * newSize, InternalArray), descr)
-                    : ArraySlice.WrapShared(fieldCode, wrapBase, newBufferCount, InternalArray);
+            IArraySlice newSlice = WrapFieldSlice(descr, wrapBase, newBufferCount, InternalArray);
             var r2 = new UnmanagedStorage();
             r2._shape = newShape;
             r2._typecode = fieldCode;
@@ -267,6 +283,28 @@ namespace NumSharp.Backends
             r2.OnReshaped(); // a view never owns its buffer (NumPy: base != NULL implies !OWNDATA)
             r2.Engine = Engine;
             return r2;
+        }
+
+        internal static unsafe IArraySlice WrapFieldSlice(DType descr, byte* address, long count, IArraySlice owner)
+        {
+            long bytes = count * descr.itemsize;
+            return descr.Meta switch
+            {
+                VoidDTypeMeta => new VoidArraySlice(ArraySlice.WrapShared<byte>(address, bytes, owner), descr, count),
+                StringDTypeMeta => new StringArraySlice(ArraySlice.WrapShared<byte>(address, bytes, owner), descr),
+                _ => ArraySlice.WrapShared(descr.GetTypeCode(), address, count, owner),
+            };
+        }
+
+        private long FieldStride(int axis, long length, int fieldSize, DType field, bool empty)
+        {
+            long byteStride = _shape.strides[axis] * DTypeSize;
+            if (!empty && length > 1 && byteStride % fieldSize != 0)
+                throw new NotSupportedException(
+                    string.Create(CultureInfo.InvariantCulture, $"getfield {field.ToString(true)} of a {Descr.ToString(true)} array: the byte stride {byteStride} of axis " +
+                    $"{axis} is not a multiple of the field size {fieldSize}. NumSharp stores strides in whole elements, so it ") +
+                    "cannot lay out this view (NumPy keeps byte strides).");
+            return byteStride / fieldSize;
         }
 
         /// <summary>

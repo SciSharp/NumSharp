@@ -1608,6 +1608,7 @@ namespace NumSharp.Backends
         ///     NumPy's <see cref="ArrayMemoryError"/>).</exception>
         private unsafe void AllocateChecked(Shape shape, DType dtype, bool fillZeros, bool overwriteAll)
         {
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             var typeCode = dtype.GetTypeCode(); // throws the descriptive "no storage yet" for a descriptor-only class
             if (typeCode == NPTypeCode.Void)
             {

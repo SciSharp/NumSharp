@@ -695,6 +695,10 @@ namespace NumSharp
             IReadOnlyDictionary<string, object> metadata = null)
             => ApplyDescrKeywords(DTypeRegistry.Void.Descr(new StructuredDTypeLayout(fields, align, itemsize)), copy: false, metadata);
 
+        /// <summary>Build a fixed-shape subarray descriptor over an element dtype.</summary>
+        public static DType dtype(DType dtype, ReadOnlySpan<long> shape)
+            => DTypeRegistry.Void.Subarray(dtype ?? DefaultTypeDescr, shape);
+
         /// <summary>The parse half of <see cref="dtype(string, bool, bool, IReadOnlyDictionary{string, object})"/> — NumPy's <c>_convert_from_str</c>.</summary>
         /// <param name="dtype">The dtype string.</param>
         /// <returns>The parsed descriptor (the shared singleton for a native builtin).</returns>

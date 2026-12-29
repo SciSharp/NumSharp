@@ -40,6 +40,9 @@ namespace NumSharp
         ///     <c>np.zeros(s, 'F')</c>'s <c>'F'</c> as the DTYPE (complex64), so write <c>order: 'F'</c>.</para>
         /// </remarks>
         public static NDArray zeros(Shape shape, DType dtype = null, char order = 'C', string device = null)
-            => new NDArray(dtype ?? DType.Double, CreationLayout(shape, order, device), true);
+        {
+            Shape layout = CreationLayout(shape, order, device, ref dtype);
+            return new NDArray(dtype ?? DType.Double, layout, true);
+        }
     }
 }

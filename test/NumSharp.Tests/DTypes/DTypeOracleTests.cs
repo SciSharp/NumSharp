@@ -760,17 +760,15 @@ namespace NumSharp.Tests.DTypes
                 }
 
                 string cls = numpy.GetProperty("cls").GetString();
-                if (cls == "VoidDType")
+                if (cls == "VoidDType" && error != null)
                 {
                     string expected = numpy.GetProperty("repr").GetString();
-                    if (expected.StartsWith("dtype((", StringComparison.Ordinal) || expected.Contains(", (", StringComparison.Ordinal)
-                        && System.Text.RegularExpressions.Regex.IsMatch(expected, @", \(\d"))
-                    {
-                        if (error is not NotSupportedException && !(error is TypeError && DTypeRegistry.CLongDoubleSize != 16
-                                && NamesLinuxLongDoubleWidth(error.Message)))
-                            problems.Add($"{id}: expected an unsupported subarray descriptor, got {(error is null ? d.ToString(true) : ErrorText(error))}");
+                    // A subarray still needs a representable base dtype.
+                    if (expected.StartsWith("dtype((", StringComparison.Ordinal) &&
+                        (error is TypeError && DTypeRegistry.CLongDoubleSize != 16 && NamesLinuxLongDoubleWidth(error.Message)
+                            || error is NotSupportedException && (expected.Contains("'O'", StringComparison.Ordinal)
+                                || expected.Contains("f16'", StringComparison.Ordinal) || expected.Contains("c32'", StringComparison.Ordinal))))
                         continue;
-                    }
                 }
                 if (AbsentClasses.ContainsKey(cls))
                 {

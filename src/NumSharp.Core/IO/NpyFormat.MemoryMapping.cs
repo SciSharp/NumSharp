@@ -141,6 +141,7 @@ namespace NumSharp.IO
 
         private static DtypeInfo ResolveMappableDtype(DType dtype)
         {
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             if (dtype.Meta.TypeCode == NPTypeCode.Char)
                 throw new NotSupportedException("The CLR Char dtype cannot be memory-mapped. Use a NumPy string dtype.");
 

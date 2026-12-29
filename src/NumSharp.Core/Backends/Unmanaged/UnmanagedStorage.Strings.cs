@@ -468,6 +468,7 @@ namespace NumSharp.Backends
         {
             if (descr is null)
                 throw new ArgumentNullException(nameof(descr));
+            SubarrayDTypeLayout.RequireElementDescriptor(descr);
             var meta = descr.Meta;
             bool toString = meta is StringDTypeMeta;
             bool toVoid = meta is VoidDTypeMeta;

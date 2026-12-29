@@ -55,7 +55,9 @@ lifts it.
 | Char | `<U1` | WRITES `<U1` (2-byte UTF-16 widened to 4-byte UCS-4; non-BMP rejected); a `<U1` file reads back as a `U1` string array |
 | Decimal | — | `NotSupportedException`: no NumPy dtype (cast to Double) |
 
-- Fixed-width records and opaque void descriptors round-trip. Object arrays other than a `T` array's pickle, subarray dtypes, and unsupported extended precision are rejected. Zero-width `<U0` and `|S0` parse as NumPy descriptors before the unsupported-storage check.
+- Fixed-width records, their subarray fields, and opaque void descriptors round-trip. Subarray fields use NumPy's
+  `(name, format, shape)` entry. Object arrays other than a `T` array's pickle and unsupported extended precision are
+  rejected. Zero-width `<U0` and `|S0` parse as NumPy descriptors before the unsupported-storage check.
 - `.npy` / `.npz` hold a `T` array as NumPy's pickle: NumPy writes the header `'descr': '|O'` and
   `pickle.dump(array, protocol=4)`, and `IO/NpyPickle.cs` writes the same bytes and reads them back, for a `T` array ONLY
   (NumSharp has no general unpickler).

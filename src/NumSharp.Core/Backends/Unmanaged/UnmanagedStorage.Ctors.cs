@@ -753,6 +753,7 @@ namespace NumSharp.Backends
         {
             // NPY_DEFAULT_TYPE. A descriptor without storage fails here, before a buffer is pinned.
             dtype ??= NumSharp.DType.Double;
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             NPTypeCode typeCode = dtype.GetTypeCode();
 
             // An unsized descriptor (NumPy's PyDataType_ISUNSIZED: an item size of 0; in NumSharp only the S and U classes'

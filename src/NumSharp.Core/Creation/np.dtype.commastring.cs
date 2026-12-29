@@ -538,7 +538,8 @@ namespace NumSharp
                 // PyArray_DESCR_REPLACE + elsize: a fresh copy of the unsized descriptor with the new size, byte order and
                 // metadata kept ('2>U' is '>U2'). NumSharp's unsized classes are the two string classes.
                 if (type.Descr != null)
-                    return new CommaDescr(new DType(type.Descr.Meta, type.Descr.byteorder, null, itemsize, type.Descr.Meta.TypeChar, null, type.Descr.metadata));
+                    return new CommaDescr(new DType(type.Descr.Meta, type.Descr.byteorder, null, itemsize, type.Descr.Meta.TypeChar, null,
+                        type.Descr.metadata, subarray: type.Descr.SubarrayLayout));
                 return new CommaDescr(itemsize, type.HasFields, type.Kind);
             }
 
@@ -551,12 +552,8 @@ namespace NumSharp
             if (shape.Length == 0 && val.IsTuple)
                 return type;
 
-            // NumPy 2.5's arraydescr_new_from_subarray: a subarray dtype is never attached to an array, so a base with
-            // per-instance state (a finalize slot: StringDType) could never be finalized — refused by the DType class's
-            // tp_name, right after the shape converted and before the dimensions are validated ('134217728T' included).
-            // NumPy 2.4 built the subarray.
-            if (type.Descr?.Meta is VStringDTypeMeta)
-                throw new TypeError("numpy.dtypes.StringDType is not currently supported within subarray dtypes.");
+            if (type.Descr is not null)
+                return new CommaDescr(DTypeRegistry.Void.Subarray(type.Descr, shape));
 
             /* validate and set shape */
             foreach (long dim in shape)

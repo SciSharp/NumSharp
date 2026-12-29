@@ -1194,6 +1194,7 @@ namespace NumSharp
             // PyArray_OrderConverter runs while NumPy parses the arguments: an invalid order raises before any element is
             // converted (a value the dtype refuses would otherwise be reported first).
             OrderResolver.ResolveBufferOrder(order);
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             // Text values (string elements, an object array holding text, or a string dtype over object / byte[][] data)
             // build a fixed-width S/U array: NumPy's discovery of the class and the longest value, then setitem per element.
             if (Backends.UnmanagedStorage.IsTextInput(array, dtype))

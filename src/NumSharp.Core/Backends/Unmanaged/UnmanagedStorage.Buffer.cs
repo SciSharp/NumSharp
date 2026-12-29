@@ -104,7 +104,7 @@ namespace NumSharp.Backends
             // array_frombuffer: no dtype given is NPY_DEFAULT_TYPE.
             dtype ??= NumSharp.DType.Double;
             // PyArray_FromBuffer's descriptor checks come before it asks for the buffer.
-            ThrowIfReferenceDType(dtype);
+            ValidateBufferDescriptor(dtype);
             if (dtype.itemsize == 0)
                 throw new ValueError(FromBufferUnsizedText);
 
@@ -191,7 +191,7 @@ namespace NumSharp.Backends
         internal static unsafe NDArray FromBufferPointer(byte* address, long byteLength, DType dtype, long count, long offset, Action dispose)
         {
             dtype ??= NumSharp.DType.Double;
-            ThrowIfReferenceDType(dtype);
+            ValidateBufferDescriptor(dtype);
             if (dtype.itemsize == 0)
                 throw new ValueError(FromBufferUnsizedText);
             if (address == null)
@@ -257,7 +257,7 @@ namespace NumSharp.Backends
         internal static unsafe NDArray FromBufferSpan(ReadOnlySpan<byte> buffer, DType dtype, long count, long offset)
         {
             dtype ??= NumSharp.DType.Double;
-            ThrowIfReferenceDType(dtype);
+            ValidateBufferDescriptor(dtype);
             if (dtype.itemsize == 0)
                 throw new ValueError(FromBufferUnsizedText);
 
@@ -298,10 +298,11 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="dtype">The requested descriptor (null is the default float64).</param>
         /// <exception cref="ValueError">NumPy's <c>cannot create an OBJECT array from memory buffer</c>.</exception>
-        private static void ThrowIfReferenceDType(DType dtype)
+        private static void ValidateBufferDescriptor(DType dtype)
         {
             if (dtype is not null && dtype.Meta.HasReferences)
                 throw new ValueError("cannot create an OBJECT array from memory buffer");
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
         }
     }
 }

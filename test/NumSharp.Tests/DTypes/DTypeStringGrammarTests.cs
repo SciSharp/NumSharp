@@ -182,9 +182,7 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void UnsupportedNumPyTypes_StillRaise()
         {
-            // The fixed-width string spellings (S, S10, U, U32, c, str, bytes_) parse since the string dtypes
-            // Object and subarray descriptors have no storage in this build.
-            foreach (string s in new[] { "O", "object", "3f8", "(2,3)f8" })
+            foreach (string s in new[] { "O", "object" })
             {
                 Action act = () => np.dtype(s);
                 act.Should().Throw<NotSupportedException>(s);
@@ -310,7 +308,7 @@ namespace NumSharp.Tests.DTypes
         ///     Parentheses outside a comma string are no sub-array to NumPy: <c>'(2)f8'</c>, <c>'( )f8'</c> and
         ///     <c>'f8()'</c> are "not understood". A leading empty tuple, also after a byte-order character, IS a comma
         ///     string (<c>_check_for_commastring</c>): <c>(type, ())</c> is the type itself, so <c>'()f8'</c> is the float64
-        ///     singleton and <c>'&gt;()i4'</c> a big-endian int32, while <c>'(2,)f8'</c> is a sub-array NumSharp refuses.
+        ///     singleton and <c>'&gt;()i4'</c> a big-endian int32, while <c>'(2,)f8'</c> builds a subarray.
         /// </summary>
         [TestMethod]
         public void Parentheses_FollowNumPysCommaStringTest()
@@ -323,8 +321,7 @@ namespace NumSharp.Tests.DTypes
             np.dtype("()f8").Should().BeSameAs(DType.Double);
             np.dtype("<()f8").Should().BeSameAs(DType.Double);
             np.dtype(">()i4").ToString(true).Should().Be("dtype('>i4')");
-            Action subArray = () => np.dtype("(2,)f8");
-            subArray.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype '(2,)f8' (a sub-array dtype) is not supported by NumSharp");
+            np.dtype("(2,)f8").Should().Be(np.dtype(DType.Double, [2]));
         }
 
         /// <summary>
@@ -361,14 +358,14 @@ namespace NumSharp.Tests.DTypes
         }
 
         /// <summary>
-        ///     A comma string's sub-array shape is validated as NumPy validates it before NumSharp refuses the sub-array:
+        ///     A comma string's subarray shape is validated as NumPy validates it:
         ///     C int dimensions, the byte size in a C int (left to right in <c>npy_intp</c>, so a 0 after an overflow comes
         ///     too late), at most 64 dimensions, and nothing past <c>npy_intp</c>. A <c>StringDType</c> base is NumPy 2.5's
         ///     TypeError (<c>arraydescr_new_from_subarray</c>), raised once the shape converts and before its dimensions are
         ///     validated, so only the converter's own refusals still beat it. Texts from NumPy 2.5.4.
         /// </summary>
         [TestMethod]
-        public void CommaString_SubArrayShapes_AreCheckedBeforeTheRefusal()
+        public void CommaString_SubarrayShapesAreChecked()
         {
             ExpectValueError("3000000000f8", "invalid shape in fixed-type tuple: dimension does not fit into a C int.");
             ExpectValueError("(0,3000000000)f8", "invalid shape in fixed-type tuple: dimension does not fit into a C int.");
@@ -378,19 +375,30 @@ namespace NumSharp.Tests.DTypes
             ExpectValueError("300000000f8", "invalid shape in fixed-type tuple: dtype size in bytes must fit into a C int.");
             ExpectValueError("(2147483647,2147483647,2147483647,0)f8", "invalid shape in fixed-type tuple: dtype size in bytes must fit into a C int.");
             // NumPy 2.4.2 built StringDType sub-arrays, so '134217728T' failed the byte-size check; NumPy 2.5 refuses the
-            // base first, whatever the dimensions, and NumSharp has no sub-array to refuse after it.
+            // base first, whatever the dimensions.
             const string noStringSubarray = "numpy.dtypes.StringDType is not currently supported within subarray dtypes.";
             foreach (var s in new[] { "134217728T", "2T", "(2,)T", "1T", "0T", "3000000000T", "(65536,65536)T", "2,T", "T,2T" })
                 ExpectTypeError(s, noStringSubarray);
             ExpectValueError("99999999999999999999T", "invalid shape in fixed-type tuple.");
             ExpectValueError("(" + string.Join(",", Enumerable.Repeat("1", 65)) + ")T", "invalid shape in fixed-type tuple.");
-            // A dtype NumSharp lacks still has NumPy's item size: complex64 is 8 bytes.
+            // A shape beyond the byte-size limit fails for a complex64 base too.
             ExpectValueError("300000000F", "invalid shape in fixed-type tuple: dtype size in bytes must fit into a C int.");
 
-            foreach (var s in new[] { "268435455f8", "(2147483647,2,0)f8", "(" + string.Join(",", Enumerable.Repeat("1", 64)) + ")f8", "2c", "2>3f8", "2,3f8", "2 ,f8" })
+            (string Spec, int Bytes, int Rank)[] supported =
+            [
+                ("268435455f8", 2147483640, 1),
+                ("(2147483647,2,0)f8", 0, 3),
+                ("(" + string.Join(",", Enumerable.Repeat("1", 64)) + ")f8", 8, 64),
+                ("2c", 2, 1),
+                ("2>3f8", 48, 1),
+                ("2,3f8", 48, 2),
+                ("2 ,f8", 16, 1),
+            ];
+            foreach ((string spec, int bytes, int rank) in supported)
             {
-                Action act = () => np.dtype(s);
-                act.Should().Throw<NotSupportedException>().WithMessage("*(a sub-array dtype) is not supported by NumSharp", s);
+                DType parsed = np.dtype(spec);
+                parsed.itemsize.Should().Be(bytes, spec);
+                parsed.ndim.Should().Be(rank, spec);
             }
         }
 
@@ -410,8 +418,7 @@ namespace NumSharp.Tests.DTypes
             foreach (string s in new[] { "i4,", "i4,<", "i4, " })
                 np.dtype(s).names.Should().Equal("f0");
             np.dtype("U,S").names.Should().Equal("f0", "f1");
-            Action subarrayField = () => np.dtype("2f8,i4");
-            subarrayField.Should().Throw<NotSupportedException>().WithMessage("*(a structured dtype) is not supported by NumSharp");
+            np.dtype("2f8,i4").__getitem__("f0").Should().Be(np.dtype(DType.Double, [2]));
 
             ExpectValueError("f8,x y", "format number 2 of \"f8,x y\" is not recognized");
             ExpectValueError("f8,​i4", "format number 2 of \"f8,​i4\" is not recognized");

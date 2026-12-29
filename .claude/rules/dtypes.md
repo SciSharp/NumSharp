@@ -30,6 +30,14 @@ and the `dtype_text` tier. The string classes' storage and computation: `strings
   (`DatetimeMetadata`, a string class's width, `StringDType`'s `VStringParameters`), with NumPy's surface:
   `num`/`kind`/`char`/`itemsize`/`alignment`/`name`/`str`/`descr`/`isbuiltin`/`isnative`/`hasobject`/`flags`/
   `newbyteorder`; `ToString()` = `str(dtype)`, `ToString(true)` = `repr(dtype)`.
+- A fixed-shape field uses a void descriptor with a base dtype and immutable dimensions. For example,
+  `np.dtype(DType.Single, [3])` builds the descriptor for a `float32[3]` field. Selecting the field keeps each record's byte
+  strides, appends the subarray dimensions with C-order strides, and shares storage with the records. For each nontrivial
+  record axis, the byte stride must be a whole multiple of the base element size. Non-native numeric base dtypes keep
+  their byte order in the record and follow the existing non-native field-view restriction.
+  `np.empty`, `np.zeros`, `np.ones` and `np.full` expand positive-width standalone subarray descriptors before allocating.
+  NumSharp supports zero-width subarrays as fields. The raw storage constructors, view casts and raw buffer or mapping
+  entry points require an already-expanded element dtype.
 - `NPTypeCode` is the storage/kernel discriminator: every storage class exposes it as `Meta.TypeCode` and kernels
   dispatch on it. Several classes can share one lane: the three string classes share `NPTypeCode.String`, and each
   lane-sharing C-type class shares its owner's lane, so a lane names no ONE class - tell classes apart by the
@@ -148,8 +156,8 @@ A port of `_convert_from_str`:
 - a comma string (a top-level comma, a leading digit or a leading `()`) is NumPy's `_commastring` +
   `_convert_from_tuple` / `_convert_from_list` (`Creation/np.dtype.commastring.cs`): `(type, ())` is the type itself
   (`'()f8'` is the float64 singleton), a count sizes an unsized class (`'5U'` is a fresh `<U5`, `'2>U'` `>U2`, `'0U'` a
-  fresh `U0`). Several fields produce a packed structured descriptor. A nontrivial field subshape raises
-  `NotSupportedException` with `NumPy dtype '3f8' (a sub-array dtype) is not supported by NumSharp`. NumPy's errors keep their type, text and ORDER:
+  fresh `U0`). Several fields produce a packed structured descriptor. A repeat over a sized dtype creates
+  a fixed-shape subarray (`'3f8'` or `'(2,3)i4'`). NumPy's errors keep their type, text and order:
   every field is split and literal-evaluated before any converts, fields convert left to right, and a NumSharp-limit
   refusal inside (`'F'`, `'O8'`) is deferred, carrying NumPy's item size in `Exception.Data`
   (`NumPyOnlyDType`), so `'F,xyz'` is the TypeError for `'xyz'` and `'300000000F'` the byte-size ValueError. The repeat
