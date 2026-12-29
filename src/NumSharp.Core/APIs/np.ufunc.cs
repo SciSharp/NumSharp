@@ -9,7 +9,7 @@ namespace NumSharp
         public static partial class ufunc
         {
             /// <summary>Method forms of <see cref="np.maximum"/>.</summary>
-            public static class maximum
+            public static partial class maximum
             {
                 /// <summary>Stores the maximum of each selected value and <paramref name="b"/>, including repeated visits.</summary>
                 public static void at(NDArray a, object indices, object b) => UpdateAt(a, indices, b, maximum: true);
@@ -28,7 +28,7 @@ namespace NumSharp
             }
 
             /// <summary>Method forms of <see cref="np.minimum"/>.</summary>
-            public static class minimum
+            public static partial class minimum
             {
                 /// <summary>Computes the running minimum along one axis, starting with the first element.</summary>
                 public static NDArray accumulate(NDArray array, int axis = 0, DType dtype = null, NDArray @out = null)

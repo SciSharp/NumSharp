@@ -1,49 +1,106 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Strings;
+using static NumSharp.Backends.NumPyMinMaxReduce;
 
 namespace NumSharp.Backends
 {
     public partial class DefaultEngine
     {
         [NDScoped]
-        internal override unsafe NDArray ReduceAtAdd(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out)
+        internal override unsafe NDArray ReduceAt(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out,
+            BinaryOp operation)
         {
             NDArray starts = ReduceAtIndices(indices);
             UfuncLoopCode(dtype);
-            if (@out is not null)
-                NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
-            int ax = NormalizeUfuncSingleAxis(axis, array.ndim, "reduceat");
+            ReductionArguments.ValidateParsedArguments(@out, null);
+            int ax = NDAxis.NormalizeUfuncSingleAxis(axis, array.ndim, "reduceat");
+            string name = operation switch
+            {
+                BinaryOp.Add => "add",
+                BinaryOp.Multiply => "multiply",
+                BinaryOp.Maximum => "maximum",
+                BinaryOp.Minimum => "minimum",
+                _ => throw new ArgumentOutOfRangeException(nameof(operation))
+            };
             long axisLength = array.Shape.dimensions[ax];
             long* offsets = (long*)starts.Address + starts.Shape.offset;
             for (long i = 0; i < starts.size; i++)
             {
                 long start = offsets[i];
                 if (start < 0 || start >= axisLength)
-                    throw new IndexError(FormattableString.Invariant($"index {start} out-of-bounds in add.reduceat [0, {axisLength})"));
+                    throw new IndexError(FormattableString.Invariant($"index {start} out-of-bounds in {name}.reduceat [0, {axisLength})"));
             }
 
-            DType loop = ReduceAtAddLoop(array.dtype, dtype, @out?.dtype);
-            return loop.GetTypeCode() switch
+            bool widen = operation is BinaryOp.Add or BinaryOp.Multiply;
+            DType loop = ReduceAtLoop(array.dtype, dtype, @out?.dtype, name, widen);
+            NDArray result = loop.GetTypeCode() switch
             {
-                NPTypeCode.Boolean => RunReduceAt<bool>(array, starts, ax, loop, @out, &ReduceAtOr),
-                NPTypeCode.Byte => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<byte>().Reduce),
-                NPTypeCode.SByte => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<sbyte>().Reduce),
-                NPTypeCode.Int16 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<short>().Reduce),
-                NPTypeCode.UInt16 or NPTypeCode.Char => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<ushort>().Reduce),
-                NPTypeCode.Int32 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<int>().Reduce),
-                NPTypeCode.UInt32 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<uint>().Reduce),
-                NPTypeCode.Int64 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<long>().Reduce),
-                NPTypeCode.UInt64 => RunReduceAt(array, starts, ax, loop, @out, NumPyIntegerAddMulLoops.Add<ulong>().Reduce),
-                NPTypeCode.Half => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Half().Reduce),
-                NPTypeCode.Single => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Single().Reduce),
-                NPTypeCode.Double => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Double().Reduce),
-                NPTypeCode.Decimal => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Decimal().Reduce),
-                NPTypeCode.Complex => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Complex().Reduce),
-                _ => throw new NotSupportedException($"Cannot run add.reduceat with dtype {loop}.")
+                NPTypeCode.Boolean => RunReduceAt(array, starts, ax, loop, @out,
+                    NumPyMinMaxLoops.Bool(operation is BinaryOp.Add or BinaryOp.Maximum).Reduce),
+                NPTypeCode.Byte => RunIntegerReduceAt<byte>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.SByte => RunIntegerReduceAt<sbyte>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.Int16 => RunIntegerReduceAt<short>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.UInt16 or NPTypeCode.Char => RunIntegerReduceAt<ushort>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.Int32 => RunIntegerReduceAt<int>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.UInt32 => RunIntegerReduceAt<uint>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.Int64 => RunIntegerReduceAt<long>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.UInt64 => RunIntegerReduceAt<ulong>(array, starts, ax, loop, @out, operation),
+                NPTypeCode.Half => operation switch
+                {
+                    BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Half().Reduce),
+                    BinaryOp.Multiply => RunReduceAt(array, starts, ax, loop, @out, NumPyMultiplyLoops.Half().Reduce),
+                    BinaryOp.Maximum => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<Half, HalfMaxRule>().Reduce),
+                    _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<Half, HalfMinRule>().Reduce)
+                },
+                NPTypeCode.Single => RunFloatingReduceAt(array, starts, ax, loop, @out, operation, NumPyAddLoops.Single()),
+                NPTypeCode.Double => RunFloatingReduceAt(array, starts, ax, loop, @out, operation, NumPyAddLoops.Double()),
+                NPTypeCode.Decimal => operation switch
+                {
+                    BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Decimal().Reduce),
+                    BinaryOp.Multiply => RunReduceAt(array, starts, ax, loop, @out, NumPyMultiplyLoops.Decimal().Reduce),
+                    BinaryOp.Maximum => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMaxRule>().Reduce),
+                    _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.Seq<decimal, DecimalMinRule>().Reduce)
+                },
+                NPTypeCode.Complex => operation switch
+                {
+                    BinaryOp.Add => RunReduceAt(array, starts, ax, loop, @out, NumPyAddLoops.Complex().Reduce),
+                    BinaryOp.Multiply => RunReduceAt(array, starts, ax, loop, @out, NumPyMultiplyLoops.Complex().Reduce),
+                    BinaryOp.Maximum => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.ComplexLoop<ComplexMaxRule>().Reduce),
+                    _ => RunReduceAt(array, starts, ax, loop, @out, NumPyMinMaxLoops.ComplexLoop<ComplexMinRule>().Reduce)
+                },
+                _ => throw new NotSupportedException($"Cannot run {name}.reduceat with dtype {loop}.")
             };
+            if (@out is null)
+                result.Storage.AdoptLaneSharingDescr(loop);
+            return result;
         }
+
+        [NDScopedCovered]
+        private unsafe NDArray RunIntegerReduceAt<T>(NDArray input, NDArray starts, int axis, DType dtype, NDArray @out, BinaryOp operation)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+            => RunReduceAt(input, starts, axis, dtype, @out, operation switch
+            {
+                BinaryOp.Add => NumPyIntegerAddMulLoops.Add<T>().Reduce,
+                BinaryOp.Multiply => NumPyIntegerAddMulLoops.Multiply<T>().Reduce,
+                BinaryOp.Maximum => NumPyMinMaxLoops.IntLane<T, MaxLane<T>>().Reduce,
+                _ => NumPyMinMaxLoops.IntLane<T, MinLane<T>>().Reduce
+            });
+
+        [NDScopedCovered]
+        private unsafe NDArray RunFloatingReduceAt<T>(NDArray input, NDArray starts, int axis, DType dtype, NDArray @out,
+            BinaryOp operation, NumPyReduceIterator.Loop<T> addLoop)
+            where T : unmanaged, IFloatingPointIeee754<T>
+            => RunReduceAt(input, starts, axis, dtype, @out, operation switch
+            {
+                BinaryOp.Add => addLoop.Reduce,
+                BinaryOp.Multiply => NumPyMultiplyLoops.Float<T>().Reduce,
+                BinaryOp.Maximum => NumPyMinMaxLoops.Lane<T, MaxLane<T>>().Reduce,
+                _ => NumPyMinMaxLoops.Lane<T, MinLane<T>>().Reduce
+            });
 
         [NDScopedCovered]
         private static unsafe NDArray ReduceAtIndices(object indices)
@@ -108,11 +165,14 @@ namespace NumSharp.Backends
                 ? indexArray : indexArray.astype(nativeIndex, order: 'C');
         }
 
-        private static DType ReduceAtAddLoop(DType input, DType dtype, DType output)
+        private static DType ReduceAtLoop(DType input, DType dtype, DType output, string operation, bool widen)
         {
             if (input.typecode == NPTypeCode.String || dtype?.typecode == NPTypeCode.String || output?.typecode == NPTypeCode.String)
             {
-                ReduceLikeResolution resolution = NDReduceLikeResolution.Resolve("add", accumulate: true, input, output,
+                if (!widen)
+                    return ResolveIndexedExtremumTextLoop(operation, input, dtype, output);
+
+                ReduceLikeResolution resolution = NDReduceLikeResolution.Resolve(operation, accumulate: true, input, output,
                     dtype?.Meta, method: "reduceat");
                 DType descriptor = resolution.Descriptors[0];
                 if (descriptor.hasobject)
@@ -121,7 +181,7 @@ namespace NumSharp.Backends
             }
 
             DType loop = dtype ?? (output is null ? input : DTypePromotion.PromoteTypes(output, input));
-            if (dtype is null && output is null)
+            if (widen && dtype is null && output is null)
             {
                 if (input.kind == 'b' || input.kind == 'i' && input.itemsize < sizeof(long))
                     return DTypeRegistry.Int64.singleton;
@@ -129,6 +189,18 @@ namespace NumSharp.Backends
                     return DTypeRegistry.UInt64.singleton;
             }
             return loop.isnative ? loop : loop.WithByteOrder(DType.NPY_NATIVE);
+        }
+
+        private static DType ResolveIndexedExtremumTextLoop(string operation, DType input, DType dtype, DType output)
+        {
+            DType first = dtype ?? output ?? input;
+            if (dtype is null && first.Meta is VStringDTypeMeta && input.Meta is VStringDTypeMeta)
+                throw new TypeError("reduceat currently only supports `object` dtype with references");
+            if (first.typecode != NPTypeCode.String && dtype is not null && input.Meta is not VStringDTypeMeta)
+                return dtype;
+            if (first.Meta is VStringDTypeMeta || input.Meta is VStringDTypeMeta || dtype is not null)
+                throw NDStringUfuncs.VStringNoLoop(operation, [first.Meta, input.Meta], dtype?.Meta);
+            throw NDStringUfuncs.NoLoop(operation, first, input);
         }
 
         [NDScopedCovered]
@@ -178,7 +250,7 @@ namespace NumSharp.Backends
                 NDArray source = operands[1];
                 if (iterator.IterSize != 0 && result.size != 0)
                 {
-                    ReduceAtContext ctx = ReduceAtContext.Create(source, starts, result, axis, fold);
+                    ReduceAtContext ctx = ReduceAtContext.Create(source, operands[2], result, axis, fold);
                     iterator.RemoveAxis(axis);
                     iterator.RemoveMultiIndex();
                     iterator.EnableExternalLoop();
@@ -194,13 +266,6 @@ namespace NumSharp.Backends
             {
                 iterator.Dispose();
             }
-        }
-
-        private static unsafe bool ReduceAtOr(bool acc, bool* values, long stride, long count)
-        {
-            for (long i = 0; !acc && i < count; i++)
-                acc = values[i * stride];
-            return acc;
         }
 
         private readonly unsafe struct ReduceAtContext

@@ -100,6 +100,7 @@ namespace NumSharp.Tests.Fuzz
             ("np.ufunc.ma.add", typeof(np.ufunc.ma.add), true),
             ("np.ufunc.ma.multiply", typeof(np.ufunc.ma.multiply), true),
             ("np.ufunc.add", typeof(np.ufunc.add), true),
+            ("np.ufunc.multiply", typeof(np.ufunc.multiply), true),
             ("np.ufunc.maximum", typeof(np.ufunc.maximum), true),
             ("np.ufunc.minimum", typeof(np.ufunc.minimum), true),
             // NDListArray (numpy.char's object array of lists): it holds NumSharp arrays (the pieces and the element

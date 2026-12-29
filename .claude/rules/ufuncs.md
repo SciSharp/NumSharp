@@ -58,16 +58,26 @@ paths:
 
 ## Method forms of ufuncs
 
-- `np.ufunc.maximum.accumulate` and `np.ufunc.minimum.accumulate` expose the running extrema. They default to axis 0,
-  take a scalar axis or a one-axis tuple, and preserve the input's dtype unless loop resolution selects another one.
-- The typed numeric scan seeds each lane from its first element, takes the existing min/max rules for subsequent
-  elements, and keeps the input's K order for a fresh result. An aligned, same-dtype `out=` disjoint from the source
-  or identical to it is written directly. A partly overlapping `out=` receives the completed scan from a temporary.
-- The `StringDType` path uses its existing cell comparison and allocator with the NA descriptor chosen by the loop.
-  Fixed-width text requires an explicit numeric loop, which parses the input and a text `out=` before the scan.
-- `np.ufunc.add.reduceat` seeds each segment with its first indexed element, then runs one add reduction over the
-  rest of that segment. Decreasing and repeated starts select one element. Its iterator remaps the segment-index
-  axis independently of the source axis and handles casts, output aliases and writeback.
+- The `reduce` methods of `add`, `multiply`, `maximum` and `minimum` default to axis 0. An axis tuple reduces
+  all its axes together, and `axis: null` reduces every axis. Omitting `initial` uses the loop identity where
+  available. Passing `initial: null` seeds each output from its first element and requires a nonempty reduced axis
+  and no mask. A numeric reduction can combine `dtype`, `initial`, `where` and a numeric `out`. An arithmetic
+  reduction whose output dtype differs from its loop dtype reloads its running value through the output at every
+  buffer fill.
+- The four `accumulate` methods default to axis 0 and take a scalar axis or a one-axis tuple. Add and multiply
+  use the cumulative engines, including their small-integer and bool widening without dtype or out. With a
+  numeric `out`, the arithmetic engines copy from their completed scan. The extrema preserve the input dtype
+  unless loop resolution selects another one. An aligned, same-dtype extrema output that is disjoint from or
+  identical to the input is written directly. A partially overlapping output is written from a temporary.
+- The four `reduceat` methods seed each segment with its first indexed element, then run the selected typed
+  reduction across the rest. Decreasing and repeated starts select one element. The iterator remaps the
+  segment-index axis independently of the source axis and handles casts, output aliases and writeback.
+- The four `reduce` methods and arithmetic `accumulate` reject `complex64`, `datetime64` and `timedelta64`
+  operands and dtype requests. Indexed reductions reject loops on those lanes and reference-backed text loops.
+  `complex128` uses the existing typed arithmetic.
+- Explicit numeric extrema reductions require a numeric output. Arithmetic reductions with a mask or supplied
+  initial value reject text outputs whose resolved loops need text conversion. Calls without these arguments
+  retain the existing text output routes.
 - `np.ufunc.add.at(a, indices, b)` and `np.ufunc.maximum.at(a, indices, b)` iterate the advanced index block before
   its basic subspace and broadcast `b` in the indexing result's axis order. Each visit casts the result back to `a`
   before revisiting an index. Overlapping indices or values trigger a destination copy with writeback after success.

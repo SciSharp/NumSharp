@@ -121,7 +121,7 @@ class ObjectSurfaceTests(unittest.TestCase):
 
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
         # NumSharp's np.add / np.ma.add are functions: a namesake never credits an object member.
-        for row_id in ("numpy.ufunc.outer", "numpy.add.reduce", "numpy.add.outer",
+        for row_id in ("numpy.ufunc.outer", "numpy.add.outer",
                        "numpy.add.resolve_dtypes", "numpy.ma.add.outer", "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
                        "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
@@ -182,6 +182,15 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_all_106_ufunc_exports_have_every_ufunc_method_including_aliases(self):
         """Every top-level ufunc export (aliases included) has a row per ufunc method."""
         targets = {
+            "numpy.add.reduce": "NumSharp.np.ufunc.add.reduce",
+            "numpy.add.accumulate": "NumSharp.np.ufunc.add.accumulate",
+            "numpy.multiply.reduce": "NumSharp.np.ufunc.multiply.reduce",
+            "numpy.multiply.accumulate": "NumSharp.np.ufunc.multiply.accumulate",
+            "numpy.multiply.reduceat": "NumSharp.np.ufunc.multiply.reduceat",
+            "numpy.maximum.reduce": "NumSharp.np.ufunc.maximum.reduce",
+            "numpy.maximum.reduceat": "NumSharp.np.ufunc.maximum.reduceat",
+            "numpy.minimum.reduce": "NumSharp.np.ufunc.minimum.reduce",
+            "numpy.minimum.reduceat": "NumSharp.np.ufunc.minimum.reduceat",
             "numpy.add.at": "NumSharp.np.ufunc.add.at",
             "numpy.add.reduceat": "NumSharp.np.ufunc.add.reduceat",
             "numpy.maximum.at": "NumSharp.np.ufunc.maximum.at",

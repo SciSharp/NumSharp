@@ -6,6 +6,53 @@ namespace NumSharp.Tests.Math
     public class UfuncReduceAtTests
     {
         [TestMethod]
+        public void IndexedExtremaUseAnExplicitNumericLoopOverFixedWidthText()
+        {
+            using NDArray input = np.array(new[] { "3", "2", "1" }, np.dtype("U2"));
+            using NDArray actual = np.ufunc.minimum.reduceat(input, new[] { 0, 2 }, dtype: np.int32);
+            CollectionAssert.AreEqual(new[] { 2, 1 }, actual.ToArray<int>());
+
+            using NDArray variable = np.array(new[] { "3", "2", "1" }, np.dtypes.StringDType());
+            Assert.AreEqual("reduceat currently only supports `object` dtype with references",
+                Assert.ThrowsExactly<TypeError>(() => np.ufunc.maximum.reduceat(variable, new[] { 0, 2 })).Message);
+        }
+
+        [TestMethod]
+        public void ProductAndExtremaShareTheIndexedTraversal()
+        {
+            using NDArray source = np.array(new sbyte[,] { { 2, 3 }, { 4, 5 } });
+            int[] starts = [1, 1, 0];
+            using NDArray products = np.ufunc.multiply.reduceat(source, starts, axis: 1);
+            using NDArray maxima = np.ufunc.maximum.reduceat(source, starts, axis: -1);
+            using NDArray minima = np.ufunc.minimum.reduceat(source, starts, axis: new[] { 1 });
+            Assert.AreEqual(np.int64, products.dtype);
+            Assert.AreEqual(np.int8, maxima.dtype);
+            Assert.AreEqual(np.int8, minima.dtype);
+            CollectionAssert.AreEqual(new long[] { 3, 3, 6, 5, 5, 20 }, products.ToArray<long>());
+            CollectionAssert.AreEqual(new sbyte[] { 3, 3, 3, 5, 5, 5 }, maxima.ToArray<sbyte>());
+            CollectionAssert.AreEqual(new sbyte[] { 3, 3, 2, 5, 5, 4 }, minima.ToArray<sbyte>());
+
+            Assert.AreEqual("index 2 out-of-bounds in minimum.reduceat [0, 2)",
+                Assert.ThrowsExactly<IndexError>(() => np.ufunc.minimum.reduceat(source, new[] { 2 })).Message);
+        }
+
+        [TestMethod]
+        public void IndexedExtremaHandleNaNAndWriteToTheIndicesWhenTheyAreOut()
+        {
+            using NDArray input = np.array(new long[] { 5, 6, 7, 8, 9, 10 });
+            using NDArray indices = np.array(new long[] { 0, 2, 4 });
+            Assert.AreSame(indices, np.ufunc.maximum.reduceat(input, indices, @out: indices));
+            CollectionAssert.AreEqual(new long[] { 6, 8, 10 }, indices.ToArray<long>());
+
+            using NDArray numbers = np.array(new[] { 1.0, double.NaN, -3.0, 4.0 });
+            using NDArray result = np.ufunc.minimum.reduceat(numbers, new[] { 0, 2, 3 });
+            double[] values = result.ToArray<double>();
+            Assert.IsTrue(double.IsNaN(values[0]));
+            Assert.AreEqual(-3.0, values[1]);
+            Assert.AreEqual(4.0, values[2]);
+        }
+
+        [TestMethod]
         public void RepeatedAndDecreasingIndicesSelectOneElement()
         {
             using NDArray source = np.array(new sbyte[] { 1, 2, 3, 4 });

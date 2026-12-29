@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -80,24 +81,49 @@ namespace NumSharp.Tests.Fuzz
                         _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
                     };
                 }
+                case "ufunc.add.reduce":
+                case "ufunc.multiply.reduce":
+                case "ufunc.maximum.reduce":
+                case "ufunc.minimum.reduce":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    NDArray mask = p.ContainsKey("mask") ? ops[^1] : null;
+                    object initial = !p.TryGetValue("initial", out JsonElement init) ? Missing.Value
+                        : init.ValueKind is JsonValueKind.Null ? null : init.GetInt64();
+                    bool keepdims = ParseKeepdims(p);
+                    return op switch
+                    {
+                        "ufunc.add.reduce" => np.ufunc.add.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.multiply.reduce" => np.ufunc.multiply.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.maximum.reduce" => np.ufunc.maximum.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        _ => np.ufunc.minimum.reduce(ops[0], axis, dtype, output, keepdims, initial, mask)
+                    };
+                }
                 case "ufunc.add.reduceat":
+                case "ufunc.multiply.reduceat":
+                case "ufunc.maximum.reduceat":
+                case "ufunc.minimum.reduceat":
+                case "ufunc.add.accumulate":
+                case "ufunc.multiply.accumulate":
                 case "ufunc.maximum.accumulate":
                 case "ufunc.minimum.accumulate":
                 {
-                    JsonElement ax = p["axis"];
-                    NDAxis? axis = ax.ValueKind switch
-                    {
-                        JsonValueKind.Null => (NDAxis?)null,
-                        JsonValueKind.Array => (NDAxis?)ParseIntArray(ax),
-                        _ => new NDAxis(ax.GetInt32())
-                    };
+                    NDAxis? axis = SurfaceUfuncAxis(p);
                     DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
                     NDArray output = ops.Length > 1 ? ops[1] : null;
-                    if (op == "ufunc.add.reduceat")
-                        return np.ufunc.add.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output);
-                    return op == "ufunc.maximum.accumulate"
-                        ? np.ufunc.maximum.accumulate(ops[0], axis, dtype, output)
-                        : np.ufunc.minimum.accumulate(ops[0], axis, dtype, output);
+                    return op switch
+                    {
+                        "ufunc.add.reduceat" => np.ufunc.add.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.multiply.reduceat" => np.ufunc.multiply.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.maximum.reduceat" => np.ufunc.maximum.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.minimum.reduceat" => np.ufunc.minimum.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.add.accumulate" => np.ufunc.add.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.multiply.accumulate" => np.ufunc.multiply.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.maximum.accumulate" => np.ufunc.maximum.accumulate(ops[0], axis, dtype, output),
+                        _ => np.ufunc.minimum.accumulate(ops[0], axis, dtype, output)
+                    };
                 }
                 case "ufunc.add.at":
                 case "ufunc.maximum.at":
@@ -1124,6 +1150,18 @@ namespace NumSharp.Tests.Fuzz
         /// <summary>An optional string param (absent or null → null).</summary>
         private static string SurfNullableStr(IReadOnlyDictionary<string, JsonElement> p, string key)
             => p.TryGetValue(key, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() : null;
+
+        private static NDAxis? SurfaceUfuncAxis(IReadOnlyDictionary<string, JsonElement> p)
+        {
+            if (!p.TryGetValue("axis", out JsonElement axis))
+                return new NDAxis(0);
+            return axis.ValueKind switch
+            {
+                JsonValueKind.Null => (NDAxis?)null,
+                JsonValueKind.Array => (NDAxis?)ParseIntArray(axis),
+                _ => new NDAxis(axis.GetInt32())
+            };
+        }
 
         /// <summary>Decodes an index passed to a ufunc's in-place method.</summary>
         private static object SurfaceAtIndex(JsonElement spec, NDArray[] ops)

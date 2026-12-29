@@ -1470,7 +1470,7 @@ namespace NumSharp.Backends
         ///     caller's temporary operand or mask cannot be collected under the kernel.</remarks>
         [NDAnchored]
         private unsafe NDArray MaxMinNumPy(NDArray a, NDAxis? axis, NDArray @out, bool keepdims, object initial, NDArray @where,
-            MinMaxOp op)
+            MinMaxOp op, DType dtype = null, bool treatTrueScalarAsNoMask = true)
         {
             if (a is null)
                 throw new ArgumentNullException(nameof(a));
@@ -1485,6 +1485,22 @@ namespace NumSharp.Backends
             // have none), then PyUFunc_ReduceWrapper's checks and the reduction (initial= packed into the StringDType loop).
             // The empty tuple of an input with dimensions reduces no axis: each output is its own element (a copy, or the
             // initial value against it) - the reduction along an appended axis of length 1.
+            if (dtype is not null && (Strings.NDStringUfuncs.IsText(a) || Strings.NDStringUfuncs.IsText(@out)
+                || Strings.NDStringUfuncs.IsTextRequest(dtype)))
+            {
+                string name = op == MinMaxOp.Max ? "max" : "min";
+                if (!Strings.NDStringUfuncs.IsText(@out) &&
+                    Strings.NDStringUfuncs.ParseForNumericReduce(name, a, TextAxis(axis, flags), dtype) is { } parsed)
+                    return Strings.NDStringUfuncs.ReduceParsed(parsed, p => MaxMinNumPy(p, axis, @out, keepdims, initial, @where, op, dtype, treatTrueScalarAsNoMask));
+                if (Strings.NDStringUfuncs.IsText(@out) && !Strings.NDStringUfuncs.IsTextRequest(dtype))
+                {
+                    if (Strings.NDStringUfuncs.IsVString(a))
+                        throw Strings.NDStringUfuncs.VStringNoLoop(funcname, [dtype.Meta, a.dtype.Meta], dtype.Meta);
+                    throw new NotSupportedException($"Cannot run {funcname}.reduce with an explicit numeric dtype and a text output.");
+                }
+                Strings.NDStringUfuncs.ThrowIfReduce(name, a, TextAxis(axis, flags), @out, dtype);
+                throw new NotSupportedException($"Cannot run {funcname}.reduce with the requested text dtype.");
+            }
             if (Strings.NDStringUfuncs.IsVString(a) || Strings.NDStringUfuncs.IsVString(@out))
             {
                 string name = op switch { MinMaxOp.Max => "max", MinMaxOp.Min => "min", MinMaxOp.FMax => "nanmax", _ => "nanmin" };
@@ -1501,12 +1517,12 @@ namespace NumSharp.Backends
             // that needs initial=. C# spells both as a 0-d bool array (a `true` literal converts to one), so a 0-d true mask
             // reads as where=True: with initial= the two give the same result (a 0-d mask is one run per call), and only
             // NumPy's "no identity" error for np.True_ without initial= is not reproduced ([Misaligned]).
-            if (@where is not null && @where.ndim == 0 && @where.GetTypeCode == NPTypeCode.Boolean && @where.GetAtIndex<bool>(0))
+            if (treatTrueScalarAsNoMask && IsTrueScalarMask(@where))
                 @where = null;
 
             // 2. The loop: the input's dtype, or the promotion of (out, input) — out acts as the reduction's first input.
             NPTypeCode inT = a.GetTypeCode;
-            NPTypeCode loop = @out is null ? inT : DTypePromotion.PromoteTypes(@out.GetTypeCode, inT);
+            NPTypeCode loop = dtype?.GetTypeCode() ?? (@out is null ? inT : DTypePromotion.PromoteTypes(@out.GetTypeCode, inT));
 
             // 3. initial packed into the loop dtype (PyArray_Pack), after every shape error.
             byte* seed = stackalloc byte[ReductionInitial.SlotBytes];
@@ -1514,15 +1530,12 @@ namespace NumSharp.Backends
 
             // 4. No identity: a mask needs initial, and an empty reduced axis has nothing to start from.
             if (!hasInitial)
-            {
-                if (@where is not null)
-                    throw new ValueError(
-                        $"reduction operation '{funcname}' does not have an identity, so to use a where mask one has to specify 'initial'");
-                var dims = a.Shape.dimensions;
-                for (int d = 0; d < flags.Length; d++)
-                    if (flags[d] && dims[d] == 0)
-                        throw new ValueError($"zero-size array to reduction operation {funcname} which has no identity");
-            }
+                ValidateReductionWithoutIdentity(a.Shape, flags, @where, funcname);
+
+            // An explicit dtype can narrow the input before comparison. The iterator casts to that loop
+            // independently of the out descriptor.
+            if (dtype is not null)
+                return MaxMinThroughIterator(a, flags, keepdims, @out, @where, loop, hasInitial ? seed : null, op);
 
             bool flat = Array.TrueForAll(flags, f => f);
             int ax = flat ? -1 : Array.IndexOf(flags, true);
@@ -1848,25 +1861,7 @@ namespace NumSharp.Backends
                 // The result: the out, or a fresh array in the loop dtype laid out in the iteration order
                 // (npyiter_new_temp_array).
                 result = @out ?? NewArray(loop, it.ResultDims.Length == 0 ? Shape.Scalar : new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
-                long skip = 0;
-                if (seed != null)
-                {
-                    // raw_array_assign_scalar: the initial value, cast from the loop dtype into the result's.
-                    using var init = NewArray(loop, Shape.Scalar, false);
-                    Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
-                    UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
-                }
-                else if (result.size > 0)
-                {
-                    // PyArray_CopyInitialReduceValues: each output's first element, cast from the INPUT's dtype into the
-                    // result's (the original input — NumPy copies from the operand, not from an overlap copy).
-                    var first = new Slice[flags.Length];
-                    for (int d = 0; d < flags.Length; d++)
-                        first[d] = flags[d] ? (keepdims ? new Slice(0, 1) : Slice.Index(0)) : Slice.All;
-                    using var view = flags.Length == 0 ? a.view() : a[first];
-                    UnmanagedStorage.Copyto(result, view, NPY_CASTING.NPY_UNSAFE_CASTING);
-                    skip = result.size;
-                }
+                long skip = InitializeReduction(result, a, flags, keepdims, loop, seed);
 
                 RunMaxMin(it, result, input, mask, loop, skip, op);
                 if (@out is not null)

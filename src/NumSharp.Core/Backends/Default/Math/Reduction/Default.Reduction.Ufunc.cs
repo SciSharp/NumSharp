@@ -1,0 +1,110 @@
+using System;
+using System.Reflection;
+using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
+using NumSharp.Backends.Strings;
+using NumSharp.Utilities;
+using static NumSharp.Backends.NumPyMinMaxReduce;
+
+namespace NumSharp.Backends
+{
+    public partial class DefaultEngine
+    {
+        internal override NDArray ReduceUfunc(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool keepdims,
+            object initial, NDArray @where, BinaryOp operation)
+        {
+            UfuncLoopCode(dtype);
+            RejectUnsupportedReductionOperands(array, dtype, @out, "reduce");
+            if (@where is { WasPythonBool: true } && IsTrueScalarMask(@where))
+                @where = null;
+
+            NDArray result;
+            if (operation is BinaryOp.Add or BinaryOp.Multiply)
+            {
+                bool startFromFirst = initial is null;
+                if (startFromFirst || NeedsBufferedArithmeticOut(array, dtype, @out))
+                    result = AddMulNumPy(array, axis, keepdims, dtype, @out, initial == Missing.Value ? null : initial, @where,
+                        multiply: operation == BinaryOp.Multiply, startFromFirst);
+                else
+                    result = base.ReduceUfunc(array, axis, dtype, @out, keepdims, initial, @where, operation);
+            }
+            else if (dtype is not null || IsTrueScalarMask(@where))
+            {
+                result = MaxMinNumPy(array, axis, @out, keepdims, initial == Missing.Value ? null : initial, @where,
+                    operation == BinaryOp.Maximum ? MinMaxOp.Max : MinMaxOp.Min, dtype, treatTrueScalarAsNoMask: false);
+            }
+            else
+            {
+                result = base.ReduceUfunc(array, axis, dtype, @out, keepdims, initial, @where, operation);
+            }
+            return PreserveReductionDescriptor(result, array, dtype, @out);
+        }
+
+        private static bool NeedsBufferedArithmeticOut(NDArray array, DType dtype, NDArray @out)
+        {
+            if (@out is null || NDStringUfuncs.IsText(array) || NDStringUfuncs.IsText(@out) || NDStringUfuncs.IsTextRequest(dtype))
+                return false;
+            // At each buffer fill NumPy reloads the running result through the out's dtype.
+            return (dtype ?? DTypePromotion.PromoteTypes(@out.dtype, array.dtype)).GetTypeCode() != @out.typecode;
+        }
+
+        private static NDArray PreserveReductionDescriptor(NDArray result, NDArray input, DType dtype, NDArray @out)
+        {
+            if (@out is null && !ReferenceEquals(result.Storage, input.Storage))
+                result.Storage.AdoptLaneSharingDescr(dtype ?? input.dtype);
+            return result;
+        }
+
+        private static void ValidateReductionWithoutIdentity(Shape shape, bool[] flags, NDArray @where, string operation)
+        {
+            if (@where is not null)
+                throw new ValueError($"reduction operation '{operation}' does not have an identity, so to use a where mask one has to specify 'initial'");
+            for (int dim = 0; dim < flags.Length; dim++)
+                if (flags[dim] && shape.dimensions[dim] == 0)
+                    throw new ValueError($"zero-size array to reduction operation {operation} which has no identity");
+        }
+
+        private unsafe long InitializeReduction(NDArray result, NDArray input, bool[] flags, bool keepdims,
+            NPTypeCode loop, byte* seed)
+        {
+            if (seed != null)
+            {
+                using NDArray initial = NewArray(loop, Shape.Scalar, false);
+                Buffer.MemoryCopy(seed, initial.Address, loop.SizeOf(), loop.SizeOf());
+                UnmanagedStorage.Copyto(result, initial, NPY_CASTING.NPY_UNSAFE_CASTING);
+                return 0;
+            }
+            if (result.size == 0)
+                return 0;
+
+            // PyArray_CopyInitialReduceValues casts the first values from the original input dtype into out.
+            Slice[] first = new Slice[flags.Length];
+            for (int dim = 0; dim < first.Length; dim++)
+                first[dim] = flags[dim] ? (keepdims ? new Slice(0, 1) : Slice.Index(0)) : Slice.All;
+            using NDArray view = first.Length == 0 ? input.view() : input[first];
+            UnmanagedStorage.Copyto(result, view, NPY_CASTING.NPY_UNSAFE_CASTING);
+            return result.size;
+        }
+
+        internal override NDArray AccumulateUfunc(NDArray array, NDAxis? axis, DType dtype, NDArray @out, bool multiply)
+        {
+            UfuncLoopCode(dtype);
+            RejectUnsupportedReductionOperands(array, dtype, @out, "accumulate");
+            NDArray result = base.AccumulateUfunc(array, axis, dtype, @out, multiply);
+            return PreserveReductionDescriptor(result, array, dtype, @out);
+        }
+
+        private static void RejectUnsupportedReductionOperands(NDArray input, DType dtype, NDArray @out, string method)
+        {
+            // The shared reduce and scan kernels do not yet implement complex64 arithmetic or input conversion.
+            if (input.typecode == NPTypeCode.Complex64 || dtype?.GetTypeCode() == NPTypeCode.Complex64 ||
+                @out?.typecode == NPTypeCode.Complex64)
+                throw new NotSupportedException($"ufunc.{method} does not support complex64 operands or dtype.");
+            if (IsTemporal(input.dtype) || IsTemporal(dtype) || IsTemporal(@out?.dtype))
+                throw new NotSupportedException($"ufunc.{method} does not support datetime64 or timedelta64 operands or dtype.");
+        }
+
+        private static bool IsTemporal(DType dtype)
+            => dtype?.GetTypeCode() is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64;
+    }
+}

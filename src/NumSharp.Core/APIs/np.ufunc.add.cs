@@ -1,4 +1,4 @@
-using System;
+using NumSharp.Backends.Kernels;
 
 namespace NumSharp
 {
@@ -7,7 +7,7 @@ namespace NumSharp
         public static partial class ufunc
         {
             /// <summary>Method forms of <see cref="np.add"/>.</summary>
-            public static class add
+            public static partial class add
             {
                 /// <summary>Adds <paramref name="b"/> at each selection in order, updating repeated indices in place.</summary>
                 public static void at(NDArray a, object indices, object b) => UpdateAt(a, indices, b, maximum: false);
@@ -23,14 +23,7 @@ namespace NumSharp
 
                 /// <summary>Sums the indexed slices with NumPy's axis, dtype and output arguments.</summary>
                 public static NDArray reduceat(NDArray array, object indices, NDAxis? axis, DType dtype = null, NDArray @out = null)
-                    => ReduceAtAdd(array, indices, axis, dtype, @out);
-
-                [ArrayWrap(nameof(array))]
-                private static NDArray ReduceAtAdd(NDArray array, object indices, NDAxis? axis, DType dtype, NDArray @out)
-                {
-                    ArgumentNullException.ThrowIfNull(array);
-                    return array.TensorEngine.ReduceAtAdd(array, indices, axis, dtype, @out);
-                }
+                    => ReduceAt(array, indices, axis, dtype, @out, BinaryOp.Add);
             }
         }
     }

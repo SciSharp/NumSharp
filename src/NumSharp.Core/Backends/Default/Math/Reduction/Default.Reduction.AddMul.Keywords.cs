@@ -89,9 +89,10 @@ namespace NumSharp.Backends
         /// <remarks><see cref="NDAnchoredAttribute"/>: the iterator reads raw addresses of the input, the mask and the out, and
         ///     the engine members reach this method without a scope of their own; the weaver roots the operands until it
         ///     returns, so a caller's temporary operand or mask cannot be collected under the loop.</remarks>
+        /// <param name="startFromFirst">Start from each output's first element (explicit initial=None).</param>
         [NDAnchored]
         private unsafe NDArray AddMulNumPy(NDArray arr, NDAxis? axis, bool keepdims, DType dtype, NDArray @out, object initial,
-            NDArray @where, bool multiply)
+            NDArray @where, bool multiply, bool startFromFirst = false)
         {
             if (arr is null)
                 throw new ArgumentNullException(nameof(arr));
@@ -106,7 +107,7 @@ namespace NumSharp.Backends
             // 2 (text). The loop resolution answers for text before the iterator's shape checks: StringDType's add
             // concatenates (initial= packed into its descriptor), every other text loop is NumPy's refusal.
             if (Strings.NDStringUfuncs.IsText(arr) || Strings.NDStringUfuncs.IsText(@out) || Strings.NDStringUfuncs.IsTextRequest(dtype))
-                return AddMulTextNumPy(op, arr, axis, flags, keepdims, dtype, @out, initial, @where);
+                return AddMulTextNumPy(op, arr, axis, flags, keepdims, dtype, @out, initial, @where, startFromFirst);
 
             // 2. The loop: dtype=, else promote_types(out, arr) (no NEP 50 widening once out is given), else the accumulator.
             NPTypeCode inT = arr.GetTypeCode;
@@ -118,9 +119,16 @@ namespace NumSharp.Backends
 
             // 4. initial= packed into the loop (after every shape error, as PyUFunc_ReduceWrapper packs it), else the identity.
             byte* seed = stackalloc byte[ReductionInitial.SlotBytes];
-            var slot = new Span<byte>(seed, ReductionInitial.SlotBytes);
-            if (!ReductionInitial.TryPack(initial, loop, slot))
+            Span<byte> slot = new(seed, ReductionInitial.SlotBytes);
+            if (startFromFirst)
+            {
+                ValidateReductionWithoutIdentity(arr.Shape, flags, @where, ufunc);
+                seed = null;
+            }
+            else if (!ReductionInitial.TryPack(initial, loop, slot))
+            {
                 WriteIdentity(loop, multiply, slot);
+            }
 
             // 5. The result set to the start value, then the iterator over [out, input, where].
             return AddMulThroughIterator(arr, flags, keepdims, @out, @where, loop, seed, multiply);
@@ -184,7 +192,7 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">A text OUT under a numeric loop with these keywords: NumPy casts the running
         ///     value through the text at every fill, which the keyword path does not model.</exception>
         private NDArray AddMulTextNumPy(string op, NDArray arr, NDAxis? axis, bool[] flags, bool keepdims, DType dtype,
-            NDArray @out, object initial, NDArray @where)
+            NDArray @out, object initial, NDArray @where, bool startFromFirst)
         {
             // StringDType's add: its loop resolution, then PyUFunc_ReduceWrapper's checks and the concatenation. The empty
             // tuple of an input with dimensions reduces no axis: each output is its own element (a copy, or initial= + it).
@@ -200,11 +208,16 @@ namespace NumSharp.Backends
             // NumPy's.
             if (!Strings.NDStringUfuncs.IsText(@out)
                 && Strings.NDStringUfuncs.ParseForNumericReduce(op, arr, TextAxis(axis, flags), dtype) is { } parsed)
-                return Strings.NDStringUfuncs.ReduceParsed(parsed, p => AddMulNumPy(p, axis, keepdims, dtype, @out, initial, @where, op == "prod"));
-            // Everything else is NumPy's refusal, raised with its text (the out joins the resolution).
+                return Strings.NDStringUfuncs.ReduceParsed(parsed, p => AddMulNumPy(p, axis, keepdims, dtype, @out, initial, @where, op == "prod", startFromFirst));
+            // Resolve text out with its descriptor. The keyword iterator does not implement its
+            // buffered casts or the nonnumeric loop when the resolver selects one.
+            if (Strings.NDStringUfuncs.IsText(@out) &&
+                Strings.NDStringUfuncs.ReduceIntoOutRoute(op, arr, TextAxis(axis, flags), @out, dtype, out _) !=
+                    Strings.NDStringUfuncs.TextOutReduce.None)
+                throw new NotSupportedException($"np.{op} with initial= or where= and a text output is not supported for the resolved loop.");
+
             Strings.NDStringUfuncs.ThrowIfReduce(op, arr, TextAxis(axis, flags), @out, dtype);
-            throw new NotSupportedException(
-                $"np.{op} with initial= or where= and a text out= is not supported: NumPy round-trips the running value through the out's text at every buffer fill.");
+            throw new NotSupportedException($"np.{op} with initial= or where= and a text output is not supported.");
         }
 
         /// <summary>
@@ -217,7 +230,7 @@ namespace NumSharp.Backends
         /// <param name="out">The out, or null.</param>
         /// <param name="where">The mask, or null.</param>
         /// <param name="loop">The loop dtype.</param>
-        /// <param name="seed">The packed start value (the initial or the identity), in the loop dtype.</param>
+        /// <param name="seed">The packed start value in the loop dtype, or null to start from the first element.</param>
         /// <param name="multiply">True for multiply.</param>
         /// <returns><paramref name="out"/>, or the fresh result (a read-only 0-d scalar when it has no dimensions).</returns>
         /// <exception cref="OverflowException">A decimal result leaves decimal's range (the fresh result is released first).</exception>
@@ -250,25 +263,19 @@ namespace NumSharp.Backends
                 result = @out ?? NewArray(loop, it.ResultDims.Length == 0 ? Shape.Scalar : new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
                 // A plain sum from zero over many dense float32 or float64 rows: eight at a time, each in the order of the loops
                 // below (NumPyRowReduce.cs).
-                if (multiply || @out is not null || mask is not null || inT != loop || *(long*)seed != 0
+                if (seed == null || multiply || @out is not null || mask is not null || inT != loop || *(long*)seed != 0
                     || !(NumPyRowReduce.TrySum(input, result, flags, keepdims) || NumPySlabReduce.TrySum(input, result, flags, keepdims)))
                 {
                     // Several axes from zero, where one after the other gives the same: Default.Reduction.Add.Stages.cs.
-                    if (!multiply && @out is null && mask is null && *(long*)seed == 0 && TrySumInStages(input, result, flags, keepdims, loop))
+                    if (seed != null && !multiply && @out is null && mask is null && *(long*)seed == 0 && TrySumInStages(input, result, flags, keepdims, loop))
                     {
                         var staged = result;
                         result = null;   // handed to the caller: not disposed below
                         return staged.ndim == 0 ? staged.PyArray_Return() : staged;
                     }
 
-                    using (var init = NewArray(loop, Shape.Scalar, false))
-                    {
-                        Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
-                        UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
-                    }
-
-                    // Every output starts from a value, so no element is skipped (NumPy's skip_first_count is 0).
-                    RunAddMul(it, result, input, mask, loop, multiply);
+                    long skip = InitializeReduction(result, a, flags, keepdims, loop, seed);
+                    RunAddMul(it, result, input, mask, loop, multiply, skip);
                 }
 
                 if (@out is not null)
@@ -297,8 +304,9 @@ namespace NumSharp.Backends
         /// <param name="multiply">True for multiply.</param>
         /// <exception cref="NotSupportedException"><paramref name="loop"/> is not one of the 15 dtypes.</exception>
         /// <exception cref="OverflowException">A decimal result leaves decimal's range.</exception>
+        /// <param name="skip">Number of input elements already read as the initial values.</param>
         private static unsafe void RunAddMul(NumPyReduceIterator it, NDArray result, NDArray input, NDArray mask, NPTypeCode loop,
-            bool multiply)
+            bool multiply, long skip)
         {
             byte* o = (byte*)result.Address + result.Shape.offset * result.dtypesize;
             byte* x = (byte*)input.Address + input.Shape.offset * input.dtypesize;
@@ -307,39 +315,39 @@ namespace NumSharp.Backends
             switch (loop)
             {
                 case NPTypeCode.Double:
-                    if (multiply) it.Run(o, oT, x, xT, m, loop, 0, NumPyMultiplyLoops.Float<double>());
-                    else it.Run(o, oT, x, xT, m, loop, 0, NumPyAddLoops.Double());
+                    if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Float<double>());
+                    else it.Run(o, oT, x, xT, m, loop, skip, NumPyAddLoops.Double());
                     break;
                 case NPTypeCode.Single:
-                    if (multiply) it.Run(o, oT, x, xT, m, loop, 0, NumPyMultiplyLoops.Float<float>());
-                    else it.Run(o, oT, x, xT, m, loop, 0, NumPyAddLoops.Single());
+                    if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Float<float>());
+                    else it.Run(o, oT, x, xT, m, loop, skip, NumPyAddLoops.Single());
                     break;
                 case NPTypeCode.Half:
-                    if (multiply) it.Run(o, oT, x, xT, m, loop, 0, NumPyMultiplyLoops.Half());
-                    else it.Run(o, oT, x, xT, m, loop, 0, NumPyAddLoops.Half());
+                    if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Half());
+                    else it.Run(o, oT, x, xT, m, loop, skip, NumPyAddLoops.Half());
                     break;
                 case NPTypeCode.Complex:
-                    if (multiply) it.Run(o, oT, x, xT, m, loop, 0, NumPyMultiplyLoops.Complex());
-                    else it.Run(o, oT, x, xT, m, loop, 0, NumPyAddLoops.Complex());
+                    if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Complex());
+                    else it.Run(o, oT, x, xT, m, loop, skip, NumPyAddLoops.Complex());
                     break;
                 case NPTypeCode.Decimal:
-                    if (multiply) it.Run(o, oT, x, xT, m, loop, 0, NumPyMultiplyLoops.Decimal());
-                    else it.Run(o, oT, x, xT, m, loop, 0, NumPyAddLoops.Decimal());
+                    if (multiply) it.Run(o, oT, x, xT, m, loop, skip, NumPyMultiplyLoops.Decimal());
+                    else it.Run(o, oT, x, xT, m, loop, skip, NumPyAddLoops.Decimal());
                     break;
                 case NPTypeCode.Boolean:
                     // BOOL_add IS logical_or and BOOL_multiply logical_and (NumPy aliases them), the loops BOOL_maximum /
                     // BOOL_minimum also are: the early-exit reduce and the SIMD elementwise op.
-                    it.Run(o, oT, x, xT, m, loop, 0, NumPyMinMaxLoops.Bool(isMax: !multiply));
+                    it.Run(o, oT, x, xT, m, loop, skip, NumPyMinMaxLoops.Bool(isMax: !multiply));
                     break;
-                case NPTypeCode.SByte: RunInteger<sbyte>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.Byte: RunInteger<byte>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.Int16: RunInteger<short>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.UInt16: RunInteger<ushort>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.Char: RunInteger<char>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.Int32: RunInteger<int>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.UInt32: RunInteger<uint>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.Int64: RunInteger<long>(it, o, oT, x, xT, m, loop, multiply); break;
-                case NPTypeCode.UInt64: RunInteger<ulong>(it, o, oT, x, xT, m, loop, multiply); break;
+                case NPTypeCode.SByte: RunInteger<sbyte>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.Byte: RunInteger<byte>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.Int16: RunInteger<short>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.UInt16: RunInteger<ushort>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.Char: RunInteger<char>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.Int32: RunInteger<int>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.UInt32: RunInteger<uint>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.Int64: RunInteger<long>(it, o, oT, x, xT, m, loop, multiply, skip); break;
+                case NPTypeCode.UInt64: RunInteger<ulong>(it, o, oT, x, xT, m, loop, multiply, skip); break;
                 default:
                     throw new NotSupportedException($"np.sum / np.prod: dtype {loop} is not supported.");
             }
@@ -356,13 +364,14 @@ namespace NumSharp.Backends
         /// <param name="m">The mask's logical element 0, or null.</param>
         /// <param name="loop">The loop dtype.</param>
         /// <param name="multiply">True for multiply.</param>
+        /// <param name="skip">Number of input elements already read as the initial values.</param>
         private static unsafe void RunInteger<T>(NumPyReduceIterator it, byte* o, NPTypeCode oT, byte* x, NPTypeCode xT, byte* m,
-            NPTypeCode loop, bool multiply) where T : unmanaged, IBinaryInteger<T>
+            NPTypeCode loop, bool multiply, long skip) where T : unmanaged, IBinaryInteger<T>
         {
             if (multiply)
-                it.Run(o, oT, x, xT, m, loop, 0, NumPyIntegerAddMulLoops.Multiply<T>());
+                it.Run(o, oT, x, xT, m, loop, skip, NumPyIntegerAddMulLoops.Multiply<T>());
             else
-                it.Run(o, oT, x, xT, m, loop, 0, NumPyIntegerAddMulLoops.Add<T>());
+                it.Run(o, oT, x, xT, m, loop, skip, NumPyIntegerAddMulLoops.Add<T>());
         }
     }
 

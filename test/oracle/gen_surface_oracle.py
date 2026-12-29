@@ -2945,12 +2945,69 @@ def gen_genfromtxt_records():
     call("typed-long-names", ["1,2,3"], dtype="f8", names=["a", "b", "c", "d"])
 
 
+def gen_ufunc_reduction_methods():
+    def check(ufunc, method, layout, descs, **params):
+        def call(ops):
+            kw = dict(params)
+            indices = kw.pop("indices", None)
+            if kw.pop("out", False):
+                kw["out"] = ops[1]
+            if kw.pop("mask", False):
+                kw["where"] = ops[-1]
+            args = (ops[0], indices) if method == "reduceat" else (ops[0],)
+            return getattr(ufunc, method)(*args, **kw)
+
+        emit("ufunc_reductions", f"ufunc.{ufunc.__name__}.{method}", layout, descs, params, "array", call)
+
+    for dtype in ALL13:
+        data = values((3, 4, 5), dtype, seed=1) if dtype != "bool" else np.arange(60).reshape(3, 4, 5) % 3 != 0
+        for layout, desc in kinds_of(data, ["c", "f", "permuted", "strided_neg", "bcast_offset"]):
+            label = f"{dtype}:{layout}"
+            for ufunc in (np.add, np.multiply, np.maximum, np.minimum):
+                check(ufunc, "reduce", label, [desc], axis=(0, -1), keepdims=True)
+            for ufunc in (np.add, np.multiply):
+                check(ufunc, "accumulate", label, [desc], axis=-2)
+            for ufunc in (np.multiply, np.maximum, np.minimum):
+                check(ufunc, "reduceat", label, [desc], axis=(1,), indices=[0, 2, 2, 1])
+
+    source = operand(np.array([[130, 127, 128], [0, -2, 1]], dtype="int64"), "c")[1]
+    mask = operand(np.array([True, False, True]), "c")[1]
+    output = operand(np.zeros(2, dtype="float64"), "c")[1]
+    empty = operand(np.zeros((2, 0), dtype="int8"), "c")[1]
+    scalar = operand(np.array(4, dtype="float32"), "c")[1]
+    for ufunc in (np.add, np.multiply, np.maximum, np.minimum):
+        check(ufunc, "reduce", "default_axis", [source])
+        check(ufunc, "reduce", "all_axes", [source], axis=None)
+        check(ufunc, "reduce", "no_axes", [source], axis=())
+        check(ufunc, "reduce", "scalar", [scalar], axis=-1)
+        check(ufunc, "reduce", "empty", [empty], axis=-1)
+        check(ufunc, "reduce", "empty_without_initial", [empty], axis=-1, initial=None)
+        check(ufunc, "reduce", "mask_without_initial", [source, mask], axis=-1, initial=None, mask=True)
+        for initial in (None, 3):
+            check(ufunc, "reduce", f"cast_out:{initial}", [source, output], axis=-1,
+                  dtype="int8", initial=initial, out=True)
+        check(ufunc, "reduce", "seed_mask_dtype_out", [source, output, mask], axis=-1,
+              dtype="int8", initial=3, out=True, mask=True)
+    for ufunc in (np.add, np.multiply):
+        check(ufunc, "accumulate", "scalar_error", [scalar])
+        check(ufunc, "accumulate", "multiple_axes", [source], axis=None)
+        check(ufunc, "accumulate", "empty", [empty], axis=-1)
+        check(ufunc, "accumulate", "cast_out", [source, operand(np.zeros((2, 3), dtype="float32"), "c")[1]],
+              axis=-1, dtype="int16", out=True)
+    for ufunc in (np.multiply, np.maximum, np.minimum):
+        check(ufunc, "reduceat", "empty_indices", [source], axis=-1, indices=[])
+        check(ufunc, "reduceat", "cast_out", [source, operand(np.zeros((2, 2), dtype="float32"), "c")[1]],
+              axis=-1, dtype="int8", indices=[0, 2], out=True)
+        check(ufunc, "reduceat", "out_of_bounds", [source], axis=-1, indices=[3])
+        special = operand(np.array([0, -0.0, np.nan, 1, -np.inf, np.nan], dtype="float64"), "c")[1]
+        check(ufunc, "reduceat", "nan_zero", [special], indices=[0, 2, 4])
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
             gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
-            gen_genfromtxt, gen_record_io, gen_genfromtxt_records]
+            gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods]
 
 
 def write_jsonl(path, cases):

@@ -7,6 +7,43 @@ namespace NumSharp.Tests.Math
     public class UfuncAccumulateTests
     {
         [TestMethod]
+        public void ArithmeticUsesTheScanAxisAndAccumulatorPromotion()
+        {
+            using NDArray source = np.array(new sbyte[,] { { 2, 3 }, { 4, 5 } });
+            using NDArray reversed = source[":", "::-1"];
+            using NDArray sums = np.ufunc.add.accumulate(source);
+            using NDArray products = np.ufunc.multiply.accumulate(reversed, axis: new[] { -1 });
+            Assert.AreEqual(np.int64, sums.dtype);
+            Assert.AreEqual(np.int64, products.dtype);
+            CollectionAssert.AreEqual(new long[] { 2, 3, 6, 8 }, sums.ToArray<long>());
+            CollectionAssert.AreEqual(new long[] { 3, 6, 5, 20 }, products.ToArray<long>());
+
+            using NDArray unsigned = np.array(new byte[] { 1, 2, 3 });
+            using NDArray unsignedSums = np.ufunc.add.accumulate(unsigned, axis: null);
+            Assert.AreEqual(np.uint64, unsignedSums.dtype);
+            CollectionAssert.AreEqual(new ulong[] { 1, 3, 6 }, unsignedSums.ToArray<ulong>());
+            Assert.ThrowsExactly<ValueError>(() => np.ufunc.multiply.accumulate(source, axis: null));
+            using NDArray scalar = np.array(1);
+            Assert.AreEqual("cannot accumulate on a scalar",
+                Assert.ThrowsExactly<TypeError>(() => np.ufunc.add.accumulate(scalar)).Message);
+        }
+
+        [TestMethod]
+        public void ArithmeticPreservesOverlappingOutputsAndTheirDtype()
+        {
+            using NDArray source = np.array(new sbyte[] { 0, 1, 2, 3, 4 });
+            using NDArray input = source[":-1"];
+            using NDArray destination = source["1:"];
+            Assert.AreSame(destination, np.ufunc.add.accumulate(input, @out: destination));
+            CollectionAssert.AreEqual(new sbyte[] { 0, 0, 1, 3, 6 }, source.ToArray<sbyte>());
+
+            using NDArray wide = np.array(new sbyte[] { 120, 120, 120 });
+            using NDArray result = np.empty(new Shape(3), np.bool_);
+            Assert.AreSame(result, np.ufunc.multiply.accumulate(wide, @out: result));
+            CollectionAssert.AreEqual(new[] { true, true, false }, result.ToArray<bool>());
+        }
+
+        [TestMethod]
         public void AccumulatesReversedStridedAndBroadcastInputs()
         {
             using NDArray source = np.array(new[,] { { 5, 1, 4 }, { 6, 8, 2 } });

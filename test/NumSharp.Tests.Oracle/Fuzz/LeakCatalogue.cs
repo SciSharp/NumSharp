@@ -974,6 +974,15 @@ namespace NumSharp.Tests.Fuzz
                 using NDMemmap mapped = np.lib.format.open_memmap(f.NpyPath, "r");
                 return mapped[":1"];
             });
+            E(l, "np.ufunc.add.reduce", "identity-free sum", f => np.ufunc.add.reduce(f.M, initial: null));
+            E(l, "np.ufunc.multiply.reduce", "product from an explicit seed", f => np.ufunc.multiply.reduce(f.M, initial: 2));
+            E(l, "np.ufunc.maximum.reduce", "maximum in an explicit loop dtype", f => np.ufunc.maximum.reduce(f.M, dtype: np.float32));
+            E(l, "np.ufunc.minimum.reduce", "minimum with keepdims", f => np.ufunc.minimum.reduce(f.M, keepdims: true));
+            E(l, "np.ufunc.add.accumulate", "row sum", f => np.ufunc.add.accumulate(f.M, 1));
+            E(l, "np.ufunc.multiply.accumulate", "column product", f => np.ufunc.multiply.accumulate(f.M));
+            E(l, "np.ufunc.multiply.reduceat", "indexed row products", f => np.ufunc.multiply.reduceat(f.M, new[] { 0, 2 }, 1));
+            E(l, "np.ufunc.maximum.reduceat", "indexed row maxima", f => np.ufunc.maximum.reduceat(f.M, new[] { 0, 2 }, 1));
+            E(l, "np.ufunc.minimum.reduceat", "indexed row minima", f => np.ufunc.minimum.reduceat(f.M, new[] { 0, 2 }, 1));
             E(l, "np.ufunc.add.reduceat", "sum indexed ranges in each row", f => np.ufunc.add.reduceat(f.M, new[] { 0, 2 }, 1));
             E(l, "np.ufunc.add.at", "repeated indices of an owned copy", f =>
             {
