@@ -50,14 +50,18 @@ NDArray b = npz.f.bias;                            // BagObj dot-access (NumPy's
 
 ### Memory-mapping large files
 
-`mmap_mode` returns an `NDArray` backed by a memory-mapped view - zero-copy, released with the array:
+`mmap_mode` returns an `NDMemmap` backed by a memory-mapped file. The file stays mapped until the last array sharing the mapping is disposed.
 
 ```csharp
-var big = (NDArray)np.load("huge.npy", mmap_mode: "r");   // read-only view
-var rw  = (NDArray)np.load("huge.npy", mmap_mode: "r+");  // read-write, flushes to disk
+using NDMemmap readable = (NDMemmap)np.load("huge.npy", mmap_mode: "r");
+using NDMemmap writable = np.lib.format.open_memmap("result.npy", mode: "w+", dtype: "f8", shape: new Shape(2, 3));
+writable.SetAtIndex(1.5, 0);
+writable.flush();
 ```
 
-Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-write), `"c"` (copy-on-write). mmap needs a real file **path** (a stream/`byte[]` cannot be mapped), and NumSharp refuses to map files it would otherwise transform on read (big-endian, `<c8`) with a clear `NotSupportedException`. Fixed-width string files (`|S5`, `<U3`) map like numeric ones. A `StringDType` file holds a pickle, which has no fixed-size elements to map: NumPy and NumSharp raise `ValueError: Array can't be memory-mapped: Python objects in dtype.`
+Use `"r"` for read-only access, `"r+"` for read-write access, and `"c"` for copy-on-write. `np.lib.format.open_memmap` also creates a `.npy` file in `"w+"` mode. For a raw file without a NumPy header, use `np.memmap` with the dtype and an optional byte offset and shape.
+
+Memory mapping requires a file path and a dtype with a compatible fixed-width storage layout. Native fixed-width strings such as `|S5` and `<U3` can be mapped. Big-endian data and `<c8` raise `NotSupportedException` because ordinary NumSharp loading converts them. `StringDType` arrays are stored in a pickle and raise `ValueError` when mapped.
 
 ### The dtype map
 

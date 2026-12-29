@@ -18,13 +18,26 @@ namespace NumSharp
             /// <remarks>
             ///     Typed as C# sees NumPy's values: a format version is <c>(int major, int minor)</c>, a header a dictionary
             ///     of <c>descr</c> (string), <c>fortran_order</c> (bool) and <c>shape</c> (<c>long[]</c>), a file a
-            ///     <see cref="Stream"/>. Not offered: <c>open_memmap</c> (NumSharp has no <c>np.memmap</c>) and
-            ///     <c>isfileobj</c> (a test for CPython's file objects, which a C# <see cref="Stream"/> never is). NumPy's
+            ///     <see cref="Stream"/>. The <c>isfileobj</c> test for CPython file objects is Python-specific. NumPy's
             ///     ValueErrors are raised as <see cref="ValueError"/> with NumPy's texts. API-parity batch 13.
             /// </remarks>
             [ModuleName("np.lib.format")]
             public static class format
             {
+                /// <summary>Opens a mapped <c>.npy</c> file, or writes a new header and maps its data in <c>w+</c> mode.</summary>
+                /// <param name="filename">Path to the file.</param>
+                /// <param name="mode">The file mapping mode.</param>
+                /// <param name="dtype">Element type when creating the file, defaulting to <c>float64</c>.</param>
+                /// <param name="shape">Array dimensions when creating the file.</param>
+                /// <param name="fortran_order">Whether to create a column-major array.</param>
+                /// <param name="version">Optional format version to write.</param>
+                /// <param name="max_header_size">Maximum header size when reading an existing file.</param>
+                public static NDMemmap open_memmap(string filename, string mode = "r+", DType dtype = null,
+                                                    Shape? shape = null, bool fortran_order = false,
+                                                    (int major, int minor)? version = null,
+                                                    long max_header_size = NpyFormat.MaxHeaderSize)
+                    => NpyFormat.OpenMappedNpy(filename, mode, dtype, shape, fortran_order, version, max_header_size);
+
                 /// <summary>The alignment of the data that follows a header, in bytes (NumPy's <c>ARRAY_ALIGN</c>): every
                 ///     header is padded so the data starts on a multiple of it.</summary>
                 public const int ARRAY_ALIGN = NpyFormat.ArrayAlign;

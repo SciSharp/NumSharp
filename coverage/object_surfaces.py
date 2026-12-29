@@ -104,7 +104,7 @@ OBJECT_SURFACES = (
     # inherited ones included, are credited against it. Before generator 1.16.0 the surface had no owner, so all of
     # chararray read "missing" while NDCharArray implemented it (and the API diff gap map compared it).
     ObjectSurface("char.chararray", "String array objects", "NumSharp.NDCharArray"),
-    ObjectSurface("memmap", "Memory-mapped arrays", disposition="subsystem"),
+    ObjectSurface("memmap", "Memory-mapped arrays", "NumSharp.NDMemmap"),
     ObjectSurface("lib.npyio.DataSource", "Data sources"),
     ObjectSurface("lib.npyio.NpzFile", "Archive objects", "NumSharp.IO.NpzFile"),
     ObjectSurface("__array_namespace_info__", "Array API introspection"),
@@ -845,6 +845,7 @@ def _samples(np: Any) -> tuple[dict[str, Any], Any]:
         "ndenumerate": np.ndenumerate(np.array([0], dtype=np.int64)),
         "random.SeedSequence": np.random.SeedSequence(0),
         "lib.npyio.NpzFile": archive,
+        "memmap": np.empty(1, dtype=np.uint8).view(np.memmap),
         "vectorize": np.vectorize(lambda value: value),
         "lib.NumpyVersion": np.lib.NumpyVersion(np.__version__),
         # format_parser sets its public dtype attribute in __init__; any formats list builds it.
@@ -1012,7 +1013,7 @@ def object_surface_rows(
     of its own name, else by protocol_credit's C# spellings; a protocol NumPy refuses for
     every call is marked ``not_applicable`` (protocol_refusal) and never credited.
 
-    On a surface NumSharp has no type for (memmap, recarray, record, MaskedRecords), a member the class
+    On a surface NumSharp has no type for (recarray, record, MaskedRecords), a member the class
     inherits UNCHANGED from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
     type) is marked ``inherited_repeat`` with that class's id: the row repeats an API whose own row already
     counts, so generate_coverage.is_api_row keeps it out of every percentage, and the missing class shows
@@ -1186,7 +1187,7 @@ def object_surface_rows(
                 if member is None and type_inventory is not None and is_protocol_name(name) and not refusal:
                     credit = protocol_credit(spec.path, name, spec.clr_type, type_inventory)
                 # A class NumSharp lacks repeats every member it inherits unchanged from a catalogued class
-                # (memmap's 150 ndarray members): the row is kept, marked, and left out of the percentages.
+                # (recarray's inherited ndarray members): the row is kept, marked, and left out of the percentages.
                 repeat_of = None
                 if spec.clr_type is None and inspect.isclass(cls):
                     definer = defining_class(cls, name)

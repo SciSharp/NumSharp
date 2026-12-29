@@ -565,10 +565,9 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual("missing", rows["numpy.dtypes.StringDType.__reduce__"]["status"])
 
     def test_classes_numsharp_lacks_mark_their_inherited_members_as_repeats(self):
-        """On memmap / recarray / record / MaskedRecords (no NumSharp type), a member inherited unchanged from a class
+        """On recarray / record / MaskedRecords (no NumSharp type), a member inherited unchanged from a class
         the catalog lists itself names that class in ``inherited_repeat``; what the class defines is its own API."""
         expected = {
-            "numpy.memmap.sum": "numpy.ndarray", "numpy.memmap.flush": None, "numpy.memmap.__getitem__": None,
             "numpy.recarray.reshape": "numpy.ndarray", "numpy.recarray.field": None, "numpy.recarray.__getitem__": None,
             "numpy.record.item": "numpy.generic", "numpy.record.pprint": None,
             "numpy.ma.mrecords.MaskedRecords.filled": "numpy.ma.MaskedArray",
@@ -577,10 +576,12 @@ class ObjectSurfaceTests(unittest.TestCase):
         for row_id, repeat_of in expected.items():
             self.assertEqual(repeat_of, self.by_id[row_id].get("inherited_repeat"), row_id)
         # A class NumSharp has a type for credits its inherited members by inheritance instead: none is a repeat.
-        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray"):
+        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray", "numpy.memmap"):
             self.assertFalse([row["id"] for row in self.rows
                               if row.get("object_type") == owner and row.get("inherited_repeat")], owner)
-        self.assertIn("Inherited unchanged from numpy.ndarray", self.by_id["numpy.memmap.sum"]["notes"])
+        self.assertIn("Inherited unchanged from numpy.ndarray", self.by_id["numpy.recarray.reshape"]["notes"])
+        self.assertEqual("NumSharp.NDMemmap.flush", self.by_id["numpy.memmap.flush"]["numsharp_target"])
+        self.assertEqual("available", self.by_id["numpy.memmap.sum"]["status"])
 
     def test_scalar_type_members_are_credited_against_ndarray(self):
         """A NumPy scalar is a read-only 0-d NDArray: a scalar-type member is credited against NDArray by name or by

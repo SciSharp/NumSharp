@@ -556,6 +556,7 @@ namespace NumSharp.Tests.Fuzz
             // np.lib.format (API-parity batch 13): NumPy's .npy module over NpyFormat; each entry writes into a stream of
             // its own, so the only arrays are the operand's views and read_array's result.
             E(l, "np.lib.format.magic", "version 1.0", f => np.lib.format.magic(1, 0));
+            E(l, "np.lib.format.open_memmap", "existing file", f => np.lib.format.open_memmap(f.NpyPath, "r"));
             E(l, "np.lib.format.read_magic", "a version 2.0 prefix", f =>
                 Box(np.lib.format.read_magic(new MemoryStream(np.lib.format.magic(2, 0)))));
             E(l, "np.lib.format.dtype_to_descr", "float64", f => np.lib.format.dtype_to_descr(f.M.dtype));
@@ -634,6 +635,7 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.load", "npy bytes", f => np.load(f.NpyBytes));
             E(l, "np.load", "npz bytes", f => np.load(f.NpzBytes));
             E(l, "np.load", "npy path", f => np.load(f.NpyPath));
+            E(l, "np.memmap", "raw read-only mapping", f => np.memmap(f.NpyPath, mode: "r"));
             E(l, "np.load_npy", "bytes", f => np.load_npy(f.NpyBytes));
             E(l, "np.load_npy", "stream", f =>
             {
@@ -926,6 +928,17 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="l">The entry list.</param>
         private static void AddObjects(List<LeakCase> l)
         {
+            E(l, "NDMemmap.flush", "flush a writable mapping", f =>
+            {
+                using NDMemmap mapped = np.lib.format.open_memmap(f.NpyPath);
+                mapped.flush();
+                return null;
+            });
+            E(l, "NDMemmap.Item", "file-backed slice after parent disposal", f =>
+            {
+                using NDMemmap mapped = np.lib.format.open_memmap(f.NpyPath, "r");
+                return mapped[":1"];
+            });
             // ---- Generator (the stream methods ride grnd; these three do not) ----
             E(l, "Generator.ToString", "repr", f => f.Rng.ToString());
             E(l, "Generator.permuted", "axis copy", f => f.Rng.permuted(f.M, 1));

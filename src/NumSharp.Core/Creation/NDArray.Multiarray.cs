@@ -1008,6 +1008,9 @@ namespace NumSharp
                 return NDArray.NoneForStore(dtype);
             }
 
+            NDMemmap mapped = a as NDMemmap;
+            mapped?.ThrowIfDisposed();
+
             // A C# literal (NDArray.WasPythonLiteral) is NumPy's Python scalar, which np.asarray(value, dtype=...) converts
             // with PyArray_Pack into a NEW array: np.asarray(1000, dtype=np.int8) raises "Python integer 1000 out of bounds
             // for int8" and np.asarray(1.5, dtype=np.int8) is 1 — where a 0-d ndarray would be cast. A fresh array can never
@@ -1075,11 +1078,11 @@ namespace NumSharp
             // the array with that descriptor: np.asarray(u, dtype='<U2') shares u's memory but is not u (owndata false).
             if (noCopyNeeded)
             {
-                if (dtype is null || ReferenceEquals(dtype, a.dtype) || dtype.itemsize == 0)
+                if (mapped is null && (dtype is null || ReferenceEquals(dtype, a.dtype) || dtype.itemsize == 0))
                     return a;
                 // The view is a new object, and the explicit-0-d mark is per object: NumPy's view of an explicit 0-d array
                 // is an explicit 0-d array too, so the mark is carried over like on the copy paths.
-                var view = new NDArray(a.Storage.Alias(a.Shape)) { TensorEngine = a.TensorEngine };
+                NDArray view = a.WrapStorageView(a.Storage.Alias(a.Shape), subok: false);
                 return explicitZeroDim ? view.MarkExplicitZeroDimArray() : view;
             }
 
@@ -1379,6 +1382,19 @@ namespace NumSharp
             }
         }
 
+        private static NDArray AsAnyArrayOfMemmap(NDMemmap operand, DType dtype, char order, bool? copy = null)
+        {
+            operand.ThrowIfDisposed();
+            if (copy != true && (dtype is null || ReferenceEquals(dtype, operand.dtype)) && LayoutAlreadyOK(operand.Shape, order))
+                return operand;
+
+            using NDArray converted = asarray(operand, dtype, order, copy);
+            UnmanagedStorage storage = converted.Storage;
+            return ReferenceEquals(storage._baseStorage, operand.Storage._baseStorage ?? operand.Storage)
+                ? operand.WrapView(storage)
+                : new NDMemmap(storage, null);
+        }
+
         /// <summary>
         ///     NumPy's copy modes of <c>_array_fromobject_generic</c> with <c>subok</c>, the body of
         ///     <see cref="np.asanyarray(in object, DType, char?, string, bool?)"/> once the order letter and the device were
@@ -1418,6 +1434,8 @@ namespace NumSharp
                 return asanyarray(a, dtype, order);
             }
 
+            if (copy == true && operand is NDMemmap mapped)
+                return AsAnyArrayOfMemmap(mapped, dtype, order, copy: true);
             if (copy == true)
                 // NPY_COPY_ALWAYS on an array: PyArray_NewCopy in the requested order, cast when the dtype differs; a subclass
                 // operand's copy is created as its class (the subok fast path keeps the type).
@@ -1477,6 +1495,8 @@ namespace NumSharp
                 case NDArray nd when NDSubclass.IsOperand(nd):
                     // subok=True keeps the subclass, where np.asarray (the plain route below) would strip it.
                     return AsAnyArrayOfSubclass(nd, dtype, order);
+                case NDMemmap mapped:
+                    return AsAnyArrayOfMemmap(mapped, dtype, order);
                 case NDArray nd:
                     return np.asarray(nd, dtype, order);
                 case Backends.Iteration.NDExpr expression:

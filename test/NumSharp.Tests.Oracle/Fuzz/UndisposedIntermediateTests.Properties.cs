@@ -517,6 +517,7 @@ namespace NumSharp.Tests.Fuzz
                     }),
                 },
                 "NpzFile" => new[] { new ReadTarget("load_npz(bytes)", f => Disposable(np.load_npz(f.NpzBytes))) },
+                "NDMemmap" => new[] { new ReadTarget("existing npy mapping", f => Disposable(np.lib.format.open_memmap(f.NpyPath, "r"))) },
                 "NDListArray" => new[]
                 {
                     // An owning split result and a view of one: base / T / mT build new list arrays, flags reads the ranges'.
