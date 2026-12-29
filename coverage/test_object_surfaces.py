@@ -597,7 +597,12 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(("available", "alias", "NumSharp.NDArray.op_Addition"),
                          (add["status"], add["availability"], add["numsharp_target"]))
         self.assertEqual("missing", rows["numpy.generic.__pow__"]["status"], "C# has no ** operator")
-        self.assertEqual("missing", rows["numpy.integer.is_integer"]["status"])
+        for owner, members in (("integer", ("is_integer", "numerator", "denominator")),
+                               ("intc", ("bit_count",)),
+                               ("double", ("is_integer", "as_integer_ratio"))):
+            for name in members:
+                row = rows[f"numpy.{owner}.{name}"]
+                self.assertEqual(("available", "NumSharp.NDArray." + name), (row["status"], row["numsharp_target"]))
         refused = rows["numpy.void.__delitem__"]
         self.assertEqual(("missing", "not_applicable"), (refused["status"], refused["applicability"]))
         self.assertTrue(all(row["disposition"] == "candidate" for row in rows.values()))

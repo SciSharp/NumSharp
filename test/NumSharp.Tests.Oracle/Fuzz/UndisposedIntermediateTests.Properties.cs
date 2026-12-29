@@ -415,6 +415,10 @@ namespace NumSharp.Tests.Fuzz
 
             return m.Owner switch
             {
+                "ndarray" when m.Name is "numerator" or "denominator" => new[]
+                {
+                    new ReadTarget("integer scalar", _ => Disposable(NDArray.Scalar(-7))),
+                },
                 "ndarray" => NdarrayTargets,
                 // A fresh RandomState, not the global singleton: the settable Seed REseeds its instance.
                 "np.random" => new[] { new ReadTarget("RandomState(1234)", _ => (np.random.RandomState(1234), Noop)) },

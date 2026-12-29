@@ -2389,9 +2389,41 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_scalar_numeric():
+    def emit_member(name, dtype, input_value, member, owner, sample):
+        _, desc = operand(input_value, "own")
+        def call(operands):
+            scalar = dtype(operands[0][()])
+            result = getattr(scalar, member)
+            return str(result() if callable(result) else result)
+        emit("scalar_numeric", f"ndarray.{member}", f"{name}:{sample}", [desc],
+             {"dtype": name, "member": f"{owner}.{member}"}, "text", call)
+
+    for name in ("byte", "short", "intc", "long", "longlong", "ubyte", "ushort", "uintc", "ulong", "ulonglong"):
+        dtype = getattr(np, name)
+        info = np.iinfo(dtype)
+        samples = {"min": info.min, "max": info.max, "zero": 0, "mixed_bits": -93 if info.min < 0 else 93}
+        for sample, value in samples.items():
+            for member in ("bit_count", "numerator", "denominator", "is_integer"):
+                owner = name if member == "bit_count" else "integer"
+                emit_member(name, dtype, dtype(value), member, owner, sample)
+
+    for name in ("half", "single", "double", "longdouble"):
+        dtype = getattr(np, name)
+        # The project's longdouble lane is binary64 on all hosts. Test values exactly representable in it.
+        storage = np.float64 if name == "longdouble" else dtype
+        info = np.finfo(storage)
+        samples = {"negative_zero": -0.0, "integral": -12.0, "fraction": -1.25, "decimal": 0.1,
+                   "subnormal": info.smallest_subnormal, "max": info.max, "inf": np.inf,
+                   "negative_inf": -np.inf, "nan": np.nan}
+        for sample, value in samples.items():
+            for member in ("is_integer", "as_integer_ratio"):
+                emit_member(name, dtype, storage(value), member, name, sample)
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7]
+            gen_batch7, gen_scalar_numeric]
 
 
 def write_jsonl(path, cases):

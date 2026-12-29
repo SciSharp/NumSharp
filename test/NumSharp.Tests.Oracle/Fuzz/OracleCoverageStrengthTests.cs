@@ -154,6 +154,7 @@ namespace NumSharp.Tests.Fuzz
             ["meshgrid"] = "dtype-PRESERVING coordinate construction: int32/f64/c128 span the width classes",
             ["nested_iters"] = "iteration-ORDER protocol: traversal is dtype-independent (int32/f64/c128 span widths)",
             ["nditer_values"] = "iteration-ORDER protocol: the value stream's ORDER is dtype-independent",
+            ["ndarray.as_integer_ratio"] = "floating scalar ratios use float16, float32 and float64; longdouble shares the float64 lane",
             ["ndarray.getfield"] = "dtype-window accessor: complex128->float64 offsets are the canonical NumPy use (same-size reinterprets ride ndarray.view)",
             ["unique_values"] = "float lanes only: int/complex unique_values is NumPy-hash-order divergent [Misaligned]; the sorted twins gate those",
 
