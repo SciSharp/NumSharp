@@ -69,8 +69,9 @@ namespace NumSharp.Tests.Fuzz
         // the exception. The corpus expresses 13 directly, Char through the uint16 proxy weave,
         // and Decimal through the independent C# oracle (decimal_*.jsonl) — so "covered" here
         // means the op key carries the dtype as an operand (value OR error cell; a gated
-        // rejection IS coverage of the combination), with the params/expected dtype as the
-        // fallback for zero-operand creation ops. Two rules, both ratchets:
+        // rejection IS coverage of the combination). Descriptor resolvers count the concrete input
+        // descriptors supplied in params.dtypes. Zero-operand creation ops use the requested or
+        // expected dtype. Two rules, both ratchets:
         //   1. every op reaches >= 4 distinct dtypes, or carries a one-line entry in
         //      FixedDtypeOps saying why its dtype axis is narrower BY DESIGN — self-retiring in
         //      both directions (a listed op that disappears, or that grows past the floor, fails
@@ -264,6 +265,12 @@ namespace NumSharp.Tests.Fuzz
                             set.Add(c.ExpectedDtype);
                     }
                 }
+
+                if (file.ResolverInputDtypes is not null)
+                    foreach (KeyValuePair<string, HashSet<string>> resolver in file.ResolverInputDtypes)
+                        foreach (string dtype in resolver.Value)
+                            if (DtypeOpFloors.ContainsKey(dtype))
+                                opDtypes[resolver.Key].Add(dtype);
             }
 
             var failures = new List<string>();

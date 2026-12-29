@@ -173,6 +173,29 @@ namespace NumSharp.Tests.Fuzz
 
         [TestMethod]
         [TestCategory("FuzzMatrix")]
+        public void Survey_KeepsResolverInputDescriptorsSeparateFromArrayOperands()
+        {
+            const string content = """
+                {"params":{"dtypes":["f8","f8",null],"dtypes":["i4","#int","f8"],"signature":["f4",null,null]},"op":"ufunc.add.resolve_dtypes","operands":[]}
+                {"op":"ufunc.add.resolve_dtypes","params":{"dtypes":[null,"<i2",null]},"expects_throw":true}
+                {"op":"ufunc.equal.resolve_dtypes","params":{"dtypes":["#float","?","?"],"DTYPES":["f8","f8",null]}}
+                {"op":"ufunc.power.resolve_dtypes","params":null}
+                {"op":"ufunc.subtract.resolve_dtypes"}
+                {"op":"add","params":{"dtypes":["not a dtype","f8",null]},"operands":[{"dtype":"int8"}]}
+                """;
+            SurveyFile survey = CorpusSurvey.ScanContent("resolver.jsonl", Encoding.UTF8.GetBytes(content));
+
+            Assert.AreEqual(2, survey.ResolverInputDtypes.Count);
+            CollectionAssert.AreEquivalent(new[] { "int32", "int16" },
+                survey.ResolverInputDtypes["ufunc.add.resolve_dtypes"].ToArray());
+            CollectionAssert.AreEqual(new[] { "bool" }, survey.ResolverInputDtypes["ufunc.equal.resolve_dtypes"].ToArray());
+            Assert.AreEqual(0, survey.Cases[0].OperandDtypes.Length);
+            Assert.AreEqual("", survey.Cases[0].DtypeSignature);
+            CollectionAssert.AreEqual(new[] { "int8" }, survey.Cases[5].OperandDtypes);
+        }
+
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
         public void Survey_RejectsMalformedHeaders()
         {
             // A header field of the wrong type or a line that is not one JSON object fails the scan, as it fails the

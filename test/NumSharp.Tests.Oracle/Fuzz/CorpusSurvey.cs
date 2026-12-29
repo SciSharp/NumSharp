@@ -96,7 +96,7 @@ namespace NumSharp.Tests.Fuzz
             var cases = new List<SurveyCase>(CorpusFile.CountLines(utf8));
             foreach (ReadOnlySpan<byte> line in new CorpusFile.LineEnumerator(utf8))
                 cases.Add(scanner.ScanLine(line));
-            return new SurveyFile(name, cases.ToArray());
+            return scanner.CompleteFile(name, cases.ToArray());
         }
 
         /// <summary>
@@ -109,6 +109,7 @@ namespace NumSharp.Tests.Fuzz
             private readonly Dictionary<string, string[]> _dtypeLists = new(StringComparer.Ordinal);
             private readonly List<KeyValuePair<string, string>> _params = new();
             private readonly List<string> _dtypes = new();
+            private Dictionary<string, HashSet<string>> _resolverInputDtypes;
 
             /// <summary>Scans every case line of an opened corpus file.</summary>
             /// <param name="file">The opened file.</param>
@@ -132,7 +133,14 @@ namespace NumSharp.Tests.Fuzz
                     }
                     n++;
                 }
-                return new SurveyFile(file.Name, cases);
+                return CompleteFile(file.Name, cases);
+            }
+
+            internal SurveyFile CompleteFile(string name, SurveyCase[] cases)
+            {
+                SurveyFile result = new(name, cases, _resolverInputDtypes);
+                _resolverInputDtypes = null;
+                return result;
             }
 
             /// <summary>
@@ -236,9 +244,47 @@ namespace NumSharp.Tests.Fuzz
                 if (op == "rnd" && distPresent && dist == null)
                     throw new JsonException("an 'rnd' case's params.dist must be a string");
 
+                if (paramSignature != "{}" && op is not null && op.StartsWith("ufunc.", StringComparison.Ordinal) &&
+                    op.EndsWith(".resolve_dtypes", StringComparison.Ordinal))
+                    CollectResolverInputDtypes(op);
+
                 return new SurveyCase(op, layout, valueclass, dtypes, dtypeSignature, hasZeroD, paramSignature,
                                       dist, ufunc, paramDtype, hasAxes, expectedKind, expectedDtype, hasTruth,
                                       error || expectsThrow);
+            }
+
+            private void CollectResolverInputDtypes(string op)
+            {
+                // ReadParams already captured the raw JSON and applied last-wins semantics.
+                // Decode only this parameter of resolver cases and retain only the per-op union.
+                foreach (KeyValuePair<string, string> param in _params)
+                {
+                    if (param.Key != "dtypes")
+                        continue;
+                    using JsonDocument document = JsonDocument.Parse(param.Value);
+                    if (document.RootElement.ValueKind != JsonValueKind.Array)
+                        return;
+                    int slot = 0;
+                    foreach (JsonElement descriptor in document.RootElement.EnumerateArray())
+                    {
+                        // These corpus keys are binary ufuncs. Later slots constrain the result,
+                        // and do not justify counting a dtype as exercised on the input side.
+                        if (slot++ == 2)
+                            break;
+                        if (descriptor.ValueKind != JsonValueKind.String)
+                            continue;
+                        string spelling = descriptor.GetString();
+                        if (spelling is "#int" or "#float" or "#complex")
+                            continue;
+
+                        string name = np.dtype(spelling).name;
+                        _resolverInputDtypes ??= new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                        if (!_resolverInputDtypes.TryGetValue(op, out HashSet<string> inputDtypes))
+                            _resolverInputDtypes[op] = inputDtypes = new HashSet<string>(StringComparer.Ordinal);
+                        inputDtypes.Add(name);
+                    }
+                    return;
+                }
             }
 
             /// <summary>
@@ -554,7 +600,10 @@ namespace NumSharp.Tests.Fuzz
     /// <summary>One scanned corpus file: its name and one header record per case, in file order.</summary>
     /// <param name="Name">The file name (e.g. <c>reduce.jsonl</c>), which the gates filter tiers by.</param>
     /// <param name="Cases">The header records; shared, never mutate.</param>
-    internal sealed record SurveyFile(string Name, SurveyCase[] Cases);
+    /// <param name="ResolverInputDtypes">Canonical descriptor names by binary resolver op, when present. These do not
+    /// occupy an array operand slot in the case headers. Shared, never mutate.</param>
+    internal sealed record SurveyFile(string Name, SurveyCase[] Cases,
+        IReadOnlyDictionary<string, HashSet<string>> ResolverInputDtypes = null);
 
     /// <summary>
     ///     The header fields of one corpus case — everything the coverage gates read, nothing they do not. Strings are

@@ -3006,6 +3006,10 @@ def gen_ufunc_reduction_methods():
         special = operand(np.array([0, -0.0, np.nan, 1, -np.inf, np.nan], dtype="float64"), "c")[1]
         check(ufunc, "reduceat", "nan_zero", [special], indices=[0, 2, 4])
 
+DISCRETE_OUTER_UFUNCS = ("bitwise_and", "bitwise_or", "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm")
+UFUNC_OUTER_LAYOUTS = (("c", "c"), ("f", "f"), ("strided_neg", "c_offset"), ("bcast_offset", "reversed"))
+
+
 def gen_ufunc_outer_methods():
     names = (
         "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder", "fmod",
@@ -3013,7 +3017,6 @@ def gen_ufunc_outer_methods():
         "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or", "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm",
         "hypot", "arctan2", "logaddexp", "logaddexp2", "nextafter", "copysign", "heaviside", "divmod",
     )
-    discrete = {"bitwise_and", "bitwise_or", "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm"}
     complex_ok = {"add", "subtract", "multiply", "true_divide", "power", "float_power", "maximum", "minimum",
                   "fmax", "fmin", "equal", "not_equal", "logical_and", "logical_or", "logical_xor"}
 
@@ -3032,7 +3035,7 @@ def gen_ufunc_outer_methods():
              "tuple" if name == "divmod" else "array", call)
 
     for name in names:
-        dtypes = ["int16", "uint64"] if name in discrete else ["int16", "float32", "float64"]
+        dtypes = ["int16", "uint64"] if name in DISCRETE_OUTER_UFUNCS else ["int16", "float32", "float64"]
         if name in complex_ok:
             dtypes += ["complex128"]
         for dtype in dtypes:
@@ -3042,7 +3045,7 @@ def gen_ufunc_outer_methods():
             # The fractional/complex exponent branch's libm difference is already tracked as F5.
             if dtype == "complex128" and name in ("power", "float_power"):
                 right = values((3, 2), "int16", seed=2, lo=1, hi=3).astype(dtype)
-            for lhs, rhs in (("c", "c"), ("f", "f"), ("strided_neg", "c_offset"), ("bcast_offset", "reversed")):
+            for lhs, rhs in UFUNC_OUTER_LAYOUTS:
                 pair = [operand(left, lhs)[1], operand(right, rhs)[1]]
                 check(name, f"{dtype}:{lhs}:{rhs}", pair)
         left = operand(np.array([2, 3], dtype="int16"), "c")[1]
@@ -3055,6 +3058,19 @@ def gen_ufunc_outer_methods():
         outputs = [operand(np.full_like(slot, 7), "strided_neg")[1]
                    for slot in (expected if name == "divmod" else (expected,))]
         check(name, "masked_out", [left, right, *outputs, mask], out=True, mask=True)
+
+
+def gen_ufunc_outer_int32():
+    """Widen the discrete outer matrix at the end so the established cases keep their IDs."""
+    left = values((2, 3), "int32", seed=1, lo=1, hi=4)
+    right = values((3, 2), "int32", seed=2, lo=1, hi=3)
+    for name in DISCRETE_OUTER_UFUNCS:
+        outer = getattr(np, name).outer
+        for lhs, rhs in UFUNC_OUTER_LAYOUTS:
+            pair = [operand(left, lhs)[1], operand(right, rhs)[1]]
+            emit("ufunc_outer", f"ufunc.{name}.outer", f"int32:{lhs}:{rhs}", pair, {}, "array",
+                 lambda operands: outer(*operands))
+
 
 def gen_ufunc_nan_extrema_methods():
     def check(ufunc, method, label, descs, **params):
@@ -3244,7 +3260,7 @@ SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, 
             gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
             gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
             gen_genfromtxt, gen_record_io, gen_genfromtxt_records, gen_ufunc_reduction_methods, gen_ufunc_outer_methods, gen_ufunc_nan_extrema_methods, gen_ufunc_bit_reduction_methods,
-            gen_ufunc_indexed_methods, gen_ufunc_dtype_resolution]
+            gen_ufunc_indexed_methods, gen_ufunc_dtype_resolution, gen_ufunc_outer_int32]
 
 
 def write_jsonl(path, cases):
