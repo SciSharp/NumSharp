@@ -27,7 +27,7 @@ If you have written NumPy before, these pages are the fastest way to map that kn
 | [Broadcasting](../broadcasting.md) | How arrays of different shapes combine in arithmetic - the shape rules and the stride-0 mechanism | [basics.broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html) |
 | [Copies and views](copies-and-views.md) | Which operations share memory and which duplicate it, and how to tell | [basics.copies](https://numpy.org/doc/stable/user/basics.copies.html) |
 | [Strings, bytes and chararrays](strings-and-bytes.md) | Fixed-width S/U, variable-width StringDType, missing values, text computation, numpy.char and NDCharArray; how they differ from C# Char | [basics.strings](https://numpy.org/doc/stable/user/basics.strings.html) |
-| [Structured arrays](structured-arrays.md) | Why NumSharp does not implement record/structured dtypes, and the .NET-idiomatic alternatives | [basics.rec](https://numpy.org/doc/stable/user/basics.rec.html) |
+| [Structured arrays](structured-arrays.md) | Record layouts, named fields, views and I/O | [basics.rec](https://numpy.org/doc/stable/user/basics.rec.html) |
 | [Universal functions (ufunc) basics](ufuncs.md) | Elementwise ops, `out=`/`where=`/`dtype=`, broadcasting, casting, and reductions | [basics.ufuncs](https://numpy.org/doc/stable/user/basics.ufuncs.html) |
 
 > **Data types** and **Broadcasting** already have dedicated, in-depth NumSharp guides ([Dtypes](../dtypes.md), [Broadcasting](../broadcasting.md)); they *are* the NumSharp conversions of NumPy's data-types and broadcasting articles, so they are linked here rather than duplicated.
@@ -39,7 +39,7 @@ If you have written NumPy before, these pages are the fastest way to map that kn
 NumSharp's goal is that ported NumPy code behaves identically. So each article follows its NumPy source closely - same concepts, same section order, the same worked examples - but:
 
 - **Code is C#, not Python.** `np.zeros((2, 3))`, `arr["1:3, :2"]`, `arr.astype(np.float64)`. Python slice literals (`a[1:5:2]`) become **strings** in C# (`a["1:5:2"]`) because C# has no slice syntax - see [Indexing](indexing.md).
-- **NumSharp's dtypes follow NumPy's model.** Arrays can hold numbers, Unicode strings, byte strings or variable-width `StringDType` text; `Decimal` and `Char` add .NET-specific choices. Object, void and structured arrays, native `complex64` storage and datetime/timedelta storage are not represented. Each article explains the relevant rules and alternatives.
+- **NumSharp's dtypes follow NumPy's model.** Arrays can hold numbers, text, datetime and timedelta values, opaque bytes and fixed-width structured records. `Decimal` and `Char` are .NET-specific choices.
 - **Divergences are documented, never silent.** Where NumSharp cannot match NumPy exactly (e.g. a C# `int[]` is a *strong* array that wraps on downcast, where a Python list is *weak* and raises), the article flags it. Behavioral differences are gated in the test suite under the `Misaligned` category.
 
 ---

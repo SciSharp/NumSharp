@@ -536,7 +536,7 @@ result[3, 2, 4];                        // 17  == a[3] + b[2]*c[4]
 
 ### Indexing with strings
 
-NumPy indexes structured arrays by field name (`x['age']`). NumSharp has no structured dtype - see [Structured arrays](fundamentals/structured-arrays.md).
+Use `x["age"]` to select a field from a structured array. See [Structured arrays](fundamentals/structured-arrays.md) for layout and view rules.
 
 ---
 

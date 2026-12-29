@@ -4,7 +4,7 @@
 
 - **Basic indexing** - integers and slices → returns a **view** (shared memory).
 - **Advanced indexing** - integer arrays and boolean masks → returns a **copy**.
-- **Field access** - string field names → *not supported* in NumSharp (no structured dtypes; see below).
+- **Field access** - string field names and string-array projections select fields from structured arrays.
 
 This page explains the concepts and the one syntactic difference from NumPy that matters most (Python slice literals become C# **strings**). For the full catalogue of accessors - every getter and setter, with the conversion and write-through rules - see [Getting & Setting Values](../getting-and-setting-values.md).
 
@@ -174,9 +174,9 @@ When advanced indices are mixed with slices, the advanced part is a copy and the
 
 ---
 
-## Field access - not supported
+## Field access
 
-NumPy lets you index a **structured array** by field name (`x['age']`). NumSharp does not implement structured/record dtypes, so there is no string-field indexing. See [Structured arrays](structured-arrays.md) for why, and the .NET-idiomatic alternatives (parallel `NDArray`s, struct arrays, `NDArray<T>`).
+Use `x["age"]` to view a native field whose byte strides are whole field elements. Use `x[new[] { "age", "weight" }]` to view several fields while preserving their original offsets and record width. See [Structured arrays](structured-arrays.md).
 
 ---
 

@@ -3,12 +3,10 @@
 NumSharp reads and writes the same file formats NumPy does, and - for the `.npy`/`.npz` binary format - its output is **byte-for-byte identical** to `np.save`, not merely readable by NumPy. This page covers the three families of I/O:
 
 - **`.npy` / `.npz`** - NumPy's native binary array format (the default choice).
-- **Text** - `loadtxt` / `savetxt` for CSV/TSV and other delimited data.
+- **Text** - `loadtxt` and `genfromtxt` for delimited data, `fromregex` for structured text matches, and `savetxt` to write text.
 - **Raw binary / bytes** - `fromfile` / `tofile` / `frombuffer` / `fromstring`.
 
-> NumPy's own *I/O* fundamentals article is entirely about `genfromtxt`, which NumSharp does **not** implement (it requires structured/masked dtypes NumSharp has no analog for). This page instead documents the I/O surface NumSharp actually provides. See [What is not implemented](#what-is-not-implemented) at the end.
-
-<!-- Tests: NumSharp.Tests.Documentation.FundamentalsIoDocTests - every code example on this page is executed and asserted in test/NumSharp.Tests/Documentation/FundamentalsIoDocTests.cs. Section → method(s):
+<!-- Tests: NumSharp.Tests.Documentation.FundamentalsIoDocTests cover the examples below. NpyMemmapTests covers open_memmap and flush.
      .npy save/load round-trip → Npy_SaveLoad_RoundTrip
      .npz dictionary keys + npz.f dot access → Npz_DictionaryKeys_And_DotAccess
      np.load returns object dispatched on kind → Load_ReturnsObject_DispatchedOnKind
@@ -50,14 +48,16 @@ NDArray b = npz.f.bias;                            // BagObj dot-access (NumPy's
 
 ### Memory-mapping large files
 
-`mmap_mode` returns an `NDArray` backed by a memory-mapped view - zero-copy, released with the array:
+`mmap_mode` returns an `NDMemmap` backed by a memory-mapped file. Views keep the mapping alive until the last owner or view is disposed.
 
 ```csharp
-var big = (NDArray)np.load("huge.npy", mmap_mode: "r");   // read-only view
-var rw  = (NDArray)np.load("huge.npy", mmap_mode: "r+");  // read-write, flushes to disk
+using NDMemmap readable = (NDMemmap)np.load("huge.npy", mmap_mode: "r");
+using NDMemmap writable = np.lib.format.open_memmap("result.npy", mode: "w+", dtype: "f8", shape: new Shape(2, 3));
+writable.SetAtIndex(1.5, 0);
+writable.flush();
 ```
 
-Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-write), `"c"` (copy-on-write). mmap needs a real file **path** (a stream/`byte[]` cannot be mapped), and NumSharp refuses to map files it would otherwise transform on read (big-endian, `<c8`) with a clear `NotSupportedException`. Fixed-width string files (`|S5`, `<U3`) map like numeric ones. A `StringDType` file holds a pickle, which has no fixed-size elements to map: NumPy and NumSharp raise `ValueError: Array can't be memory-mapped: Python objects in dtype.`
+Modes include read-only (`"r"`), read-write (`"r+"`), and copy-on-write (`"c"`). `open_memmap` also creates a `.npy` file in `"w+"` mode, and `np.memmap` maps a raw file without a NumPy header. A memory mapping requires a path and fixed-width storage. Standalone primitive arrays must use host byte order. Mapped records preserve the byte order of each field.
 
 ### The dtype map
 
@@ -65,13 +65,13 @@ Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-
 |------------------|----------------|-------|
 | `\|b1`, `\|i1`, `\|u1` | Boolean, SByte, Byte | single-byte types use the `\|` prefix |
 | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | Int16…UInt64, Half, Single, Double | direct |
-| `<c16` | Complex | `<c8` (complex64) widens to Complex on read |
+| `<c8`, `<c16` | Complex64, Complex | two components of float32 or float64 respectively |
 | `\|S5`, `<U3`, `>U3` | fixed-width strings (`S`, `U`) | byte for byte; a `>U3` file is byte-swapped per code point |
 | `<U1` (written) | Char | a `Char` array is written as `<U1` (2-byte UTF-16 → 4-byte UCS-4; non-BMP rejected) |
 | `\|O` with NumPy's pickle | `StringDType` (`T`) | NumPy's protocol-4 pickle of the array, byte for byte; loading needs `allow_pickle: true` (see [`.npy` files](strings-and-bytes.md#npy-files)) |
 | - | Decimal | **`NotSupportedException`** - no NumPy dtype |
 
-Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Object arrays other than a `StringDType` array's pickle, structured/subarray dtypes, `datetime64`/`timedelta64`, `V`, zero-width `S0`/`U0`, `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
+Standalone numeric data is converted to host byte order as needed. Structured arrays retain their field byte orders. A `<U1` file reads back as a `<U1` string array. Arbitrary object arrays, sub-array dtypes, zero-width fixed strings and unsupported extended-precision descriptors raise a capability-specific error. The pickle reader accepts the representation NumPy writes for a `StringDType` array.
 
 ---
 
@@ -187,13 +187,9 @@ The `.npy`/`.npz` path streams in 256 KB chunks and round-trips files **larger t
 
 | NumPy function | Status | Use instead |
 |----------------|--------|-------------|
-| `np.genfromtxt` | **not implemented** | `np.loadtxt` (needs no missing-value/structured support), or parse yourself |
-| `np.fromregex` | **not implemented** | requires structured dtypes; parse with .NET regex + `np.array` |
 | `.bz2` / `.xz` / `.lzma` file names in `loadtxt` / `savetxt` | **refused** (`NotSupportedException`) | .NET has no decompressor for them; decompress first, or use `.gz` |
 | URLs in `loadtxt` | **not implemented** (NumPy's `DataSource` downloads them) | download first |
-| Structured/record `.npy` files | **read raises** | `.npy` files with a structured dtype are rejected - NumSharp has no structured dtype ([Structured arrays](structured-arrays.md)) |
-
-Both `genfromtxt` and `fromregex` are built on NumPy's structured-dtype and masked-array machinery, which NumSharp does not model. Their non-structured subset is already covered by `loadtxt`.
+| Structured fields with sub-array shapes or object references | **refused** (`NotSupportedException`) | use supported fixed-width fields or store separate arrays |
 
 ---
 

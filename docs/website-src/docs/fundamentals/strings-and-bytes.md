@@ -1177,7 +1177,8 @@ A `U` to `S` cast encodes ASCII only, as NumPy does. Keep non-ASCII text in a `U
 | `np.quantile` / `np.percentile` | NumPy's results for the methods that pick an element; the interpolating methods raise NumPy's `TypeError` |
 | Operations without a text loop (`np.sqrt`; `np.sum` of `S` / `U`) | NumPy's exception and message |
 | `np.dtypes.StringDType(...)` / `np.dtype("T")` | NumPy's variable-width `StringDType`: storage, element access, copies, gathers, scatters, casts and printing as NumPy's; comparisons, truth values, `add` / `multiply` / `maximum` / `minimum`, the reductions, the sorts, searches, unique values, set routines and order statistics compute with NumPy's results and its ordering of missing values |
-| `np.dtype("V7")` / `"O"` | `NotSupportedException` |
+| `np.dtype("V7")` | Seven opaque bytes per element |
+| `np.dtype("O")` | `NotSupportedException` |
 | `NPTypeCode.Char` | A 2-byte UTF-16 code unit dtype, written to `.npy` as `<U1` |
 | `np.frombuffer(byte[], dtype)` | Reinterprets raw bytes as an array, string dtypes included |
 

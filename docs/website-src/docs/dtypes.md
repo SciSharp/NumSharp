@@ -79,7 +79,7 @@ Use strings when the dtype is dynamic (from config, JSON, a file header), or to 
 
 ## Dtype String Parsing
 
-NumSharp's `np.dtype(string)` mirrors NumPy 2.x for supported dtypes. It raises NumPy's `TypeError` for invalid strings and `NotSupportedException` for recognized forms such as `V`, `O`, sub-array and structured dtypes.
+NumSharp's `np.dtype(string)` mirrors NumPy 2.x for supported dtypes. It raises NumPy's `TypeError` for invalid strings and `NotSupportedException` for recognized unsupported forms such as `O` and sub-array dtypes.
 
 ### Single-char codes
 
@@ -102,8 +102,9 @@ NumSharp's `np.dtype(string)` mirrors NumPy 2.x for supported dtypes. It raises 
 | `"c"` | `S1` | a 1-byte bytestring (NumPy's `'c'`) |
 | `"S"` / `"a"` / `"U"` | `S` / `S` / `<U` | unsized string descriptors (`itemsize` 0): a creation or a cast sizes them from the data |
 | `"T"` | `StringDType()` | variable-width UTF-8; use `np.dtypes.StringDType(na_object: ..., coerce: ...)` for parameters |
-| `"V"` / `"O"` | **throws** | void, object-not supported |
-| `"M"` / `"m"` | datetime64 / timedelta64 descriptors | parse, promote and cast-check; arrays cannot be allocated yet |
+| `"V"` | void | fixed-width opaque bytes, as in `"V7"` |
+| `"O"` | **throws** | object dtype |
+| `"M"` / `"m"` | datetime64 / timedelta64 | signed 64-bit counts with a unit in the dtype |
 
 A single control character below `"\x18"` is a type NUMBER, as in NumPy (`np.dtype("\x0c")` is float64, `np.dtype("\x00")` bool, `np.dtype("\x13")` the unsized `<U`).
 
@@ -152,7 +153,7 @@ Byte-order prefixes (`<`, `>`, `=`, `|`) are parsed, not discarded, before a sin
 
 An invalid string throws NumPy's `TypeError` with NumPy's text, the string quoted the way Python's `repr` quotes it
 (`data type "a'b" not understood`); a removed alias says `Alias 'bool8' was removed in NumPy 2.0. Use a name without a
-digit at the end.` A string that NumPy accepts but whose dtype NumSharp has no storage for (void, object,
+digit at the end.` A string that NumPy accepts but whose dtype NumSharp has no storage for (object
 and the 16-byte long double `f16` / `float128` where the platform has one, as 64-bit Linux does) throws
 `NotSupportedException` saying `is not supported by NumSharp`, so a caller can tell "not a dtype" from "a dtype
 NumSharp lacks".
@@ -160,12 +161,12 @@ NumSharp lacks".
 A comma string - a top-level comma, a leading digit or a leading `()` - is read the way NumPy's `_commastring` reads
 it: each field is `[byte order][repeat count][byte order]dtype`. A field whose NumPy result is a plain dtype parses:
 `np.dtype("()f8")` is float64 (an empty repeat count is the type itself), and a count sizes an unsized string class,
-so `np.dtype("5U")` is `<U5`, `np.dtype("2>U")` is `>U2` and `np.dtype("3S")` is `S3`. A sub-array (`"3f8"`,
-`"(2,3)i4"`) or a structured dtype (`"i4,f8"`) throws `NotSupportedException` (`NumPy dtype '3f8' (a sub-array
-dtype) is not supported by NumSharp`), and only after NumPy's own errors in the string, which keep NumPy's type and
+so `np.dtype("5U")` is `<U5`, `np.dtype("2>U")` is `>U2` and `np.dtype("3S")` is `S3`. A record such as
+`"i4,f8"` parses with the field names `f0` and `f1`. Sub-array forms such as `"3f8"` and `"(2,3)i4"` throw
+`NotSupportedException` after validating NumPy's syntax. Invalid strings retain NumPy's type and
 text: a `ValueError` such as `invalid shape in fixed-type tuple: dimension does not fit into a C int.`,
 `inconsistent byte-order specification < and >` or `invalid itemsize in generic type tuple` (`"()U"`), a `TypeError`
-for a field NumPy does not understand (`np.dtype("F,xyz")` names `'xyz'`, although NumSharp has no `F`), and a
+for a field NumPy does not understand (`np.dtype("F,xyz")` names `'xyz'`), and a
 `SyntaxError` for a repeat count that is not a Python literal (`np.dtype("01f8")`: `leading zeros in decimal integer
 literals are not permitted; use an 0o prefix for octal integers (<unknown>, line 1)`).
 
@@ -250,20 +251,22 @@ int r = (int)real;      // 3
 
 ---
 
-## NumPy Types NumSharp Doesn't Support
+## Record and temporal types
 
-NumPy has several dtype families that NumSharp does not store as arrays. They are separate from the **supported** text families: `bytes_` (`S`), `str_` (`U`) and variable-width `StringDType` (`T`). See [Working with arrays of strings and bytes](fundamentals/strings-and-bytes.md).
+The table covers record and temporal types and the remaining storage limits. See [Working with arrays of strings and bytes](fundamentals/strings-and-bytes.md) for text dtypes.
 
-| NumPy dtype | NumPy character | Why not in NumSharp |
+| NumPy dtype | NumPy spelling | NumSharp storage |
 |-------------|-----------------|---------------------|
-| `void` / `V` | `V` | NumPy "raw bytes" scalar. No .NET equivalent; use `byte[]` or `Memory<byte>`. |
-| `object` / `O` | `O` | Arbitrary Python-object arrays. Use .NET collections; `NDArray<object>` is not supported. The string split functions return the specialized `NDListArray`, not a general object dtype. |
-| `datetime64` | `M`, `M8[ns]` etc. | The descriptors exist (they parse, print, promote and cast-check with NumPy's unit rules), but arrays of them cannot be allocated yet. Use `DateTime[]` directly, or `long[]` with epoch seconds. |
-| `timedelta64` | `m`, `m8[us]` etc. | Same as `datetime64`: descriptors only. Use `TimeSpan[]` or `long[]`. |
-| Structured / record dtypes | comma strings with several fields: `"f8,i4"`, `"f8,"` | NumPy allows composite dtypes like `np.dtype([('x', 'f4'), ('y', 'i4')])` for heterogeneous records. NumSharp throws on every comma string whose NumPy result is structured, after NumPy's own errors in it. Use a struct array or multiple parallel `NDArray`s. |
+| `void` / `V` | `V` | Fixed-width opaque bytes. A scalar exposes its payload as a `byte[]`. |
+| `object` / `O` | `O` | `NotSupportedException`. The string split functions use `NDListArray`. |
+| `datetime64` | `M`, `M8[ns]` | Eight-byte date counts with a unit and multiplier in the dtype. |
+| `timedelta64` | `m`, `m8[us]` | Eight-byte duration counts with a unit and multiplier in the dtype. |
+| Structured / record dtypes | `"f8,i4"`, `"f8,"` | Fixed-width records with named fields and byte offsets. See [Structured arrays](fundamentals/structured-arrays.md). |
 | Sub-array dtypes | `('f4', (3,))`; comma strings with a repeat count: `"3f8"`, `"(2,)f8"` | NumPy dtype-with-subshape. Not supported. A count on an unsized string class is no sub-array: `"5U"` is `<U5`, and `"()f8"` is float64. |
 
-Every row above is tested in `test/NumSharp.Tests/Creation/DTypeStringParityTests.cs` with an `ExpectThrow` assertion. If you run into one of these in ported NumPy code, the exception message tells you which NumSharp alternative to use.
+The dtype parser and storage tests cover the supported spellings and the errors raised by unsupported dtypes.
+
+Standalone temporal arrays store counts in host byte order. A temporal field inside a record can keep an explicit non-native byte order.
 
 ---
 
@@ -633,7 +636,7 @@ Rules worth knowing:
   with NumPy's `TypeError`.
 
 The type tables are there too: `np.typecodes` (NumPy's type-code strings), `np.sctypeDict` (NumPy's type names, each
-mapped to the NumSharp dtype, omitting the classes without descriptors such as `object_` and `void`),
+mapped to the NumSharp dtype, omitting classes without descriptors such as `object_`),
 `np.ScalarType` (every scalar class, Python's seven first, in NumPy's order: 31 classes), and `np.True_` / `np.False_`
 (C# `bool`s).
 
@@ -775,10 +778,8 @@ np.dtype("   i4");     // throws - no whitespace trimming
 It throws `NotSupportedException` instead for NumPy dtypes NumSharp doesn't implement:
 
 ```csharp
-np.dtype("V7");        // throws - raw void bytes
 np.dtype("object");    // throws - object dtype
 np.dtype("3f8");       // throws - a sub-array of three float64
-np.dtype("i4,f8");     // throws - a structured dtype
 ```
 
 A comma string NumPy refuses throws NumPy's error instead:
@@ -789,7 +790,7 @@ np.dtype("1 2f8");         // SyntaxError - invalid syntax (<unknown>, line 1)
 ```
 
 `np.dtype("S10")` and `np.dtype("U32")` are NumPy's fixed-width string dtypes, which NumSharp supports, and so are
-their comma-string spellings `np.dtype("10S")` and `np.dtype("32U")`. A `datetime64` descriptor (`np.dtype("M8")`) parses, but `np.zeros(3, np.dtype("M8[s]"))` throws until its storage lands.
+their comma-string spellings `np.dtype("10S")` and `np.dtype("32U")`. `np.zeros(3, np.dtype("M8[s]"))` creates three timestamps at the epoch.
 
 This is strict on purpose: silently accepting "close enough" dtype strings produces hard-to-debug corruption downstream.
 
@@ -876,7 +877,7 @@ On `NDArray` itself the key properties are `.dtype` (a `DType`, NumPy's `ndarray
 |-----------|------|
 | `TypeError` | A dtype string NumPy rejects too (`data type 'xyz' not understood`, a removed alias such as `'bool8'`) |
 | `ValueError` / `SyntaxError` | A comma string NumPy refuses (`invalid shape in fixed-type tuple.`, `format number 2 of "f8,x y" is not recognized`; a repeat count that is not a Python literal) |
-| `NotSupportedException` | A recognized dtype with no array storage, such as `V`, `O`, a structured or sub-array dtype, `M8` or `m8` |
+| `NotSupportedException` | A recognized dtype with no array storage, such as `O` or a sub-array dtype |
 | `StringComputationNotSupportedException` | A delegate node of the expression engine (`NDExpr.Call` inside `np.evaluate`) given a text argument: its parameters are numbers. Every other node computes on text as NumPy does, or raises NumPy's own error |
 | `DTypePromotionError` | No common dtype, such as `StringDType` with a numeric dtype or `S` |
 | `UnicodeEncodeError` / `UnicodeDecodeError` | An invalid encoding conversion, such as non-ASCII `U` → `S` or invalid UTF-8 `S` → `T` |

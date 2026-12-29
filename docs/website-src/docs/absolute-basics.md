@@ -713,7 +713,7 @@ np.savetxt("np.csv", a, fmt: "%.2f", delimiter: ",", header: "1,2,3,4");
 
 `np.loadtxt` reads columns with `usecols`, skips headers with `skiprows`, and takes a `delimiter` - see [I/O with NumSharp](fundamentals/io.md).
 
-> **Mixed / labeled CSVs** still need one dtype per `NDArray`, not one dtype per column. Read text columns with `np.loadtxt(..., dtype: np.dtypes.StringDType(), usecols: ...)` and numeric columns into separate numeric arrays, or load every field as text and cast selected columns. This does not create a structured dtype. A .NET dataframe library or [pandas](interop/pandas.md) is another option for heterogeneous tables; see [Structured arrays](fundamentals/structured-arrays.md).
+> **Mixed or labeled CSVs** can use `np.genfromtxt(..., dtype: null, delimiter: ",", names: true)` to infer a structured dtype from the columns. See [Structured arrays](fundamentals/structured-arrays.md).
 
 ---
 

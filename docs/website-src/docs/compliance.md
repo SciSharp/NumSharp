@@ -123,7 +123,8 @@ NumSharp supports the following array dtypes, with NumPy's behavior where there 
 | `Half` | `System.Half` | `float16` | Scalar arithmetic where the BCL has no vector arithmetic |
 | `Single` | `float` | `float32` | SIMD-capable on supported operations |
 | `Double` | `double` | `float64` | SIMD-capable on supported operations |
-| `Complex` | `System.Numerics.Complex` | `complex128` | No native `complex64` storage dtype |
+| `Complex64` | `NumSharp.Complex64` | `complex64` | Two float32 components |
+| `Complex` | `System.Numerics.Complex` | `complex128` | Two float64 components |
 | `Char` | `char` | no general analogue | Treated as an unsigned 16-bit value; `.npy` writes it as `<U1` |
 | `Decimal` | `decimal` | none | .NET extension; cannot be written as a NumPy `.npy` dtype |
 | `String` | packed bytes | `bytes_` (`S`) | Fixed width in bytes; scalar access returns `byte[]` |
@@ -161,14 +162,12 @@ behavior and the operations that NumPy itself refuses. `np.evaluate` computes on
 functions do (comparisons, truth values, casts, searches, concatenation, `np.where`, reductions); the
 `np.strings` transformations (case, stripping, padding, replacement) are called directly.
 
-### NumPy dtype families not represented natively
+### NumPy dtype support and limits
 
-- `complex64` has no NumSharp storage dtype. A `.npy` `c8` array can be read, but its values widen
-  to `System.Numerics.Complex`; writes use `c16`.
-- `datetime64` and `timedelta64` descriptors, including unit metadata, parse, promote and cast-check;
-  array storage is not implemented.
-- Object, structured, subarray, and void dtypes are not implemented. `NDListArray` and the restricted
-  StringDType pickle reader do not introduce a general object dtype.
+- `complex64` stores two float32 components and round-trips through the NumPy `c8` file descriptor.
+- `datetime64` and `timedelta64` store signed counts with unit metadata in the dtype.
+- Structured and opaque void arrays store fixed-width records. General object arrays and sub-array dtypes
+  raise `NotSupportedException`.
 - The extended long double of NumPy's Linux and macOS builds (`float128`, `complex256`) has no .NET storage
   type. `np.longdouble` and `np.clongdouble` are their own classes stored like float64 and complex128, as on
   NumPy's Windows build (see [C-type classes](dtypes.md#c-type-classes)).
@@ -461,17 +460,16 @@ bytes as NumPy's writer.
   that can represent the header.
 - C- and F-order files are supported. A strictly F-contiguous array is written with
   `fortran_order: True` and loads as F-contiguous.
-- Little- and big-endian numeric files load. Big-endian data is converted to native byte order
-  because NumSharp has no byte-swapped dtype metadata.
-- `bool`, all eight integer widths, `float16`, `float32`, `float64`, `complex128`, and the
-  fixed-width string dtypes (`|S5`, `<U3`) have round-trip mappings. `complex64` loads by widening
-  to `complex128`. `Char` is written as `<U1`, which reads back as a `<U1` string array.
+- Little- and big-endian numeric files load. A standalone numeric array is converted to host byte order
+  when necessary. Structured records retain their field byte orders.
+- Boolean, integer, floating-point, `complex64`, `complex128`, temporal, opaque void, fixed-width string
+  and supported structured dtypes have round-trip mappings. `Char` is written as `<U1`, which reads
+  back as a `<U1` string array.
 - A `StringDType` array is written as NumPy writes it: a `'|O'` header and NumPy's protocol-4 pickle
   of the array, byte for byte (frames, memo and batches included). It loads with `allow_pickle: true`,
   with its NA values, `na_object` and `coerce`. `.npz` members follow the same rules.
-- Decimal cannot be saved because NumPy has no decimal dtype. Other object arrays (any pickle that is
-  not a `StringDType` array's), structured, subarray, datetime/timedelta, void, zero-width string, and
-  unsupported extended-precision descriptors are rejected with a capability-specific error.
+- Decimal, arbitrary object arrays, sub-array dtypes, zero-width fixed string dtypes and unsupported
+  extended-precision descriptors raise a capability-specific error.
 - `np.load(..., mmap_mode: ...)` supports read-only, read-write, and copy-on-write mapping for a
   `.npy` file path. Streams and byte arrays cannot be memory-mapped.
 
