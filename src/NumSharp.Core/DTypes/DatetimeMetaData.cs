@@ -519,7 +519,7 @@ namespace NumSharp
         /// </summary>
         /// <exception cref="ValueError">Converting specific units to generic units.</exception>
         /// <exception cref="OverflowError">The factor overflows (NumPy's <c>OverflowError</c>).</exception>
-        private static (long num, long denom) ConversionFactor(in DatetimeMetaData src, in DatetimeMetaData dst)
+        internal static (long num, long denom) ConversionFactor(in DatetimeMetaData src, in DatetimeMetaData dst)
         {
             /* Generic units change to the destination with no conversion factor */
             if (src.@base == NPY_DATETIMEUNIT.NPY_FR_GENERIC)

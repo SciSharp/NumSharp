@@ -399,6 +399,9 @@ namespace NumSharp.Backends.Iteration
                 case NPTypeCode.Single: *(float*)to = (float)AsDouble(); return;
                 case NPTypeCode.Double: *(double*)to = AsDouble(); return;
                 case NPTypeCode.Decimal: *(decimal*)to = AsDecimal(); return;
+                case NPTypeCode.Complex64:
+                    *(Complex64*)to = (Complex64)AsComplex();
+                    return;
                 case NPTypeCode.Complex:
                 {
                     var z = AsComplex();
@@ -472,6 +475,12 @@ namespace NumSharp.Backends.Iteration
                     il.Emit(OpCodes.Newobj, DecimalOfParts);
                     return;
                 }
+                case NPTypeCode.Complex64:
+                    Complex64 narrow = (Complex64)AsComplex();
+                    il.Emit(OpCodes.Ldc_R4, narrow.Real);
+                    il.Emit(OpCodes.Ldc_R4, narrow.Imaginary);
+                    il.Emit(OpCodes.Newobj, typeof(Complex64).GetConstructor(new[] { typeof(float), typeof(float) }));
+                    return;
                 case NPTypeCode.Complex:
                     il.Emit(OpCodes.Ldc_R8, AsComplex().Real);
                     il.Emit(OpCodes.Ldc_R8, AsComplex().Imaginary);

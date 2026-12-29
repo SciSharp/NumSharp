@@ -80,6 +80,9 @@ namespace NumSharp
         /// <summary>A 16-bit floating point type (IEEE 754 half-precision).</summary>
         Half = 16, // 0x00000010
 
+        /// <summary>A complex number type with two 32-bit floating-point components.</summary>
+        Complex64 = 17,
+
         /// <summary>A sealed class type representing Unicode character strings.</summary>
         String = 18, // 0x00000012
 
@@ -125,44 +128,11 @@ namespace NumSharp
         // ---- Group 1: dtypes that need a storage lane of their own ----
 
         // /// <summary>
-        // ///     NumPy's <c>complex64</c> (<c>NPY_CFLOAT</c> = 14, character <c>'F'</c>): a float32 real part and a float32
-        // ///     imaginary part, 8 bytes per element.
-        // /// </summary>
-        // /// <remarks>
-        // ///     Needs an element struct first: .NET has no single-precision complex type. Until then NumSharp has one
-        // ///     complex width, so a result NumPy types complex64 comes back as complex128, and <c>np.complex64</c> /
-        // ///     <c>np.csingle</c> throw (issue #569). 17 is the one free value below <see cref="NPTypeCode.String"/>; it
-        // ///     keeps the numeric codes in one block (3..17, plus <see cref="NPTypeCode.Complex"/>), so
-        // ///     <see cref="NPTypeCodeExtensions.IsNumerical"/> only widens its first range.
-        // /// </remarks>
-        // Complex64 = 17, // 0x00000011
+        /// <summary>NumPy datetime64, with the unit attached to the dtype.</summary>
+        DateTime64 = 19,
 
-        // /// <summary>
-        // ///     NumPy's <c>datetime64</c> (<c>NPY_DATETIME</c> = 21, character <c>'M'</c>): an int64 count of ticks since
-        // ///     1970-01-01T00:00, the tick unit and its multiple held by the descriptor (<c>M8[ns]</c>, <c>M8[5s]</c>);
-        // ///     <see cref="long.MinValue"/> is NaT.
-        // /// </summary>
-        // /// <remarks>
-        // ///     Stage C of docs/plans/dtype-system.md (NumPy's semantics: docs/plans/datetime64.md). Until then the
-        // ///     <c>DateTime64DType</c> class has no storage (its TypeCode is <see cref="NPTypeCode.Empty"/>): its
-        // ///     descriptors parse, print, promote and cast-check, and no array holds one. The value is not
-        // ///     <see cref="TypeCode.DateTime"/> (16, taken by <see cref="NPTypeCode.Half"/>): <see cref="System.DateTime"/>
-        // ///     keeps mapping to <see cref="NPTypeCode.Empty"/>, and <see cref="NumSharp.DateTime64"/> counts .NET's
-        // ///     100 ns ticks since 0001-01-01, not NumPy's units.
-        // /// </remarks>
-        // DateTime64 = 19, // 0x00000013
-
-        // /// <summary>
-        // ///     NumPy's <c>timedelta64</c> (<c>NPY_TIMEDELTA</c> = 22, character <c>'m'</c>): an int64 count of ticks of
-        // ///     the descriptor's unit (<c>m8[ms]</c>); <see cref="long.MinValue"/> is NaT.
-        // /// </summary>
-        // /// <remarks>
-        // ///     Stage C, with DateTime64: one family for dispatch (NumPy's <c>PyTypeNum_ISDATETIME</c>), two dtypes for
-        // ///     arithmetic (a datetime minus a datetime is a timedelta). NumPy's scalar hierarchy puts
-        // ///     <c>timedelta64</c> under <c>signedinteger</c>, so it is an <c>np.number</c>, and <c>datetime64</c>
-        // ///     directly under <c>generic</c>: <see cref="NPTypeCodeExtensions.IsNumerical"/> has to answer for each.
-        // /// </remarks>
-        // TimeDelta64 = 20, // 0x00000014
+        /// <summary>NumPy timedelta64, with the unit attached to the dtype.</summary>
+        TimeDelta64 = 20,
 
         // /// <summary>
         // ///     NumPy's <c>object_</c> (<c>NPY_OBJECT</c> = 17, character <c>'O'</c>): each element is a reference to an
@@ -176,16 +146,8 @@ namespace NumSharp
         // /// </remarks>
         // Object = 21, // 0x00000015
 
-        // /// <summary>
-        // ///     NumPy's <c>void</c> (<c>NPY_VOID</c> = 20, character <c>'V'</c>): N raw bytes per element, either opaque
-        // ///     (<c>V8</c>) or a structured record whose named, typed fields the descriptor lays out.
-        // /// </summary>
-        // /// <remarks>
-        // ///     The element size is the descriptor's itemsize, so <see cref="NPTypeCodeExtensions.SizeOf"/> has no answer
-        // ///     for the code and StackedMemoryPool has to skip it. NumSharp has no structured dtypes yet (np.load refuses
-        // ///     .npy files with fields).
-        // /// </remarks>
-        // Void = 22, // 0x00000016
+        /// <summary>NumPy void, with the item size and any fields attached to the dtype.</summary>
+        Void = 22,
 
         // ---- Group 2: NumPy classes stored in one of the lanes above (they stay commented, see the header) ----
 
@@ -252,9 +214,7 @@ namespace NumSharp
         [DebuggerNonUserCode]
         public static bool IsNumerical(this NPTypeCode typeCode)
         {
-            var val = (int)typeCode;
-            // 3-16 covers Boolean through Half, 128 is Complex
-            return (val >= 3 && val <= 16) || val == 128;
+            return typeCode is >= NPTypeCode.Boolean and <= NPTypeCode.Complex64 or NPTypeCode.Complex;
         }
 
         /// <summary>
@@ -273,6 +233,13 @@ namespace NumSharp
             {
                 if (type == typeof(Complex))
                     return NPTypeCode.Complex;
+                if (type == typeof(Complex64))
+                    return NPTypeCode.Complex64;
+
+                if (type == typeof(DateTime64Value))
+                    return NPTypeCode.DateTime64;
+                if (type == typeof(TimeDelta64Value))
+                    return NPTypeCode.TimeDelta64;
                 if (type == typeof(Half))
                     return NPTypeCode.Half;
 
@@ -322,6 +289,9 @@ namespace NumSharp
 	            // default:
 		            // throw new NotSupportedException();
                 case NPTypeCode.Complex: return typeof(Complex);
+                case NPTypeCode.Complex64: return typeof(Complex64);
+                case NPTypeCode.DateTime64: return typeof(DateTime64Value);
+                case NPTypeCode.TimeDelta64: return typeof(TimeDelta64Value);
                 case NPTypeCode.Boolean: return typeof(bool);
                 case NPTypeCode.SByte: return typeof(sbyte);
                 case NPTypeCode.Byte: return typeof(byte);
@@ -337,6 +307,7 @@ namespace NumSharp
                 case NPTypeCode.Single: return typeof(float);
                 case NPTypeCode.Decimal: return typeof(decimal);
                 case NPTypeCode.String: return typeof(string);
+                case NPTypeCode.Void: return typeof(byte[]);
                 default:
                     throw new NotSupportedException();
             }
@@ -382,6 +353,9 @@ namespace NumSharp
 	            // default:
 		            // throw new NotSupportedException();
                 case NPTypeCode.Complex: return InfoOf<Complex>.Size;
+                case NPTypeCode.Complex64: return 8;
+                case NPTypeCode.DateTime64:
+                case NPTypeCode.TimeDelta64: return 8;
                 case NPTypeCode.Boolean: return 1;
                 case NPTypeCode.SByte: return 1;
                 case NPTypeCode.Byte: return 1;
@@ -421,6 +395,7 @@ namespace NumSharp
 	            // %
 	            // default:
 		            // throw new NotSupportedException();
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return true;
                 case NPTypeCode.Boolean: return false;
                 case NPTypeCode.SByte: return false;
@@ -457,6 +432,7 @@ namespace NumSharp
 	            // %
 	            // default:
 		            // throw new NotSupportedException();
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return false;
                 case NPTypeCode.Boolean: return true;
                 case NPTypeCode.SByte: return false;
@@ -493,6 +469,7 @@ namespace NumSharp
 	            // %
 	            // default:
 		            // throw new NotSupportedException();
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return false;
                 case NPTypeCode.Boolean: return false;
                 case NPTypeCode.SByte: return true;
@@ -550,6 +527,7 @@ namespace NumSharp
 
                 case NPTypeCode.Decimal: return 4;
 
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex: return 10;
                 default:
                     throw new NotSupportedException();
@@ -590,6 +568,7 @@ namespace NumSharp
                 case NPTypeCode.Double: return 5 * 10 * 8;
                 case NPTypeCode.Decimal: return 5 * 10 * 16;
 
+                case NPTypeCode.Complex64: return 2500;
                 case NPTypeCode.Complex: return 5000;
                 default:
                     throw new NotSupportedException();
@@ -636,7 +615,7 @@ namespace NumSharp
         /// <exception cref="SyntaxError">The comma <c>','</c>: a comma string to NumPy, whose field <c>','</c> is no Python
         ///     literal (<c>invalid syntax (&lt;unknown&gt;, line 1)</c>, NumPy's own error).</exception>
         /// <exception cref="NotSupportedException">
-        ///     NumSharp has no such dtype (complex64 <c>'F'</c>, void <c>'V'</c>, object <c>'O'</c>), or the dtype has no
+        ///     NumSharp has no such dtype (void <c>'V'</c>, object <c>'O'</c>), or the dtype has no
         ///     storage lane yet (datetime64 <c>'M'</c>, timedelta64 <c>'m'</c>).
         /// </exception>
         [DebuggerNonUserCode]
@@ -762,6 +741,12 @@ namespace NumSharp
                 case NPTypeCode.String:
                     // NumPy's str_ dtype is named "str" (np.dtype('U').name); NumPy has no dtype called "string".
                     return "str";
+                case NPTypeCode.Complex64:
+                    return "complex64";
+                case NPTypeCode.DateTime64:
+                    return "datetime64";
+                case NPTypeCode.TimeDelta64:
+                    return "timedelta64";
                 case NPTypeCode.Complex:
                     return "complex128";
                 default:
@@ -836,6 +821,7 @@ namespace NumSharp
 			    case NPTypeCode.Double: return NPTypeCode.Double;
 			    case NPTypeCode.Single: return NPTypeCode.Single;
 			    case NPTypeCode.Decimal: return NPTypeCode.Decimal;
+			    case NPTypeCode.Complex64: return NPTypeCode.Complex64;
 			    case NPTypeCode.Complex: return NPTypeCode.Complex;
 			    default:
 				    throw new NotSupportedException();
@@ -877,6 +863,7 @@ namespace NumSharp
 			    case NPTypeCode.Double: return default(double);
 			    case NPTypeCode.Single: return default(float);
 			    case NPTypeCode.Decimal: return default(decimal);
+			    case NPTypeCode.Complex64: return default(Complex64);
 			    case NPTypeCode.Complex: return default(Complex);
 			    default:
 				    throw new NotSupportedException();
@@ -908,6 +895,7 @@ namespace NumSharp
                 NPTypeCode.Single => 1f,
                 NPTypeCode.Double => 1d,
                 NPTypeCode.Decimal => 1m,
+                NPTypeCode.Complex64 => new Complex64(1f, 0f),
                 NPTypeCode.Complex => Complex.One,
                 _ => throw new NotSupportedException($"Type {typeCode} not supported")
             };

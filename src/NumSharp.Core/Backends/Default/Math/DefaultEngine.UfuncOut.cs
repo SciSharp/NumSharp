@@ -595,7 +595,7 @@ namespace NumSharp.Backends
         private unsafe NDArray ExecuteBinaryUfuncInto(
             NDArray lhs, NDArray rhs, BinaryOp op,
             NPTypeCode lhsType, NPTypeCode rhsType, NPTypeCode resultType,
-            NDArray? @out, NDArray? where)
+            NDArray? @out, NDArray? where, bool hasComplex64 = false)
         {
             // A read-only out is rejected FIRST — NumPy reports "output array is read-only"
             // ahead of any where/cast/shape error (probed 2.4.2: the message wins even when the
@@ -611,7 +611,7 @@ namespace NumSharp.Backends
             // A text out= (no input is text — the string guard answered those): the numeric loop's results formatted into it.
             if (@out is not null && @out.typecode == NPTypeCode.String)
                 return IntoTextOut(name, resultType, BroadcastUfuncInputs(lhs, rhs, @out, where).LeftShape, new[] { lhs, rhs },
-                    @out, where, w => ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, null, w));
+                    @out, where, w => ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, null, w, hasComplex64));
             if (@out is not null)
                 ValidateOutCast(resultType, @out.typecode, name);
 
@@ -636,11 +636,20 @@ namespace NumSharp.Backends
                 // (it warns; values are unobservable). fillZeros:false matches.
                 // The fresh result takes NumPy's ufunc output layout: the inputs and the mask vote
                 // (NpyIter's allocation; two F inputs under an F mask stay F, one C operand makes it C).
-                target = @out ?? NewArray(resultType, WhereResultShape(iterShape.Clean(), lhs.Shape, rhs.Shape, where), false);
+                target = @out ?? NewArray(resultType, hasComplex64 && where is null
+                    ? Shape.UfuncOutputShape((long[])iterShape.dimensions.Clone(), new[] { lhs.Shape, rhs.Shape },
+                        TrivialLoopLaysOut(lhs, rhs, lhsType != resultType, rhsType != resultType, out _))
+                    : WhereResultShape(iterShape.Clean(), lhs.Shape, rhs.Shape, where), false);
             }
 
             if (target.size == 0)
                 return target;
+
+            if (hasComplex64)
+            {
+                RunComplexBinary(lhs, rhs, target, op, resultType, where);
+                return target;
+            }
 
             // Kernel bodies — exactly the Tier-3B route's (shared cache).
             bool sameDtype = lhsType == rhsType && lhsType == resultType;

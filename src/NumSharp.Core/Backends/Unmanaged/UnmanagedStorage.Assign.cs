@@ -113,6 +113,14 @@ namespace NumSharp.Backends
                 PyScalarKind.Complex => NPTypeCode.Complex,
                 _ => PyIntDefaultType(value),
             };
+            if (dst.typecode == NPTypeCode.Void)
+            {
+                DefaultEngine.ValidateWhereMask(@where);
+                NumSharpException.ThrowIfNotWriteable(dst.Shape);
+                if (original == NPTypeCode.Empty)
+                    throw new TypeError("Cannot assign this scalar to a void dtype.");
+                throw DTypeCasting.InvalidCastError(global::NumSharp.DType.From(original), dst.dtype, casting, scalar: true);
+            }
 
             // An int past uint64 is an OBJECT array in NumPy. No Python scalar class has a common DType with text, so the
             // object keeps its dtype, and object → text is an UNSAFE cast: refused under every other rule (the read-only
@@ -411,6 +419,28 @@ namespace NumSharp.Backends
         [SkipLocalsInit]
         internal static unsafe void CopytoAssignArray(NDArray dst, NDArray src, NDArray @where, NPY_CASTING casting)
         {
+            if (src.dtype.Meta is DatetimeDTypeMeta || dst.dtype.Meta is DatetimeDTypeMeta)
+            {
+                CopytoAssignTemporal(dst, src, @where, casting);
+                return;
+            }
+
+            if (src.typecode == NPTypeCode.Void || dst.typecode == NPTypeCode.Void)
+            {
+                if (src.dtype == dst.dtype && CopytoData(src) == CopytoData(dst) && SameLayout(src.Shape, dst.Shape))
+                    return;
+                NumSharpException.ThrowIfNotWriteable(dst.Shape);
+                if (src.dtype != dst.dtype)
+                    throw DTypeCasting.InvalidCastError(src.dtype, dst.dtype, casting, src.ndim == 0);
+                Shape.AssignmentBroadcastStrides(dst.Shape.dimensions, src.Shape.dimensions, src.Shape.strides,
+                    "input array", stripLeadingUnitAxes: true);
+                if (@where is not null)
+                    Shape.AssignmentBroadcastStrides(dst.Shape.dimensions, @where.Shape.dimensions, @where.Shape.strides,
+                        "where mask", stripLeadingUnitAxes: false);
+                UnmanagedStorage source = src.ndim > dst.ndim ? src.Storage.AliasWithoutLeadingAxes(dst.ndim) : src.Storage;
+                NDIter.CopyVoid(dst.Storage, source, @where?.Storage);
+                return;
+            }
             // Fixed-width strings: the cast rules are per DESCRIPTOR (the width is part of the dtype) and the copy is the
             // string route — the same checks in NumPy's order, in CopytoAssignStrings.
             if (src.typecode == NPTypeCode.String || dst.typecode == NPTypeCode.String)
@@ -514,6 +544,37 @@ namespace NumSharp.Backends
                 if (pooled != IntPtr.Zero)
                     SizeBucketedBufferPool.Return(pooled, bytes);
             }
+        }
+
+        private static unsafe void CopytoAssignTemporal(NDArray dst, NDArray src, NDArray mask, NPY_CASTING casting)
+        {
+            DType from = src.dtype, to = dst.dtype;
+            bool scalar = src.ndim == 0;
+            if (!scalar && CopytoData(src) == CopytoData(dst) && from.Equals(to) && SameLayout(src.Shape, dst.Shape))
+                return;
+
+            NumSharpException.ThrowIfNotWriteable(dst.Shape);
+            if (!DTypeCasting.CanCastTypeTo(from, to, casting))
+                throw DTypeCasting.InvalidCastError(from, to, casting, scalar);
+
+            if (from.Meta == to.Meta && from.DatetimeMetadata != to.DatetimeMetadata)
+            {
+                if (scalar && dst.size > 1 && !to.DatetimeMetadata.Value.IsGeneric)
+                {
+                    using NDArray converted = src.astype(to);
+                    CopytoAssignTemporal(dst, converted, mask, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    return;
+                }
+                Temporal.TemporalCasting.CopyUnits(dst.Storage, src.Storage, mask?.Storage);
+                return;
+            }
+
+            if (from.typecode == NPTypeCode.String || to.typecode == NPTypeCode.String)
+                throw new NotSupportedException("Text conversion for datetime64 and timedelta64 in copyto is not supported.");
+
+            using NDArray destination = to.Meta is DatetimeDTypeMeta ? dst.view(NumSharp.DType.Int64) : null;
+            using NDArray source = from.Meta is DatetimeDTypeMeta ? src.view(NumSharp.DType.Int64) : null;
+            CopytoAssignArray(destination ?? dst, source ?? src, mask, NPY_CASTING.NPY_UNSAFE_CASTING);
         }
 
         /// <summary>

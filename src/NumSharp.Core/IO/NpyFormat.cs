@@ -3,7 +3,6 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.IO.MemoryMappedFiles;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -43,8 +42,8 @@ namespace NumSharp.IO
     ///       <item><c>Char</c> (2-byte UTF-16, no NumPy analog) is WRITTEN as NumPy's <c>'&lt;U1'</c> (4-byte
     ///             UCS-4); a <c>'&lt;U1'</c> file reads back as NumPy's own <c>'&lt;U1'</c> string array, not as
     ///             <c>Char</c> (the mapping it had before the string dtypes existed).</item>
-    ///       <item><c>'&lt;c8'</c> (complex64) widens to <see cref="System.Numerics.Complex"/> on read;
-    ///             writing always emits <c>'&lt;c16'</c>.</item>
+    ///       <item><c>'&lt;c8'</c> and <c>'&lt;c16'</c> use their own complex storage widths. On a byte-order
+    ///             change the two components are swapped independently.</item>
     ///       <item><c>Decimal</c> has no NumPy dtype and cannot be written.</item>
     ///       <item>A NEP 55 <c>StringDType</c> array is written as NumPy writes it: the header says <c>'|O'</c>
     ///             and the data is NumPy's protocol-4 pickle of the array, byte for byte; such a file (and NumPy's)
@@ -53,7 +52,7 @@ namespace NumSharp.IO
     ///             with a precise message.</item>
     ///     </list>
     /// </remarks>
-    public static class NpyFormat
+    public static partial class NpyFormat
     {
         #region Constants
 
@@ -158,20 +157,6 @@ namespace NumSharp.IO
 
         #region dtype descriptors
 
-        /// <summary>
-        ///     How a file's elements must be transformed to become NumSharp elements. Everything except
-        ///     <see cref="None"/> exists because NumSharp's type has a different width than NumPy's.
-        /// </summary>
-        internal enum ElementConversion
-        {
-            /// <summary>File bytes are NumSharp bytes (after any byte-swap) — every dtype but complex64, the
-            ///     fixed-width strings included (a <c>U</c> element is UCS-4 code points in both).</summary>
-            None,
-
-            /// <summary>NumPy <c>'c8'</c> (two float32) → <see cref="System.Numerics.Complex"/> (two float64).</summary>
-            Complex64,
-        }
-
         /// <summary>A parsed <c>descr</c>: what the file holds, and what NumSharp will hold.</summary>
         internal readonly struct DtypeInfo
         {
@@ -190,8 +175,6 @@ namespace NumSharp.IO
             /// <summary>The file's byte order. Native for <c>'|'</c> and <c>'='</c>.</summary>
             public readonly bool LittleEndian;
 
-            public readonly ElementConversion Conversion;
-
             /// <summary>True for <c>'|O'</c>, whose data is a Python pickle rather than raw elements.</summary>
             public readonly bool HasObject;
 
@@ -207,17 +190,15 @@ namespace NumSharp.IO
             /// <param name="fileItemSize">Bytes per element in the file.</param>
             /// <param name="swapUnit">Bytes per byte-swappable unit (1 when nothing swaps).</param>
             /// <param name="littleEndian">The file's byte order.</param>
-            /// <param name="conversion">How file elements become NumSharp elements.</param>
             /// <param name="hasObject">True for an object (pickled) array.</param>
             /// <param name="descr">The string descriptor, for a fixed-width string file.</param>
             public DtypeInfo(NPTypeCode typeCode, int fileItemSize, int swapUnit, bool littleEndian,
-                             ElementConversion conversion = ElementConversion.None, bool hasObject = false, DType descr = null)
+                             bool hasObject = false, DType descr = null)
             {
                 TypeCode = typeCode;
                 FileItemSize = fileItemSize;
                 SwapUnit = swapUnit;
                 LittleEndian = littleEndian;
-                Conversion = conversion;
                 HasObject = hasObject;
                 Descr = descr;
             }
@@ -260,6 +241,7 @@ namespace NumSharp.IO
                 case NPTypeCode.Half: return "<f2";
                 case NPTypeCode.Single: return "<f4";
                 case NPTypeCode.Double: return "<f8";
+                case NPTypeCode.Complex64: return "<c8";
                 case NPTypeCode.Complex: return "<c16";
                 case NPTypeCode.Char: return "<U1"; // 2-byte UTF-16 widened to 4-byte UCS-4 on write
                 case NPTypeCode.Decimal:
@@ -293,7 +275,9 @@ namespace NumSharp.IO
         {
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
-            if (dtype.Meta is StringDTypeMeta)
+            if (dtype.Meta is VoidDTypeMeta)
+                return dtype.str;
+            if (dtype.Meta is StringDTypeMeta or DatetimeDTypeMeta)
                 return dtype.isnative ? dtype.str : dtype.newbyteorder("=").str;
             if (dtype.Meta is VStringDTypeMeta)
                 return "|O";
@@ -310,16 +294,21 @@ namespace NumSharp.IO
         /// <returns>The descr string NumPy's function returns.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="dtype"/> is null.</exception>
         /// <exception cref="NotSupportedException">A dtype with no NumPy descr (decimal).</exception>
-        internal static string DescrOf(DType dtype)
+        internal static object DescrOf(DType dtype)
         {
             if (dtype is null)
                 throw new ArgumentNullException(nameof(dtype));
+            if (dtype.RecordLayout is { } record)
+                return record.ArrayProtocolDescr();
             // A StringDType has no byte order at all ('|O' either way); every other descriptor is NumPy's `dtype.str` when
             // it is not native, and the writer's native mapping otherwise.
-            if (dtype.Meta is not VStringDTypeMeta && !dtype.isnative)
+            if (dtype.Meta is not (VStringDTypeMeta or VoidDTypeMeta) && !dtype.isnative)
                 return dtype.str;
             return DtypeToDescr(dtype);
         }
+
+        private static object FileDescr(DType dtype)
+            => dtype.RecordLayout is { } record ? record.ArrayProtocolDescr() : DtypeToDescr(dtype);
 
         /// <summary>
         ///     Turn a header's <c>descr</c> into the dtype NumSharp will materialize — NumPy's
@@ -330,12 +319,8 @@ namespace NumSharp.IO
         /// <exception cref="NotSupportedException">A valid NumPy dtype NumSharp cannot represent.</exception>
         private static DtypeInfo DescrToDtype(object descr)
         {
-            // A list of field tuples is a structured (record) dtype; a tuple is a subarray dtype. Both
-            // are valid NumPy and both are out of scope, so report them precisely rather than as
-            // "invalid descriptor".
-            if (descr is List<object>)
-                throw new NotSupportedException(
-                    $"Structured dtypes are not supported by NumSharp: {PyLiteral.Repr(descr)}");
+            if (descr is List<object> fields)
+                return VoidDtypeInfo(StructuredDescrToDtype(fields));
             if (descr is PyTuple)
                 throw new NotSupportedException(
                     $"Subarray dtypes are not supported by NumSharp: {PyLiteral.Repr(descr)}");
@@ -363,15 +348,16 @@ namespace NumSharp.IO
 
             // Object: parses fine; read_array decides based on allow_pickle.
             if (kind == 'O')
-                return new DtypeInfo(NPTypeCode.Empty, 0, 1, littleEndian, ElementConversion.None, hasObject: true);
+                return new DtypeInfo(NPTypeCode.Empty, 0, 1, littleEndian, hasObject: true);
 
             // datetime64/timedelta64 carry a unit suffix, e.g. '<M8[ns]'.
-            if (kind == 'M' || kind == 'm')
+            if (kind is 'M' or 'm')
             {
-                string full = kind == 'M' ? "datetime64" : "timedelta64";
-                throw new NotSupportedException(
-                    $"{full} ('{s}') is not supported by NumSharp — it has no .NET analog yet. " +
-                    "Convert to an integer count of units in NumPy before saving.");
+                if (rest.Length == 0 || rest[0] != '8' || (rest.Length > 1 && rest[1] != '['))
+                    throw new FormatException($"descr is not a valid dtype descriptor: {PyLiteral.Repr(descr)}");
+                DatetimeDTypeMeta time = kind == 'M' ? DTypeRegistry.DateTime64 : DTypeRegistry.TimeDelta64;
+                DType native = time.Descr(DatetimeMetaData.Parse(rest.Substring(1)));
+                return new DtypeInfo(time.TypeCode, sizeof(long), sizeof(long), littleEndian, descr: native);
             }
 
             // A fixed-width string: '|S5' holds 5 bytes per element, '<U3' 3 UCS-4 code points (12 bytes) whose byte
@@ -390,18 +376,15 @@ namespace NumSharp.IO
                 DType native = (unicode ? DTypeRegistry.Str : DTypeRegistry.Bytes).Descr(chars);
                 // A U element swaps per 4-byte code point (a '>U3' file); an S element is single bytes.
                 return new DtypeInfo(NPTypeCode.String, native.itemsize, unicode ? 4 : 1, littleEndian,
-                                     ElementConversion.None, descr: native);
+                                     descr: native);
             }
-
-            if (kind == 'V')
-                throw new NotSupportedException(
-                    $"Void dtypes ('{s}') are not supported by NumSharp.");
 
             if (!int.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out int size))
                 throw new FormatException($"descr is not a valid dtype descriptor: {PyLiteral.Repr(descr)}");
 
             switch (kind)
             {
+                case 'V': return VoidDtypeInfo(DTypeRegistry.Void.Descr(size));
                 case 'b' when size == 1: return new DtypeInfo(NPTypeCode.Boolean, 1, 1, littleEndian);
                 case 'i' when size == 1: return new DtypeInfo(NPTypeCode.SByte, 1, 1, littleEndian);
                 case 'i' when size == 2: return new DtypeInfo(NPTypeCode.Int16, 2, 2, littleEndian);
@@ -419,7 +402,7 @@ namespace NumSharp.IO
                         "float128 ('" + s + "') is not supported — .NET has no 128-bit float. " +
                         "Convert to float64 in NumPy before saving.");
                 // Complex byte-swaps per component: '>c16' is two 8-byte units, not one 16-byte unit.
-                case 'c' when size == 8: return new DtypeInfo(NPTypeCode.Complex, 8, 4, littleEndian, ElementConversion.Complex64);
+                case 'c' when size == 8: return new DtypeInfo(NPTypeCode.Complex64, 8, 4, littleEndian);
                 case 'c' when size == 16: return new DtypeInfo(NPTypeCode.Complex, 16, 8, littleEndian);
                 case 'c' when size == 32:
                     throw new NotSupportedException(
@@ -502,7 +485,7 @@ namespace NumSharp.IO
             return new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 // The descriptor, not the lane: a string array's descr carries its class and width.
-                ["descr"] = DtypeToDescr(array.dtype),
+                ["descr"] = FileDescr(array.dtype),
                 ["fortran_order"] = fortranOrder,
                 ["shape"] = array.Shape.dimensions,
             };
@@ -539,6 +522,9 @@ namespace NumSharp.IO
                     return;
                 case int[] ishape:
                     AppendShapeTuple(sb, Array.ConvertAll(ishape, x => (long)x));
+                    return;
+                case List<object> fields:
+                    sb.Append(PyLiteral.Repr(fields));
                     return;
                 default:
                     sb.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
@@ -728,22 +714,22 @@ namespace NumSharp.IO
             /// <summary>
             ///     The header's <c>descr</c> string as the file spells it (<c>'&gt;f4'</c>, <c>'&lt;c8'</c>, <c>'|O'</c>):
             ///     what NumPy's <c>read_array_header_*</c> turns into its dtype (<c>np.lib.format</c> does the same).
-            ///     <see cref="Dtype"/> is the storage plan instead, which folds a byte order and complex64 into
+            ///     <see cref="Dtype"/> is the storage plan instead, which folds byte order into
             ///     NumSharp's lanes.
             /// </summary>
-            public readonly string DescrText;
+            public readonly object DescrValue;
 
             /// <summary>Records one validated header.</summary>
             /// <param name="shape">The declared dimensions.</param>
             /// <param name="fortranOrder">The declared <c>fortran_order</c>.</param>
             /// <param name="dtype">The storage plan the descr parsed into.</param>
             /// <param name="descrText">The descr string itself.</param>
-            public HeaderData(long[] shape, bool fortranOrder, DtypeInfo dtype, string descrText)
+            public HeaderData(long[] shape, bool fortranOrder, DtypeInfo dtype, object descrValue)
             {
                 Shape = shape;
                 FortranOrder = fortranOrder;
                 Dtype = dtype;
-                DescrText = descrText;
+                DescrValue = descrValue;
             }
 
             /// <summary>Element count. A 0-d array holds exactly one element, not zero.</summary>
@@ -819,9 +805,8 @@ namespace NumSharp.IO
             for (int i = 0; i < shapeTuple.Count; i++)
                 shape[i] = (long)shapeTuple[i];
 
-            // DescrToDtype refuses every descr that is not a string (structured / subarray), so the cast holds once it returns.
             DtypeInfo dtypeInfo = DescrToDtype(d["descr"]);
-            return new HeaderData(shape, fortranOrder, dtypeInfo, (string)d["descr"]);
+            return new HeaderData(shape, fortranOrder, dtypeInfo, d["descr"]);
         }
 
         #endregion
@@ -868,12 +853,13 @@ namespace NumSharp.IO
             // NumPy writes an F-contiguous array as its transpose in C-order — the transpose of an
             // F-contiguous array is C-contiguous, so this streams the same bytes the file needs.
             bool fortran = !array.Shape.IsContiguous && array.Shape.IsFContiguous;
-            WriteArrayData(stream, fortran ? array.T : array);
+            using NDArray transposed = fortran ? array.T : null;
+            WriteArrayData(stream, transposed ?? array);
         }
 
         private static void WriteArrayData(Stream stream, NDArray array)
         {
-            if (array.size == 0)
+            if (array.size == 0 || array.itemsize == 0)
                 return;
 
             if (array.typecode == NPTypeCode.Char)
@@ -885,7 +871,8 @@ namespace NumSharp.IO
             // Only an offset-0 contiguous array can stream straight from its buffer; anything else
             // (strided / broadcast / sliced) is materialized C-order first, which is what NumPy's
             // nditer copy does. Matches NDArray.tofile's WriteBinary.
-            NDArray src = array.Shape.IsContiguous && array.Shape.offset == 0 ? array : array.copy('C');
+            using NDArray copy = array.Shape.IsContiguous && array.Shape.offset == 0 ? null : array.copy('C');
+            NDArray src = copy ?? array;
 
             unsafe
             {
@@ -998,22 +985,26 @@ namespace NumSharp.IO
                     throw new FormatException("negative dimensions are not allowed");
 
             long count = header.Count;
-            var result = header.Dtype.Allocate(new Shape(header.Shape, copy: false));
-
-            if (count > 0)
-                ReadArrayData(stream, result, header.Dtype, count);
-
-            // The file holds F-order data: read it flat, give it the reversed shape, then transpose —
-            // NumPy's `array.reshape(shape[::-1]).transpose()`.
-            if (header.FortranOrder && header.Shape.Length > 1)
+            bool fortranView = header.FortranOrder && header.Shape.Length > 1;
+            Shape allocation = fortranView ? Shape.Vector(count) : new Shape(header.Shape, copy: false);
+            NDArray result = header.Dtype.Allocate(allocation);
+            try
             {
-                var reversed = new long[header.Shape.Length];
-                for (int i = 0; i < header.Shape.Length; i++)
-                    reversed[i] = header.Shape[header.Shape.Length - 1 - i];
-                result = result.reshape(new Shape(reversed, copy: false)).T;
+                if (count > 0)
+                    ReadArrayData(stream, result, header.Dtype, count);
+                if (fortranView)
+                {
+                    Shape layout = new(header.Shape, 'F', copy: false);
+                    using (result)
+                        return new NDArray(result.Storage.Alias(layout));
+                }
+                return result;
             }
-
-            return result;
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
         }
 
         private static unsafe void ReadArrayData(Stream stream, NDArray array, DtypeInfo dtype, long count)
@@ -1043,37 +1034,12 @@ namespace NumSharp.IO
                 if (dtype.NeedsSwap)
                     SwapBytes(buffer, got, dtype.SwapUnit);
 
-                written += ConvertChunk(buffer, got, dst + written, dtype);
+                Marshal.Copy(buffer, 0, (IntPtr)(dst + written), got);
+                written += got;
                 remaining -= got;
             }
 
             GC.KeepAlive(array);
-        }
-
-        // Copy one chunk of file bytes into the array, converting where NumPy's element width differs
-        // from NumSharp's. Returns the number of destination bytes written.
-        private static unsafe long ConvertChunk(byte[] buffer, int length, byte* dst, DtypeInfo dtype)
-        {
-            switch (dtype.Conversion)
-            {
-                case ElementConversion.None:
-                    Marshal.Copy(buffer, 0, (IntPtr)dst, length);
-                    return length;
-
-                case ElementConversion.Complex64:
-                {
-                    // Two float32 -> two float64 (System.Numerics.Complex is real-then-imaginary, the
-                    // same order NumPy stores).
-                    int n = length / 4; // float32 components, not elements
-                    double* d = (double*)dst;
-                    for (int i = 0; i < n; i++)
-                        d[i] = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i * 4)));
-                    return (long)n * 8;
-                }
-
-                default:
-                    throw new NotSupportedException($"Unknown element conversion {dtype.Conversion}.");
-            }
         }
 
         // Reverse each `unit`-sized group in place. The unit is a component, not an element: '>c16' is
@@ -1082,279 +1048,6 @@ namespace NumSharp.IO
         {
             for (int i = 0; i + unit <= length; i += unit)
                 buffer.AsSpan(i, unit).Reverse();
-        }
-
-        #endregion
-
-        #region Memory mapping
-
-        /// <summary>
-        ///     Open a <c>.npy</c> file as a memory-mapped array — NumPy's <c>open_memmap</c>, reached via
-        ///     <c>np.load(path, mmap_mode=…)</c>. The array shares the file's bytes: nothing is copied, and
-        ///     for <c>r+</c> writes flush back to disk.
-        /// </summary>
-        /// <param name="path">Path to a <c>.npy</c> file — mmap needs a real file, not a stream.</param>
-        /// <param name="mode">
-        ///     A NumPy mmap mode. Through <c>np.load</c> only <c>r</c>/<c>readonly</c> (read-only),
-        ///     <c>r+</c> (read-write, persists) and <c>c</c> (copy-on-write, not persisted) actually work;
-        ///     <c>w+</c>/<c>write</c>/<c>copyonwrite</c>/<c>readwrite</c> validate but fail downstream in
-        ///     NumPy too, and <see cref="ResolveMmapMode"/> reproduces those exact errors.
-        /// </param>
-        /// <param name="maxHeaderSize">Reject headers larger than this.</param>
-        /// <returns>
-        ///     An <see cref="NDArray"/> viewing the mapped file. It holds the mapping alive; the map, view
-        ///     and file handle are released when the array (and every view of it) is disposed or collected —
-        ///     the same lifecycle a normally-owned array frees on.
-        /// </returns>
-        /// <exception cref="NotSupportedException">
-        ///     The dtype cannot be zero-copy mapped: NumSharp byte-swaps big-endian files (a <c>'&gt;U3'</c> file
-        ///     included) and widens <c>&lt;c8</c> on read, none of which a shared view allows. A native fixed-width
-        ///     string file maps like any other dtype.
-        /// </exception>
-        public static NDArray OpenMemmap(string path, string mode, long maxHeaderSize = MaxHeaderSize)
-        {
-            if (path == null) throw new ArgumentNullException(nameof(path));
-
-            string fileMode = ResolveMmapMode(mode);
-            (FileAccess fileAccess, MemoryMappedFileAccess mapAccess, bool writeable) = MmapAccess(fileMode);
-
-            // Python's open() share mode (numpy.memmap opens its file object with it): another load of the file, a second
-            // map or a plain reader / writer stays possible while this map lives, as in NumPy (parity QA-39).
-            var fs = NDFileShare.Open(path, fileAccess);
-            MemoryMappedFile mmf = null;
-            MemoryMappedViewAccessor view = null;
-            bool transferred = false;
-            try
-            {
-                FormatVersion version = ReadMagic(fs);
-                CheckVersion(version);
-                HeaderData header = ReadArrayHeader(fs, version, maxHeaderSize);
-                long dataOffset = fs.Position;
-
-                // A memmap is a zero-copy reinterpretation of the file bytes, so anything NumSharp
-                // transforms on a normal read cannot be mapped. NumPy maps these with a byte-swapped /
-                // wider dtype; NumSharp has no such dtype, so it says so plainly rather than silently
-                // handing back a non-shared copy.
-                if (header.Dtype.HasObject)
-                    throw new ValueError("Array can't be memory-mapped: Python objects in dtype.");
-                if (header.Dtype.NeedsSwap)
-                    throw new NotSupportedException(
-                        "Big-endian .npy files cannot be memory-mapped: NumSharp byte-swaps to native on read, " +
-                        "which a zero-copy view rules out. Load without mmap_mode.");
-                if (header.Dtype.Conversion != ElementConversion.None)
-                {
-                    // complex64 is the one dtype whose file width differs from its NumSharp width.
-                    throw new NotSupportedException(
-                        "'<c8' (complex64) is stored at a different width than its NumSharp type and is converted on read, " +
-                        "so it cannot be memory-mapped. Load without mmap_mode.");
-                }
-                foreach (long dim in header.Shape)
-                    if (dim < 0)
-                        throw new FormatException("negative dimensions are not allowed");
-
-                long count = header.Count;
-                if (count == 0)
-                {
-                    // No element bytes to point at — return a plain empty array and drop the handle.
-                    fs.Dispose();
-                    transferred = true;
-                    var empty = header.Dtype.Allocate(new Shape(header.Shape, copy: false));
-                    // NumPy's memmap reports owndata=False in EVERY mode (its base is the mmap object).
-                    empty.Storage.ExternalBase = true;
-                    empty.Storage.OnReshaped(); // drop the allocating ctor's OWNDATA bit
-                    if (!writeable)
-                    {
-                        // NumPy refuses setflags(write=True) on an 'r' memmap even when it is empty
-                        // (its mmap base has no writable buffer) — mark it so ours refuses too.
-                        empty.Storage.WriteProtected = true;
-                        empty.Storage.SetShapeUnsafe(empty.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
-                    }
-                    return empty;
-                }
-
-                // capacity 0 maps the whole file from 0 — CreateViewAccessor(0,0) then gives PointerOffset==0,
-                // and we index past the 64-byte-aligned header ourselves (see MapAndWrap).
-                mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, mapAccess, HandleInheritability.None, leaveOpen: false);
-                view = mmf.CreateViewAccessor(0, 0, mapAccess);
-
-                NDArray nd = MapAndWrap(header, view, mmf, dataOffset, count, writeable);
-                transferred = true; // the NDArray's block now owns view + mmf (+ fs, via leaveOpen:false)
-                return nd;
-            }
-            finally
-            {
-                if (!transferred)
-                {
-                    view?.Dispose();
-                    if (mmf != null) mmf.Dispose(); // disposes fs too (leaveOpen: false)
-                    else fs?.Dispose();
-                }
-            }
-        }
-
-        // Resolve NumPy's eight mmap spellings to a numpy.memmap file mode ("r"/"r+"/"c"), reproducing the
-        // errors np.load actually raises. open_memmap routes on `'w' in mode` BEFORE memmap's alias table,
-        // so every alias containing the letter 'w' (write, copyonwrite, readwrite) misroutes into the
-        // shape-less create branch and dies there; only the no-'w' spellings reach memmap and alias cleanly.
-        // We match the errors but — unlike NumPy's 'w+', which opens 'w+b' and TRUNCATES the file before
-        // failing — decline to reproduce that data loss: the exception is identical, the file is untouched.
-        private static string ResolveMmapMode(string mode)
-        {
-            if (mode == null) throw new ArgumentNullException(nameof(mode));
-
-            if (mode.IndexOf('w') >= 0)
-            {
-                if (mode == "w+")
-                    throw new TypeError("object of type 'NoneType' has no len()");
-                throw new ValueError($"invalid mode: '{mode}b'");
-            }
-
-            switch (mode)
-            {
-                case "readonly": return "r";
-                case "r":
-                case "c":
-                case "r+": return mode;
-                default:
-                    throw new ValueError(
-                        "mode must be one of ['r', 'c', 'r+', 'w+', 'readonly', 'copyonwrite', 'readwrite', 'write'] " +
-                        $"(got '{mode}')");
-            }
-        }
-
-        private static (FileAccess fileAccess, MemoryMappedFileAccess mapAccess, bool writeable) MmapAccess(string fileMode)
-        {
-            switch (fileMode)
-            {
-                case "r":  return (FileAccess.Read,      MemoryMappedFileAccess.Read,        false);
-                case "r+": return (FileAccess.ReadWrite, MemoryMappedFileAccess.ReadWrite,   true);
-                case "c":  return (FileAccess.Read,      MemoryMappedFileAccess.CopyOnWrite, true);
-                default:   throw new InvalidOperationException($"unreachable mmap file mode '{fileMode}'");
-            }
-        }
-
-        /// <summary>
-        ///     Acquires the mapping's pointer, wraps it in an array whose release closes the whole mapping, and applies the
-        ///     Fortran order and read-only state exactly as <see cref="ReadArray"/> does.
-        /// </summary>
-        /// <param name="header">The file's header.</param>
-        /// <param name="view">The mapping's view, closed with the array.</param>
-        /// <param name="mmf">The mapping, closed with the array (and the file with it).</param>
-        /// <param name="dataOffset">The first data byte, from the view's start.</param>
-        /// <param name="count">The element count.</param>
-        /// <param name="writeable">False for a read-only mode.</param>
-        /// <returns>The mapped array: the mapping's only holder, so disposing it closes the file, and dropping it leaves that to a
-        ///     garbage collection.</returns>
-        /// <exception cref="NotSupportedException">A dtype that cannot be mapped.</exception>
-        /// <remarks>Scoped by <c>[NDScoped]</c>: a Fortran-ordered file is mapped flat, reshaped and transposed, and the first two
-        ///     arrays are released on return; left alone they would hold the file open past the caller's
-        ///     <c>Dispose</c>.</remarks>
-        [NDScoped]
-        private static unsafe NDArray MapAndWrap(HeaderData header, MemoryMappedViewAccessor view,
-                                                 MemoryMappedFile mmf, long dataOffset, long count, bool writeable)
-        {
-            byte* basePtr = null;
-            view.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
-            byte* dataPtr = basePtr + view.PointerOffset + dataOffset;
-
-            // The External-allocation block calls this back exactly once — when the last array over it is
-            // disposed, or by the block's own finalizer once none is reachable — the same point a normal owned
-            // block is freed. That is why the map, view and file outlive OpenMemmap and die with the array.
-            MemoryMappedViewAccessor capturedView = view;
-            MemoryMappedFile capturedMmf = mmf;
-            Action free = () =>
-            {
-                capturedView.SafeMemoryMappedViewHandle.ReleasePointer();
-                capturedView.Dispose();
-                capturedMmf.Dispose(); // disposes the FileStream too (leaveOpen: false)
-            };
-
-            // A string file's elements are its descriptor's width: the mapped bytes become a string slice of that
-            // descriptor (the lane alone cannot size them); every other dtype wraps a typed block.
-            NDArray nd = header.Dtype.Descr != null
-                ? WrapMappedStrings(header.Dtype.Descr, (byte*)dataPtr, count, free, new Shape(header.Shape, copy: false))
-                : WrapMappedBlock(header.Dtype.TypeCode, (void*)dataPtr, count, free, new Shape(header.Shape, copy: false));
-
-            // The mapped memory belongs to the file mapping, not the array — NumPy's memmap has the mmap
-            // object as its (non-array) base and reports owndata=False in EVERY mode ('r'/'r+'/'c').
-            nd.Storage.ExternalBase = true;
-            nd.Storage.OnReshaped(); // drop the wrap ctor's OWNDATA bit ('r+'/'c' take no later shape swap)
-
-            // 'r'/'readonly' → non-writeable, applied to the WRAP storage (the owner) BEFORE any view is
-            // taken: the F-order reshape/transpose below then inherit read-onlyness from it, and
-            // setflags(write: true) refuses both the owner (WriteProtected — NumPy's non-writable mmap
-            // buffer base) and every view of it (base non-writeable). Clearing only the FINAL view's
-            // shape would leave the wrap storage writeable underneath it, and the base-chain re-enable
-            // rule would then let a write reach PROT_READ pages.
-            if (!writeable)
-            {
-                nd.Storage.WriteProtected = true;
-                nd.Storage.SetShapeUnsafe(nd.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
-            }
-
-            // The file holds F-order data: interpret the flat bytes with the reversed shape, then transpose
-            // — NumPy's `array.reshape(shape[::-1]).transpose()`. The transpose is a zero-copy view, so the
-            // result still shares the mapped memory.
-            if (header.FortranOrder && header.Shape.Length > 1)
-            {
-                var reversed = new long[header.Shape.Length];
-                for (int i = 0; i < header.Shape.Length; i++)
-                    reversed[i] = header.Shape[header.Shape.Length - 1 - i];
-                nd = nd.reshape(new Shape(reversed, copy: false)).T;
-            }
-
-            // Defensive: the wrap-storage clear above already propagates through reshape/transpose.
-            if (!writeable && nd.Shape.IsWriteable)
-                nd.Storage.SetShapeUnsafe(nd.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
-
-            return nd;
-        }
-
-        /// <summary>
-        ///     Wraps mapped file bytes as a fixed-width string array of <paramref name="descr"/> — the string twin of
-        ///     <see cref="WrapMappedBlock"/>: the bytes are the elements (no copy), released through
-        ///     <paramref name="free"/> with the last array over them.
-        /// </summary>
-        /// <param name="descr">The file's sized, native string descriptor.</param>
-        /// <param name="dataPtr">The first data byte.</param>
-        /// <param name="count">The element count.</param>
-        /// <param name="free">Releases the mapping (called once, by the block).</param>
-        /// <param name="shape">The array's dimensions.</param>
-        /// <returns>The mapped string array.</returns>
-        private static unsafe NDArray WrapMappedStrings(DType descr, byte* dataPtr, long count, Action free, Shape shape)
-        {
-            var block = new UnmanagedMemoryBlock<byte>(dataPtr, count * descr.itemsize, free);
-            return new NDArray(new Backends.UnmanagedStorage(new StringArraySlice(new ArraySlice<byte>(block), descr), shape));
-        }
-
-        // Type-dispatch to a typed block over the mapped pointer. complex64 (`<c8`) never reaches here — it is
-        // rejected in OpenMemmap because its file width differs from NumSharp's; strings go to WrapMappedStrings.
-        private static unsafe NDArray WrapMappedBlock(NPTypeCode typeCode, void* dataPtr, long count, Action free, Shape shape)
-        {
-            switch (typeCode)
-            {
-                case NPTypeCode.Boolean: return WrapAs<bool>(dataPtr, count, free, shape);
-                case NPTypeCode.SByte:   return WrapAs<sbyte>(dataPtr, count, free, shape);
-                case NPTypeCode.Byte:    return WrapAs<byte>(dataPtr, count, free, shape);
-                case NPTypeCode.Int16:   return WrapAs<short>(dataPtr, count, free, shape);
-                case NPTypeCode.UInt16:  return WrapAs<ushort>(dataPtr, count, free, shape);
-                case NPTypeCode.Int32:   return WrapAs<int>(dataPtr, count, free, shape);
-                case NPTypeCode.UInt32:  return WrapAs<uint>(dataPtr, count, free, shape);
-                case NPTypeCode.Int64:   return WrapAs<long>(dataPtr, count, free, shape);
-                case NPTypeCode.UInt64:  return WrapAs<ulong>(dataPtr, count, free, shape);
-                case NPTypeCode.Half:    return WrapAs<Half>(dataPtr, count, free, shape);
-                case NPTypeCode.Single:  return WrapAs<float>(dataPtr, count, free, shape);
-                case NPTypeCode.Double:  return WrapAs<double>(dataPtr, count, free, shape);
-                case NPTypeCode.Complex: return WrapAs<System.Numerics.Complex>(dataPtr, count, free, shape);
-                default:
-                    throw new NotSupportedException($"{typeCode} cannot be memory-mapped.");
-            }
-        }
-
-        private static unsafe NDArray WrapAs<T>(void* dataPtr, long count, Action free, Shape shape) where T : unmanaged
-        {
-            var block = new UnmanagedMemoryBlock<T>((T*)dataPtr, count, free);
-            return new NDArray(new ArraySlice<T>(block), shape);
         }
 
         #endregion

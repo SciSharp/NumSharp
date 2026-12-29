@@ -81,6 +81,7 @@ namespace NumSharp.Utilities
                     Size = 4;
                     break;
                 case NPTypeCode.Double:
+                case NPTypeCode.Complex64:
                     Size = 8;
                     break;
                 case NPTypeCode.Decimal:

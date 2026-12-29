@@ -89,11 +89,12 @@ NS_DTYPE = {
     "float16": "Half",
     "float32": "Single",
     "float64": "Double",
+    "complex64": "Complex64",
     "complex128": "Complex",
 }
 
 # dtypes NumSharp writes natively, in NumPy's declaration order
-NATIVE_DTYPES = list(NS_DTYPE.keys())
+NATIVE_DTYPES = [dtype for dtype in NS_DTYPE if dtype != "complex64"]
 
 CASES = []
 
@@ -106,9 +107,9 @@ def _ns_bytes(arr):
     (UCS-4 code points for 'U', NUL padding included), never its Python-level values: NumPy's
     getitem strips trailing NULs, so an element holding U+0000 would read back as ''.
     """
+    if arr.dtype.kind == "V":
+        return arr.tobytes("C").hex()
     native = arr.dtype.newbyteorder("=")
-    if native == np.dtype("complex64"):
-        native = np.dtype("complex128")  # NumSharp widens c8 -> System.Numerics.Complex
     return np.ascontiguousarray(arr.astype(native)).tobytes("C").hex()
 
 
@@ -120,8 +121,11 @@ def _char_bytes(arr):
 
 
 def _ns_descr_of(arr):
-    """The native descriptor a string array materializes as in NumSharp ('<U3', '|S5'), else None."""
-    if arr.dtype.kind in "SU":
+    """The native descriptor for layouts with descriptor-sized elements."""
+    if arr.dtype.kind == "V":
+        descr = fmt.dtype_to_descr(arr.dtype)
+        return repr(descr) if isinstance(descr, list) else descr
+    if arr.dtype.kind in "SUMm":
         return arr.dtype.newbyteorder("=").str
     return None
 
@@ -129,13 +133,15 @@ def _ns_descr_of(arr):
 def _ns_dtype_of(arr):
     if arr.dtype.kind in "SU":
         return "String"
+    if arr.dtype.kind in "Mm":
+        return "DateTime64" if arr.dtype.kind == "M" else "TimeDelta64"
+    if arr.dtype.kind == "V":
+        return "Void"
     native = arr.dtype.newbyteorder("=")
-    if native == np.dtype("complex64"):
-        return "Complex"  # NumSharp has no 64-bit complex; c8 widens on read
     return NS_DTYPE[native.name]
 
 
-def add_npy(name, arr, *, version=None, write_exact=True, note=""):
+def add_npy(name, arr, *, version=None, write_exact=True, max_header_size=None, note=""):
     """Save `arr` with real NumPy and register it as a case."""
     buf = io.BytesIO()
     fmt.write_array(buf, arr, version=version)
@@ -145,12 +151,13 @@ def add_npy(name, arr, *, version=None, write_exact=True, note=""):
     hlen_size = 2 if major == 1 else 4
     hlen = int.from_bytes(raw[8:8 + hlen_size], "little")
 
+    descr = fmt.dtype_to_descr(arr.dtype)
     CASES.append({
         "name": name,
         "file": f"cases/{name}.npy",
         "kind": "npy",
         "bytes": raw,  # popped before manifest serialization
-        "descr": fmt.dtype_to_descr(arr.dtype),
+        "descr": repr(descr) if isinstance(descr, list) else descr,
         "np_dtype": arr.dtype.name,
         "ns_dtype": _ns_dtype_of(arr),
         "ns_descr": _ns_descr_of(arr),
@@ -161,6 +168,7 @@ def add_npy(name, arr, *, version=None, write_exact=True, note=""):
         "ns_bytes": _ns_bytes(arr),
         "write_exact": write_exact,
         "load_error": None,
+        "max_header_size": max_header_size,
         "note": note,
     })
 
@@ -381,20 +389,14 @@ for ver in [(1, 0), (2, 0), (3, 0)]:
     add_npy(f"version_{tag}_fortran", np.asfortranarray(np.arange(6, dtype=np.float64).reshape(2, 3)),
             version=ver, note=f"format {ver} + fortran_order")
 
-# A header big enough to FORCE version 2.0 (> 65535 bytes) via a many-field structured dtype is
-# out of scope (structured dtypes unsupported), so force the version explicitly instead and also
-# ship a genuine >64KB-header file for the 4-byte length-field path.
+# Use a real structured dtype to exercise automatic selection of a four-byte header length.
 big_names = [(f"f{i:04d}", "u1") for i in range(12000)]
 big_struct = np.zeros(1, dtype=np.dtype(big_names))
 buf = io.BytesIO()
 fmt.write_array(buf, big_struct)
 assert buf.getvalue()[6] == 2, "12000 fields should force an auto-selected version 2.0 header"
-# Raise the limit past this 218100-byte header so the load gets far enough to reject the dtype:
-# this is the case that proves the 4-byte v2.0 length field is parsed at all.
-add_raw("version_2_0_auto_large_header", buf.getvalue(),
-        load_error="Structured dtypes are not supported", max_header_size=500_000,
-        note="12000-field structured dtype forces an auto-selected v2.0 header (>65535 bytes). With the "
-             "size guard raised, NumSharp must parse the 4-byte length and THEN reject the structured descr")
+add_npy("version_2_0_auto_large_header", big_struct, write_exact=False, max_header_size=500_000,
+        note="12000 fields force a version 2.0 header; the raised size guard permits the full descriptor")
 add_raw("version_2_0_auto_large_header_default_limit", buf.getvalue(),
         load_error="Header info length (218100) is large and may not be safe to load securely",
         note="the same file at the DEFAULT max_header_size: the size guard fires before the dtype is even parsed")
@@ -431,12 +433,10 @@ for prefix, dt in [("=", "i4"), ("<", "i4")]:
     })
 
 # ---------------------------------------------------------------------------------------------
-# 6. complex64 -> widened to System.Numerics.Complex (read-only; NumSharp writes '<c16')
+# 6. Native complex64, with two float32 components per element
 # ---------------------------------------------------------------------------------------------
-add_npy("complex64_1d", _values("complex64", 6), write_exact=False,
-        note="'<c8' complex64 widens to NumSharp's 128-bit Complex on read")
-add_npy("complex64_2d", _values("complex64", 6).reshape(2, 3), write_exact=False,
-        note="'<c8' complex64 2-D widen")
+add_npy("complex64_1d", _values("complex64", 6), note="'<c8' 1-D")
+add_npy("complex64_2d", _values("complex64", 6).reshape(2, 3), note="'<c8' 2-D")
 
 # ---------------------------------------------------------------------------------------------
 # 7. Large-ish data — exercises the chunked read/write path (BUFFER_SIZE = 256 KB)
@@ -591,15 +591,31 @@ add_raw("header_over_max_size", _hdr(_pad_body) + b"\x01",
 # Unsupported-but-valid dtypes: parse the header, then reject with a precise message.
 for name, arr, msg in [
     ("dtype_object", np.array([{"a": 1}], dtype=object), "Object arrays cannot be loaded when allow_pickle=False"),
-    ("dtype_structured", np.zeros(2, dtype=[("x", "<i4"), ("y", "<f8")]), "Structured dtypes are not supported"),
-    ("dtype_datetime64", np.array(["2020-01-01"], dtype="datetime64[D]"), "datetime64"),
-    ("dtype_timedelta64", np.array([5], dtype="timedelta64[s]"), "timedelta64"),
-    ("dtype_void", np.zeros(2, dtype="|V16"), "Void dtypes"),
 ]:
     b = io.BytesIO()
     fmt.write_array(b, arr)
     add_raw(name, b.getvalue(), load_error=msg,
             note=f"valid NumPy file NumSharp cannot represent: {fmt.dtype_to_descr(arr.dtype)}")
+
+for kind in "Mm":
+    for unit in ("2D", "5m", "ns"):
+        for order in "CF":
+            for endian in "<>":
+                temporal = np.array([[0, -1, -(1 << 63)], [1, 3, -5]], dtype=f"{endian}{kind}8[{unit}]", order=order)
+                add_npy(f"temporal_{kind}_{unit}_{order}_{'le' if endian == '<' else 'be'}", temporal,
+                        write_exact=endian == "<", note="temporal units, multiplier and NaT")
+add_npy("dtype_structured", np.array([(1, 2.5), (-2, -0.5)], dtype=[("x", "<i4"), ("y", "<f8")]),
+        note="packed records with an unaligned double field")
+add_npy("dtype_void", np.array([b"a", b"bc"], dtype="|V16"), note="opaque fixed-width data, including padding")
+add_npy("dtype_V0_zero_width", np.empty(3, dtype="|V0"), note="zero-width void cells retain the element count")
+structured_type = np.dtype([("id", "<i4"), ("score", ">f8"), ("more", [("溫度", "<i2"), ("label", "S3")])], align=True)
+structured_rows = np.zeros((2, 2), dtype=structured_type, order="F")
+structured_rows["id"] = [[1, 2], [3, 4]]
+structured_rows["score"] = [[-2.5, -0.0], [4.25, 32.0]]
+structured_rows["more"]["溫度"] = -75
+structured_rows["more"]["label"] = b"abc"
+add_npy("dtype_structured_mixed_endian_fortran_utf8", structured_rows,
+        note="version 3.0 Unicode field name, nested padded fields, mixed endian bytes and Fortran order")
 
 # float128/complex256 only exist on some platforms; emit hand-built headers so the corpus is
 # identical on every OS.
@@ -660,14 +676,14 @@ _cvals = [complex(0.0, -0.0), complex(-0.0, 0.0), complex(np.nan, 1), complex(1,
           complex(np.inf, -np.inf), complex(np.nan, np.nan), complex(5e-324, 1e308)]
 add_npy("value_c16_exotic", np.array(_cvals, dtype="<c16"),
         note="complex128 NaN/inf per component, signed zero, subnormal")
-add_npy("value_c8_exotic", np.array(_cvals, dtype="<c8"), write_exact=False,
-        note="complex64 -> Complex is a real WIDENING conversion, not a copy: NaN/inf must survive it")
+add_npy("value_c8_exotic", np.array(_cvals, dtype="<c8"),
+        note="complex64 NaN/inf per component and signed zero")
 
 # Big-endian + the conversion paths together: the swap unit is a COMPONENT, not an element.
 add_npy("value_be_c16_exotic", np.array(_cvals, dtype=">c16"), write_exact=False,
         note="'>c16' swaps in 8s (per component), NOT in 16s — swapping the whole element corrupts it")
 add_npy("value_be_c8_exotic", np.array(_cvals, dtype=">c8"), write_exact=False,
-        note="'>c8' must byte-swap in 4s AND widen to complex128")
+        note="'>c8' swaps per 4-byte component")
 add_npy("value_be_f2_nan",
         np.frombuffer(struct.pack("<4H", 0x7E00, 0xFE00, 0x7C01, 0x7DAD), dtype="<f2").astype(">f2"),
         write_exact=False, note="'>f2' half NaN payloads survive the swap")
@@ -712,7 +728,6 @@ add_raw("header_shape_bool", _hdr("{'descr': '|i1', 'fortran_order': False, 'sha
 for _name, _d, _msg in [
     ("dtype_U0_zero_width", "<U0", "Zero-width string dtype"),
     ("dtype_S0_zero_width", "|S0", "Zero-width string dtype"),
-    ("dtype_V0_zero_width", "|V0", "Void dtypes"),
 ]:
     add_raw(_name, _hdr("{'descr': '%s', 'fortran_order': False, 'shape': (0,), }" % _d),
             load_via="load_npy", load_error=_msg,

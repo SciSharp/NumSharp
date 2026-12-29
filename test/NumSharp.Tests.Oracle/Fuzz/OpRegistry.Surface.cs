@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using NumSharp;
+using NumSharp.IO;
 
 namespace NumSharp.Tests.Fuzz
 {
@@ -46,6 +47,39 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "from_dlpack":
+                    return np.from_dlpack(ops[0], copy: p["copy"].ValueKind == JsonValueKind.Null ? null : p["copy"].GetBoolean());
+                case "ndarray.__dlpack__":
+                {
+                    using NumSharp.Interop.DLPackCapsule capsule = ops[0].__dlpack__();
+                    return np.from_dlpack(capsule);
+                }
+                case "errstate":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
+                    NDArray where = p.ContainsKey("where") ? ops[^2] : null;
+                    NDArray output = p.ContainsKey("where") ? ops[^1] : null;
+                    return SurfStr(p, "ufunc") switch
+                    {
+                        "divide" => np.divide(ops[0], ops[1], output, where),
+                        "sqrt" => np.sqrt(ops[0]),
+                        "exp" => np.exp(ops[0]),
+                        "add" => np.add(ops[0], ops[1]),
+                        "subtract" => np.subtract(ops[0], ops[1]),
+                        "multiply" => np.multiply(ops[0], ops[1]),
+                        "log" => np.log(ops[0], output, where),
+                        "log2" => np.log2(ops[0], output, where),
+                        "log10" => np.log10(ops[0], output, where),
+                        "log1p" => np.log1p(ops[0], output, where),
+                        "arcsin" => np.arcsin(ops[0], output, where),
+                        "arccos" => np.arccos(ops[0], output, where),
+                        "arccosh" => np.arccosh(ops[0], output, where),
+                        "arctanh" => np.arctanh(ops[0], output, where),
+                        "reciprocal" => np.reciprocal(ops[0], output, where),
+                        "square" => np.square(ops[0], output, where),
+                        _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
+                    };
+                }
                 case "ufunc.add.reduceat":
                 case "ufunc.maximum.accumulate":
                 case "ufunc.minimum.accumulate":
@@ -75,6 +109,30 @@ namespace NumSharp.Tests.Fuzz
                         np.ufunc.maximum.at(ops[0], indices, ops[1]);
                     return ops[0];
                 }
+                case "isnat":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    return np.isnat(temporal);
+                }
+                case "busday_count":
+                case "busday_offset":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray dates = ops[0].view(day);
+                    using NDArray holidays = ops[2].view(day);
+                    string week = SurfStr(p, "weekmask");
+                    if (op == "busday_count")
+                    {
+                        using NDArray ends = ops[1].view(day);
+                        return np.busday_count(dates, ends, weekmask: week, holidays: holidays);
+                    }
+                    using NDArray shifted = np.busday_offset(dates, ops[1], SurfStr(p, "roll"), weekmask: week, holidays: holidays);
+                    if (shifted.dtype != day)
+                        throw new InvalidOperationException($"busday_offset produced {shifted.dtype}, expected {day}.");
+                    return shifted.view(DType.Int64);
+                }
+                case "genfromtxt":
+                    return (NDArray)SurfaceGenFromTxt(p, false);
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -240,6 +298,11 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "genfromtxt":
+                {
+                    NDMaskedArray masked = (NDMaskedArray)SurfaceGenFromTxt(p, true);
+                    return new[] { masked._data, masked._mask };
+                }
                 case "histogram":
                 {
                     var r = Histogram(p, ops);
@@ -287,6 +350,90 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ndarray.__dlpack_device__": return ops[0].__dlpack_device__().ToString();
+                case "geterr":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all") ?? "warn",
+                        under: SurfNullableStr(p, "under") ?? "ignore", divide: SurfNullableStr(p, "divide"),
+                        invalid: SurfNullableStr(p, "invalid"), over: SurfNullableStr(p, "over"));
+                    return string.Join(",", np.geterr().Values);
+                }
+                case "seterr":
+                {
+                    using IDisposable scope = np.errstate(all: "ignore");
+                    Dictionary<string, string> previous = np.seterr(all: SurfNullableStr(p, "all"), divide: SurfNullableStr(p, "divide"));
+                    return string.Join(",", previous.Values) + "/" + string.Join(",", np.geterr().Values);
+                }
+                case "geterrcall":
+                {
+                    string kind = SurfNullableStr(p, "handler");
+                    using StringWriter writer = kind == "writer" ? new StringWriter(CultureInfo.InvariantCulture) : null;
+                    Action<string, int> callback = static (_, _) => { };
+                    object handler = kind == "writer" ? writer : kind is null ? null : callback;
+                    using IDisposable scope = np.errstate(call: handler);
+                    if (kind is null)
+                        return PyRepr(np.geterrcall());
+                    if (kind == "nested")
+                    {
+                        bool disabled;
+                        using (np.errstate(call: null))
+                            disabled = np.geterrcall() is null;
+                        return PyRepr(disabled) + "/" + PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                    }
+                    return PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                }
+                case "seterrcall":
+                {
+                    using IDisposable scope = np.errstate(call: null, all: "call");
+                    List<(string kind, int flags)> events = new List<(string kind, int flags)>();
+                    Action<string, int> handler = (kind, flags) => events.Add((kind, flags));
+                    object previous = np.seterrcall(handler);
+                    using NDArray result = np.divide(ops[0], ops[1]);
+                    return PyRepr(previous) + "/" + string.Join(",", events.Select(item => $"{item.kind}:{item.flags}"));
+                }
+                case "datetime_as_string":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    using NDArray formatted = np.datetime_as_string(temporal, SurfNullableStr(p, "unit"), SurfStr(p, "tz"));
+                    StringBuilder text = new(formatted.dtype.str);
+                    text.Append(':');
+                    for (long i = 0; i < formatted.size; i++)
+                    {
+                        if (i != 0)
+                            text.Append('|');
+                        text.Append((string)formatted.GetAtIndex(i));
+                    }
+                    return text.ToString();
+                }
+                case "busdaycalendar":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray holidays = ops[0].view(day);
+                    NDBusinessDayCalendar calendar = np.busdaycalendar(SurfStr(p, "weekmask"), holidays);
+                    using NDArray week = calendar.weekmask;
+                    using NDArray normalized = calendar.holidays;
+                    using NDArray counts = normalized.view(DType.Int64);
+                    return PyRepr(week.tolist()) + "/" + PyRepr(counts.tolist());
+                }
+                case "rec.fromarrays":
+                {
+                    using NDRecArray records = np.rec.fromarrays(ops, formats: SurfNullableStr(p, "formats"), names: SurfStr(p, "names"));
+                    return PackedRecordText(records);
+                }
+                case "fromregex":
+                {
+                    string text = SurfStr(p, "text");
+                    using TextReader reader = new StringReader(text);
+                    using Stream stream = p["binary"].GetBoolean() ? new MemoryStream(Encoding.Latin1.GetBytes(text)) : null;
+                    using NDArray records = np.fromregex((object)stream ?? reader, SurfStr(p, "regexp"), np.dtype(SurfStr(p, "dtype")));
+                    return PackedRecordText(records);
+                }
+                case "genfromtxt.records":
+                {
+                    bool mask = p.TryGetValue("usemask", out JsonElement option) && option.GetBoolean();
+                    object result = SurfaceGenFromTxt(p, mask);
+                    return LoadedRecordText(result);
+                }
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),
@@ -332,6 +479,12 @@ namespace NumSharp.Tests.Fuzz
                     var (unit, count) = np.datetime_data(SurfStr(p, "dtype"));
                     return "(" + PyRepr(unit) + ", " + PyRepr(count) + ")";
                 }
+                case "ndarray.bit_count":
+                case "ndarray.numerator":
+                case "ndarray.denominator":
+                case "ndarray.is_integer":
+                case "ndarray.as_integer_ratio":
+                    return ScalarNumericMember(op, p, ops[0]);
                 case "ndarray.tolist": return PyRepr(ops[0].tolist());
                 case "fromiter":
                 {
@@ -360,6 +513,54 @@ namespace NumSharp.Tests.Fuzz
             if (TrySurfaceObjectText(op, p, ops, out var objectText))
                 return objectText;
             throw new NotSupportedException($"text op '{op}' is not registered in OpRegistry");
+        }
+
+        private static string ScalarNumericMember(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray operand)
+        {
+            using NDArray scalar = NDArray.Scalar(operand.GetAtIndex(0), np.dtype(SurfStr(p, "dtype")));
+            switch (op)
+            {
+                case "ndarray.bit_count": return scalar.bit_count().ToString(CultureInfo.InvariantCulture);
+                case "ndarray.numerator":
+                {
+                    NDArray numerator = scalar.numerator;
+                    if (!ReferenceEquals(numerator, scalar))
+                    {
+                        numerator.Dispose();
+                        throw new InvalidOperationException("The numerator must be the integer scalar itself.");
+                    }
+                    return Convert.ToString(numerator.GetAtIndex(0), CultureInfo.InvariantCulture);
+                }
+                case "ndarray.denominator": return scalar.denominator.ToString(CultureInfo.InvariantCulture);
+                case "ndarray.is_integer": return scalar.is_integer() ? "True" : "False";
+                case "ndarray.as_integer_ratio":
+                {
+                    (BigInteger numerator, BigInteger denominator) = scalar.as_integer_ratio();
+                    return string.Create(CultureInfo.InvariantCulture, $"({numerator}, {denominator})");
+                }
+                default: throw new NotSupportedException(op);
+            }
+        }
+
+        private static string LoadedRecordText(object result)
+        {
+            switch (result)
+            {
+                case NDMaskedArray masked:
+                    using (NDArray values = masked._data)
+                    using (NDArray mask = masked._mask)
+                        return PackedRecordText(values) + "/" + PackedRecordText(mask);
+                case NDArray data:
+                    using (data)
+                        return PackedRecordText(data);
+                case Array columns:
+                    List<string> rendered = new(columns.Length);
+                    foreach (object column in columns)
+                        rendered.Add(LoadedRecordText(column));
+                    return string.Join(";", rendered);
+                default:
+                    throw new InvalidOperationException("Unexpected result from genfromtxt.");
+            }
         }
 
         // ---- dtype results ----------------------------------------------------------------------------------------
@@ -951,7 +1152,58 @@ namespace NumSharp.Tests.Fuzz
             };
         }
 
+        private static object SurfaceGenFromTxt(IReadOnlyDictionary<string, JsonElement> p, bool useMask)
+        {
+            object delimiter = p.TryGetValue("delimiter", out JsonElement sep) && sep.ValueKind == JsonValueKind.Array
+                ? ParseIntArray(sep) : Value("delimiter");
+            object usecols = Value("usecols");
+            Dictionary<int, Func<string, object>> converters = new Dictionary<int, Func<string, object>>();
+            foreach (JsonElement column in p["converter_cols"].EnumerateArray())
+            {
+                converters.Add(column.GetInt32(), text =>
+                {
+                    if (double.TryParse(text.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                        return parsed / 100;
+                    throw new ValueError("invalid percentage");
+                });
+            }
+            string[] lines = p["lines"].EnumerateArray().Select(line => line.GetString()).ToArray();
+            return np.genfromtxt(lines, dtype: p.ContainsKey("dtype") ? Value("dtype") : "float64",
+                comments: p.ContainsKey("comments") ? (string)Value("comments") : "#",
+                delimiter: delimiter, skip_header: (int?)Value("skip_header") ?? 0,
+                skip_footer: (int?)Value("skip_footer") ?? 0, converters: converters, missing_values: Value("missing_values"),
+                filling_values: Value("filling_values"), usecols: usecols, names: StringList("names"),
+                excludelist: StringList("excludelist"), deletechars: (string)Value("deletechars"),
+                replace_space: (string)Value("replace_space") ?? "_", defaultfmt: (string)Value("defaultfmt") ?? "f%i",
+                case_sensitive: Value("case_sensitive"), autostrip: (bool?)Value("autostrip") ?? false,
+                unpack: (bool?)Value("unpack") ?? false, usemask: useMask, loose: (bool?)Value("loose") ?? true,
+                invalid_raise: (bool?)Value("invalid_raise") ?? true, max_rows: (int?)Value("max_rows"),
+                encoding: (string)Value("encoding"), ndmin: (int?)Value("ndmin") ?? 0);
+
+            object Value(string key) => p.TryGetValue(key, out JsonElement value) ? ConvertValue(value) : null;
+            object StringList(string key) => p.TryGetValue(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
+                ? value.EnumerateArray().Select(item => item.GetString()).ToArray() : Value(key);
+
+            static object ConvertValue(JsonElement value) => value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.False => false,
+                JsonValueKind.True => true,
+                JsonValueKind.Number => value.TryGetInt32(out int whole) ? (object)whole : value.GetDouble(),
+                JsonValueKind.Array => value.EnumerateArray().Select(ConvertValue).ToArray(),
+                JsonValueKind.Object => value.EnumerateObject().ToDictionary(
+                    pair => int.TryParse(pair.Name, CultureInfo.InvariantCulture, out int index)
+                        ? (object)index : pair.Name, pair => ConvertValue(pair.Value)),
+                _ => throw new NotSupportedException("Unknown genfromtxt oracle argument.")
+            };
+        }
+
         /// <summary>An optional dtype param (absent or null → null, NumPy's <c>dtype=None</c>).</summary>
+        private static string PackedRecordText(NDArray records)
+            => PyLiteral.Repr(np.lib.format.dtype_to_descr(records.dtype)) + ":" + PyRepr(records.shape)
+                + ":" + Convert.ToHexString(records.tobytes()).ToLowerInvariant();
+
         private static DType SurfDType(IReadOnlyDictionary<string, JsonElement> p, string key)
         {
             string s = SurfNullableStr(p, key);

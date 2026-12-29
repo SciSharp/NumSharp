@@ -15,77 +15,40 @@ namespace NumSharp.Tests.IO
         [TestMethod]
         public void ParseVersion2_LargeHeader()
         {
-            var path = Path.Combine(TestDir, "version2_large_header.npy");
-            // Fail loudly rather than skipping: without the fixture this test asserts nothing,
-            // and it used to pass silently on any checkout that lacked it.
-            Assert.IsTrue(File.Exists(path), $"the NumPy fixture 'version2_large_header.npy' is missing from {Path.GetFullPath(TestDir)}; this test asserts nothing without it.");
+            string path = Path.Combine(TestDir, "version2_large_header.npy");
+            Assert.IsTrue(File.Exists(path), $"Missing NumPy fixture at {Path.GetFullPath(path)}.");
 
-            // Read and verify the version
-            using var stream = File.OpenRead(path);
-            var version = NpyFormat.ReadMagic(stream);
-
-            Assert.AreEqual(2, version.Major, "Should be version 2.0");
+            using FileStream stream = File.OpenRead(path);
+            NpyFormat.FormatVersion version = NpyFormat.ReadMagic(stream);
+            Assert.AreEqual(2, version.Major);
             Assert.AreEqual(0, version.Minor);
 
-            // Try to read the header (will fail on dtype, but should parse header correctly)
-            try
-            {
-                var header = NpyFormat.ReadArrayHeader(stream, version, maxHeaderSize: 100000);
-                Console.WriteLine($"Header parsed successfully!");
-                Console.WriteLine($"  Shape: [{string.Join(", ", header.Shape)}]");
-                Console.WriteLine($"  FortranOrder: {header.FortranOrder}");
-                // If we get here, the v2.0 header was parsed (4-byte length field worked)
-                Assert.Fail("Expected dtype parse error for structured array");
-            }
-            catch (FormatException ex) when (ex.Message.Contains("descr"))
-            {
-                // Expected - structured dtypes not supported, but header was parsed!
-                Console.WriteLine($"Header parsing reached dtype: {ex.Message}");
-                Assert.IsTrue(true, "Version 2.0 header length field (4 bytes) was parsed correctly");
-            }
-            catch (NotSupportedException ex)
-            {
-                // Also acceptable - means we got past header parsing
-                Console.WriteLine($"Dtype not supported (expected): {ex.Message}");
-                Assert.IsTrue(true, "Version 2.0 format parsed, dtype not supported");
-            }
+            NpyFormat.HeaderData header = NpyFormat.ReadArrayHeader(stream, version, maxHeaderSize: 100000);
+            CollectionAssert.AreEqual(new long[] { 1 }, header.Shape);
+            Assert.IsFalse(header.FortranOrder);
+            Assert.AreEqual(32000, header.Dtype.FileItemSize);
+            string[] names = header.Dtype.Descr.names;
+            Assert.AreEqual(4000, names.Length);
+            Assert.AreEqual("field_0000", names[0]);
+            Assert.AreEqual("field_3999", names[^1]);
         }
 
         [TestMethod]
         public void ParseVersion3_UnicodeFieldNames()
         {
-            var path = Path.Combine(TestDir, "version3_unicode.npy");
-            // Fail loudly rather than skipping: without the fixture this test asserts nothing,
-            // and it used to pass silently on any checkout that lacked it.
-            Assert.IsTrue(File.Exists(path), $"the NumPy fixture 'version3_unicode.npy' is missing from {Path.GetFullPath(TestDir)}; this test asserts nothing without it.");
+            string path = Path.Combine(TestDir, "version3_unicode.npy");
+            Assert.IsTrue(File.Exists(path), $"Missing NumPy fixture at {Path.GetFullPath(path)}.");
 
-            // Read and verify the version
-            using var stream = File.OpenRead(path);
-            var version = NpyFormat.ReadMagic(stream);
-
-            Assert.AreEqual(3, version.Major, "Should be version 3.0");
+            using FileStream stream = File.OpenRead(path);
+            NpyFormat.FormatVersion version = NpyFormat.ReadMagic(stream);
+            Assert.AreEqual(3, version.Major);
             Assert.AreEqual(0, version.Minor);
 
-            // Try to read the header (UTF-8 encoded)
-            try
-            {
-                var header = NpyFormat.ReadArrayHeader(stream, version, maxHeaderSize: 10000);
-                Console.WriteLine($"Header parsed successfully!");
-                Console.WriteLine($"  Shape: [{string.Join(", ", header.Shape)}]");
-                // If we get here, UTF-8 decoding worked
-                Assert.Fail("Expected dtype parse error for structured array");
-            }
-            catch (FormatException ex) when (ex.Message.Contains("descr"))
-            {
-                // Expected - structured dtypes have complex descr format
-                Console.WriteLine($"Header parsing reached dtype: {ex.Message}");
-                Assert.IsTrue(true, "Version 3.0 UTF-8 decoding worked correctly");
-            }
-            catch (NotSupportedException ex)
-            {
-                Console.WriteLine($"Dtype not supported (expected): {ex.Message}");
-                Assert.IsTrue(true, "Version 3.0 format parsed, dtype not supported");
-            }
+            NpyFormat.HeaderData header = NpyFormat.ReadArrayHeader(stream, version, maxHeaderSize: 10000);
+            CollectionAssert.AreEqual(new long[] { 1 }, header.Shape);
+            Assert.IsFalse(header.FortranOrder);
+            Assert.AreEqual(32, header.Dtype.FileItemSize);
+            CollectionAssert.AreEqual(new[] { "données", "数据", "данные", "δεδομένα" }, header.Dtype.Descr.names);
         }
 
         [TestMethod]

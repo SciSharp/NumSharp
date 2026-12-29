@@ -198,7 +198,10 @@ namespace NumSharp.Tests.Fuzz
                 case "clip": return np.ma.clip(ops[0], p["min"].GetDouble(), p["max"].GetDouble());
                 case "where": return np.ma.where(ops[0], ops[1], ops[2]);
                 // ma_fill.jsonl: a call-history script over the operand's fill value (FillScript).
-                case "fill": return FillScript(p, ops[0]);
+                case "fill":
+                case "fill_get_method":
+                case "fill_set_method":
+                    return FillScript(p, ops[0]);
                 case "put":
                 {
                     // ma_put.jsonl says how NumPy received each operand: `plain` (the target was the plain data view: ma.put
@@ -409,6 +412,12 @@ namespace NumSharp.Tests.Fuzz
                         case "setfn":
                             np.ma.set_fill_value(x, FillSpecValue(st.GetProperty("v"), temps));
                             break;
+                        case "setmethod":
+                            if (st.TryGetProperty("v", out JsonElement value))
+                                x.SetFillValue(FillSpecValue(value, temps));
+                            else
+                                x.SetFillValue();
+                            break;
                         case "setparent":
                             parent.fill_value = FillSpecValue(st.GetProperty("v"), temps);
                             break;
@@ -425,6 +434,7 @@ namespace NumSharp.Tests.Fuzz
                 switch (observe)
                 {
                     case "fill": return FillAsArray(x.fill_value);
+                    case "getmethod": return FillAsArray(x.GetFillValue());
                     case "parentfill": return FillAsArray(parent.fill_value);
                     case "filled": return x.filled();
                     case "filled_arg": return x.filled(FillSpecValue(p["farg"], temps));

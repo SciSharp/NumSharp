@@ -104,6 +104,7 @@ namespace NumSharp.IO
         /// </summary>
         /// <param name="path">The file's path.</param>
         /// <param name="access">Read, or read and write.</param>
+        /// <param name="mode">Open an existing file, or create a writable mapping's file.</param>
         /// <returns>A stream the caller owns and must dispose (a memory-mapped file built over it may take it over).</returns>
         /// <exception cref="FileNotFoundError">The file, or a directory on its path, does not exist; the path is
         ///     empty.</exception>
@@ -112,11 +113,11 @@ namespace NumSharp.IO
         /// <exception cref="IsADirectoryError">The path is a directory (Linux and macOS).</exception>
         /// <exception cref="ValueError">The path holds a NUL (<c>embedded null character</c>).</exception>
         /// <exception cref="IOException">Any other refusal of the operating system, as .NET reports it.</exception>
-        internal static FileStream Open(string path, FileAccess access)
+        internal static FileStream Open(string path, FileAccess access, FileMode mode = FileMode.Open)
         {
             try
             {
-                return new FileStream(path, FileMode.Open, access, Python);
+                return new FileStream(path, mode, access, Python);
             }
             catch (Exception e)
             {

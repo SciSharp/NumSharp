@@ -517,8 +517,8 @@ namespace NumSharp.Tests.Backends.Kernels
 
         #region Rows of a few elements
 
-        /// <summary>The 15 dtypes, a row each.</summary>
-        public static IEnumerable<object[]> EveryDtype => Enum.GetValues<NPTypeCode>().Where(t => t is not (NPTypeCode.Empty or NPTypeCode.String)).Distinct().Select(t => new object[] { t });
+        /// <summary>The numeric lanes used by the where kernel fixture. Every row is cast from float64 inputs.</summary>
+        public static IEnumerable<object[]> EveryDtype => Enum.GetValues<NPTypeCode>().Where(t => t.IsNumerical()).Distinct().Select(t => new object[] { t });
 
         /// <summary>
         ///     The condition, the elements taken and the elements not taken each lie in a way of their own over rows of 1 to 9 elements:

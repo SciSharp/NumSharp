@@ -97,6 +97,11 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">The storage has no element type.</exception>
         private unsafe void StoreBoxedAt(object value, long off)
         {
+            if (_typecode == NPTypeCode.Void)
+            {
+                InternalArray.SetIndex(off, value);
+                return;
+            }
             // None into a number: its setitem value (ReductionInitial.PackNone), boxed as the exact type the switch below
             // unboxes. A text storage stores None through its own setitem (WriteElement's str(None), StringDType's NA rules).
             if (value is null && _typecode != NPTypeCode.String)
@@ -145,6 +150,15 @@ namespace NumSharp.Backends
                     return;
                 case NPTypeCode.Decimal:
                     *((decimal*)Address + off) = (decimal)value;
+                    return;
+                case NPTypeCode.Complex64:
+                    *((Complex64*)Address + off) = (Complex64)value;
+                    return;
+                case NPTypeCode.DateTime64:
+                    *((DateTime64Value*)Address + off) = (DateTime64Value)value;
+                    return;
+                case NPTypeCode.TimeDelta64:
+                    *((TimeDelta64Value*)Address + off) = (TimeDelta64Value)value;
                     return;
                 case NPTypeCode.Complex:
                     *((System.Numerics.Complex*)Address + off) = (System.Numerics.Complex)value;

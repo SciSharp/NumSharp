@@ -1462,7 +1462,7 @@ def excluded_from_percentages(row: dict[str, Any]) -> str | None:
 
     * ``not_applicable``: NumPy itself refuses every call (a unary ufunc's ``reduce``, ``del a[i]``, the ordering
       of ``ndarray.flags``); the protocol exists only because CPython creates it from a C slot.
-    * ``inherited_repeat``: a member that a class NumSharp has no type for (memmap, recarray, record, MaskedRecords)
+    * ``inherited_repeat``: a member that a class NumSharp has no type for (recarray, record, MaskedRecords)
       inherits unchanged from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
       type); that class's own row counts the API, and the missing class shows through its class row and its own
       members (object_surfaces.object_surface_rows).
@@ -1924,7 +1924,7 @@ def markdown_text(summary: dict[str, Any], rows: list[dict[str, Any]], numpy_ver
         f"**{all_apis['missing']} missing**, **{all_apis['partial']} partial**. "
         f"Another **{all_apis['excluded']['total']}** catalogued APIs are listed but not counted: "
         f"**{all_apis['excluded']['not_applicable']}** calls NumPy itself refuses, and "
-        f"**{all_apis['excluded']['inherited_repeat']}** members a class NumSharp has no type for (memmap, recarray, "
+        f"**{all_apis['excluded']['inherited_repeat']}** members a class NumSharp has no type for (recarray, "
         "record, MaskedRecords) inherits unchanged from a class whose own rows count them.",
         "",
         f"The catalog includes **{summary['ufunc_protocols']['total']} per-ufunc protocol methods** "

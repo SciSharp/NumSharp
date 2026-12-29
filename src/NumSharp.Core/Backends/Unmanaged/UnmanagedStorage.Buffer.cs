@@ -28,7 +28,8 @@ namespace NumSharp.Backends
         ///     buffer is", which a stride-0 axis does not change), and <c>flags.aligned</c> reads the memory's real
         ///     alignment (<see cref="IsDataAligned"/>). One storage is built, not a chain of reinterpreting aliases.
         /// </remarks>
-        private static UnmanagedStorage OverBuffer(IArraySlice slice, Shape layout, UnmanagedStorage baseStorage)
+        private static UnmanagedStorage OverBuffer(IArraySlice slice, Shape layout, UnmanagedStorage baseStorage,
+            bool externalBase = false, bool writeProtected = false)
         {
             var r = new UnmanagedStorage();
             r._shape = layout;
@@ -39,12 +40,18 @@ namespace NumSharp.Backends
             // Count is the slice's capacity, as SetShapeUnsafe sets it for a strided or broadcast layout.
             r.Count = layout.bufferSize;
             r._baseStorage = baseStorage;
+            r.ExternalBase = externalBase;
+            r.WriteProtected = writeProtected;
             // a view of an array's buffer keeps that array's engine; over a C# buffer there is none, and the NDArray built
             // on this storage binds TensorEngine.Default
             r.Engine = baseStorage?.Engine;
             r.OnReshaped(); // a buffer view never owns its memory (NumPy: data passed in clears OWNDATA)
             return r;
         }
+
+        /// <summary>Creates a view with a foreign owner and an explicitly supplied layout.</summary>
+        internal static UnmanagedStorage OverExternalBuffer(IArraySlice slice, Shape layout, bool writeProtected)
+            => OverBuffer(slice, layout, baseStorage: null, externalBase: true, writeProtected: writeProtected);
 
         // ---------------------------------------------------------------------------------------------
         // ctors.c's PyArray_FromBuffer, the body of np.frombuffer (the np-layer dtype plan's Appendix D home): np.frombuffer's

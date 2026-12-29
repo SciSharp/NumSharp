@@ -523,7 +523,11 @@ namespace NumSharp.Tests.Fuzz
             // buffer it allocates through the pool like np.empty and is not a bypass.
             ["ndarray"] = "by design — a result over a caller's buffer is a zero-copy view of it; no allocation occurs",
             ["fromfile"] = "by design — result constructed from the parsed managed array (no native alloc)",
+            ["np.from_dlpack"] = "by design: the result borrows the producer's buffer until the last view releases it",
             ["loadtxt"] = "by design — result constructed from the parsed managed array (no native alloc)",
+            ["np.memmap"] = "by design — the OS maps the file and releases it when the final owner is disposed",
+            ["np.lib.format.open_memmap"] = "by design — the .npy payload is an OS mapping outside the pool",
+            ["NDMemmap.Item"] = "by design — a basic slice retains a reference to its owner's OS mapping",
         };
 
         private static readonly Dictionary<string, string> KnownBypassDebt = new(StringComparer.Ordinal)

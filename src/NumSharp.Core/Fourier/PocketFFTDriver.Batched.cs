@@ -268,10 +268,11 @@ namespace NumSharp
         /// <param name="lanes">The number of lines.</param>
         /// <param name="fwd">The direction.</param>
         /// <param name="fct">The normalization factor.</param>
-        private static void RunC2CBatched<TS>(IBatchedComplexPlan<TS> plan, NDArray src, NDArray result, int ax, int ndim,
+        private static void RunC2CBatched<TS, TIn, TOut>(IBatchedComplexPlan<TS> plan, NDArray src, NDArray result, int ax, int ndim,
             long n, long nin, long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
             long inBase0, long outBase0, long lanes, bool fwd, TS fct)
             where TS : unmanaged, IBinaryFloatingPointIeee754<TS>
+            where TIn : unmanaged where TOut : unmanaged
         {
             int w = Vector<TS>.Count;
             long ncopy = nin <= n ? nin : n;
@@ -284,15 +285,15 @@ namespace NumSharp
             byte* mem = (byte*)SizeBucketedBufferPool.Take(bytes);
             try
             {
-                var bufs = (FftBatch<TS>.C*)mem;
-                var scratch = (FftBatch<TS>.C*)(mem + linesBytes);
-                var ip = (Complex*)src.Address;
-                var op = (Complex*)result.Address;
+                FftBatch<TS>.C* bufs = (FftBatch<TS>.C*)mem;
+                FftBatch<TS>.C* scratch = (FftBatch<TS>.C*)(mem + linesBytes);
+                TIn* ip = (TIn*)src.Address;
+                TOut* op = (TOut*)result.Address;
                 int cap = groupsPer * w;
                 long* inB = stackalloc long[cap];
                 long* outB = stackalloc long[cap];
                 long[] dims = src.Shape.dimensions;
-                var idx = new long[ndim];
+                long[] idx = new long[ndim];
                 long inBase = inBase0, outBase = outBase0, left = lanes;
                 while (left > 0)
                 {
@@ -301,14 +302,27 @@ namespace NumSharp
 
                     // Gather: runs of side-by-side groups in one sweep each, any other group lane by lane, the short last
                     // group (padded with zero lanes) lane by lane.
-                    for (int g = 0; g < full;)
+                    if (typeof(TIn) == typeof(Complex))
                     {
-                        int run = SideBySideRun<TS>(inB, g, full, w);
-                        if (run > 0) { SweepGatherComplex(bufs + g * n, ip + inB[g * w], run, w, ncopy, n, inAxisStride); g += run; }
-                        else { GatherComplex(bufs + g * n, ip, inB + g * w, w, w, ncopy, n, inAxisStride); g++; }
+                        Complex* ipWide = (Complex*)ip;
+                        for (int g = 0; g < full;)
+                        {
+                            int run = SideBySideRun<TS>(inB, g, full, w);
+                            if (run > 0) { SweepGatherComplex(bufs + g * n, ipWide + inB[g * w], run, w, ncopy, n, inAxisStride); g += run; }
+                            else { GatherComplex(bufs + g * n, ipWide, inB + g * w, w, w, ncopy, n, inAxisStride); g++; }
+                        }
+                        if (tail > 0)
+                            GatherComplex(bufs + full * n, ipWide, inB + full * w, tail, w, ncopy, n, inAxisStride);
                     }
-                    if (tail > 0)
-                        GatherComplex(bufs + full * n, ip, inB + full * w, tail, w, ncopy, n, inAxisStride);
+                    else
+                    {
+                        for (int g = 0; g < groups; g++)
+                        {
+                            int active = g < full ? w : tail;
+                            GatherConvertedComplex(bufs + g * n, ip, inB + g * w,
+                                active, w, ncopy, n, inAxisStride);
+                        }
+                    }
 
                     // One group per collection is scattered right after its transform, so its result may stay in the
                     // scratch when the passes end there (PassAll: the same values, one copy sweep less); several groups
@@ -320,14 +334,27 @@ namespace NumSharp
                         if (groupsPer == 1) results = res;
                     }
 
-                    for (int g = 0; g < full;)
+                    if (typeof(TOut) == typeof(Complex))
                     {
-                        int run = SideBySideRun<TS>(outB, g, full, w);
-                        if (run > 0) { SweepScatterComplex(results + g * n, op + outB[g * w], run, w, n, outAxisStride); g += run; }
-                        else { ScatterComplex(results + g * n, op, outB + g * w, w, w, n, outAxisStride); g++; }
+                        Complex* opWide = (Complex*)op;
+                        for (int g = 0; g < full;)
+                        {
+                            int run = SideBySideRun<TS>(outB, g, full, w);
+                            if (run > 0) { SweepScatterComplex(results + g * n, opWide + outB[g * w], run, w, n, outAxisStride); g += run; }
+                            else { ScatterComplex(results + g * n, opWide, outB + g * w, w, w, n, outAxisStride); g++; }
+                        }
+                        if (tail > 0)
+                            ScatterComplex(results + full * n, opWide, outB + full * w, tail, w, n, outAxisStride);
                     }
-                    if (tail > 0)
-                        ScatterComplex(results + full * n, op, outB + full * w, tail, w, n, outAxisStride);
+                    else
+                    {
+                        for (int g = 0; g < groups; g++)
+                        {
+                            int active = g < full ? w : tail;
+                            ScatterConvertedComplex(results + g * n, op, outB + g * w,
+                                active, w, n, outAxisStride);
+                        }
+                    }
                 }
             }
             finally
@@ -517,10 +544,11 @@ namespace NumSharp
         /// <param name="outBase0">The first line's output offset.</param>
         /// <param name="lanes">The number of lines.</param>
         /// <param name="fct">The normalization factor.</param>
-        private static void RunR2CBatched<TS>(IBatchedRealPlan<TS> plan, NDArray src, NDArray result, int ax, int ndim,
+        private static void RunR2CBatched<TS, TIn, TOut>(IBatchedRealPlan<TS> plan, NDArray src, NDArray result, int ax, int ndim,
             long npts, long nin, long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
             long inBase0, long outBase0, long lanes, TS fct)
             where TS : unmanaged, IBinaryFloatingPointIeee754<TS>
+            where TIn : unmanaged where TOut : unmanaged
         {
             int w = Vector<TS>.Count;
             long ncopy = nin <= npts ? nin : npts;
@@ -532,29 +560,42 @@ namespace NumSharp
             byte* mem = (byte*)SizeBucketedBufferPool.Take(bytes);
             try
             {
-                var bufs = (Vector<TS>*)mem;
-                var scratch = (FftBatch<TS>.C*)(mem + linesBytes);
-                var ip = (double*)src.Address;
-                var op = (Complex*)result.Address;
+                Vector<TS>* bufs = (Vector<TS>*)mem;
+                FftBatch<TS>.C* scratch = (FftBatch<TS>.C*)(mem + linesBytes);
+                TIn* ip = (TIn*)src.Address;
+                TOut* op = (TOut*)result.Address;
                 int cap = groupsPer * w;
                 long* inB = stackalloc long[cap];
                 long* outB = stackalloc long[cap];
                 long[] dims = src.Shape.dimensions;
-                var idx = new long[ndim];
+                long[] idx = new long[ndim];
                 long inBase = inBase0, outBase = outBase0, left = lanes;
                 while (left > 0)
                 {
                     int got = NextLines(cap, ref left, idx, dims, ndim, ax, inStrides, outStrides, ref inBase, ref outBase, inB, outB);
                     int full = got / w, tail = got - full * w, groups = full + (tail > 0 ? 1 : 0);
 
-                    for (int g = 0; g < full;)
+                    if (typeof(TIn) == typeof(double))
                     {
-                        int run = SideBySideRun<TS>(inB, g, full, w);
-                        if (run > 0) { SweepGatherReal(bufs + g * npts, ip + inB[g * w], run, w, ncopy, npts, inAxisStride); g += run; }
-                        else { GatherReal(bufs + g * npts, ip, inB + g * w, w, w, ncopy, npts, inAxisStride); g++; }
+                        double* ipWide = (double*)ip;
+                        for (int g = 0; g < full;)
+                        {
+                            int run = SideBySideRun<TS>(inB, g, full, w);
+                            if (run > 0) { SweepGatherReal(bufs + g * npts, ipWide + inB[g * w], run, w, ncopy, npts, inAxisStride); g += run; }
+                            else { GatherReal(bufs + g * npts, ipWide, inB + g * w, w, w, ncopy, npts, inAxisStride); g++; }
+                        }
+                        if (tail > 0)
+                            GatherReal(bufs + full * npts, ipWide, inB + full * w, tail, w, ncopy, npts, inAxisStride);
                     }
-                    if (tail > 0)
-                        GatherReal(bufs + full * npts, ip, inB + full * w, tail, w, ncopy, npts, inAxisStride);
+                    else
+                    {
+                        for (int g = 0; g < groups; g++)
+                        {
+                            int active = g < full ? w : tail;
+                            GatherConvertedReal(bufs + g * npts, ip, inB + g * w,
+                                active, w, ncopy, npts, inAxisStride);
+                        }
+                    }
 
                     // As in RunC2CBatched: a lone group's result may stay in the scratch.
                     Vector<TS>* results = bufs;
@@ -564,14 +605,27 @@ namespace NumSharp
                         if (groupsPer == 1) results = res;
                     }
 
-                    for (int g = 0; g < full;)
+                    if (typeof(TOut) == typeof(Complex))
                     {
-                        int run = SideBySideRun<TS>(outB, g, full, w);
-                        if (run > 0) { SweepScatterHalfComplex(results + g * npts, op + outB[g * w], run, w, npts, half, outAxisStride); g += run; }
-                        else { ScatterHalfComplex(results + g * npts, op, outB + g * w, w, w, npts, half, outAxisStride); g++; }
+                        Complex* opWide = (Complex*)op;
+                        for (int g = 0; g < full;)
+                        {
+                            int run = SideBySideRun<TS>(outB, g, full, w);
+                            if (run > 0) { SweepScatterHalfComplex(results + g * npts, opWide + outB[g * w], run, w, npts, half, outAxisStride); g += run; }
+                            else { ScatterHalfComplex(results + g * npts, opWide, outB + g * w, w, w, npts, half, outAxisStride); g++; }
+                        }
+                        if (tail > 0)
+                            ScatterHalfComplex(results + full * npts, opWide, outB + full * w, tail, w, npts, half, outAxisStride);
                     }
-                    if (tail > 0)
-                        ScatterHalfComplex(results + full * npts, op, outB + full * w, tail, w, npts, half, outAxisStride);
+                    else
+                    {
+                        for (int g = 0; g < groups; g++)
+                        {
+                            int active = g < full ? w : tail;
+                            ScatterConvertedHalfComplex(results + g * npts, op, outB + g * w,
+                                active, w, npts, half, outAxisStride);
+                        }
+                    }
                 }
             }
             finally
@@ -767,10 +821,11 @@ namespace NumSharp
         /// <param name="outBase0">The first line's output offset.</param>
         /// <param name="lanes">The number of lines.</param>
         /// <param name="fct">The normalization factor.</param>
-        private static void RunC2RBatched<TS>(IBatchedRealPlan<TS> plan, NDArray src, NDArray result, int ax, int ndim,
+        private static void RunC2RBatched<TS, TIn, TOut>(IBatchedRealPlan<TS> plan, NDArray src, NDArray result, int ax, int ndim,
             long nout, long nin, long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
             long inBase0, long outBase0, long lanes, TS fct)
             where TS : unmanaged, IBinaryFloatingPointIeee754<TS>
+            where TIn : unmanaged where TOut : unmanaged
         {
             int w = Vector<TS>.Count;
             long half = (nout - 1) / 2;
@@ -784,29 +839,42 @@ namespace NumSharp
             byte* mem = (byte*)SizeBucketedBufferPool.Take(bytes);
             try
             {
-                var bufs = (Vector<TS>*)mem;
-                var scratch = (FftBatch<TS>.C*)(mem + linesBytes);
-                var ip = (Complex*)src.Address;
-                var op = (double*)result.Address;
+                Vector<TS>* bufs = (Vector<TS>*)mem;
+                FftBatch<TS>.C* scratch = (FftBatch<TS>.C*)(mem + linesBytes);
+                TIn* ip = (TIn*)src.Address;
+                TOut* op = (TOut*)result.Address;
                 int cap = groupsPer * w;
                 long* inB = stackalloc long[cap];
                 long* outB = stackalloc long[cap];
                 long[] dims = src.Shape.dimensions;
-                var idx = new long[ndim];
+                long[] idx = new long[ndim];
                 long inBase = inBase0, outBase = outBase0, left = lanes;
                 while (left > 0)
                 {
                     int got = NextLines(cap, ref left, idx, dims, ndim, ax, inStrides, outStrides, ref inBase, ref outBase, inB, outB);
                     int full = got / w, tail = got - full * w, groups = full + (tail > 0 ? 1 : 0);
 
-                    for (int g = 0; g < full;)
+                    if (typeof(TIn) == typeof(Complex))
                     {
-                        int run = SideBySideRun<TS>(inB, g, full, w);
-                        if (run > 0) { SweepGatherHalfComplex(bufs + g * nout, ip + inB[g * w], run, w, nin, nout, half, ncopy, inAxisStride); g += run; }
-                        else { GatherHalfComplex(bufs + g * nout, ip, inB + g * w, w, w, nin, nout, half, ncopy, inAxisStride); g++; }
+                        Complex* ipWide = (Complex*)ip;
+                        for (int g = 0; g < full;)
+                        {
+                            int run = SideBySideRun<TS>(inB, g, full, w);
+                            if (run > 0) { SweepGatherHalfComplex(bufs + g * nout, ipWide + inB[g * w], run, w, nin, nout, half, ncopy, inAxisStride); g += run; }
+                            else { GatherHalfComplex(bufs + g * nout, ipWide, inB + g * w, w, w, nin, nout, half, ncopy, inAxisStride); g++; }
+                        }
+                        if (tail > 0)
+                            GatherHalfComplex(bufs + full * nout, ipWide, inB + full * w, tail, w, nin, nout, half, ncopy, inAxisStride);
                     }
-                    if (tail > 0)
-                        GatherHalfComplex(bufs + full * nout, ip, inB + full * w, tail, w, nin, nout, half, ncopy, inAxisStride);
+                    else
+                    {
+                        for (int g = 0; g < groups; g++)
+                        {
+                            int active = g < full ? w : tail;
+                            GatherConvertedHalfComplex(bufs + g * nout, ip, inB + g * w,
+                                active, w, nin, nout, half, ncopy, inAxisStride);
+                        }
+                    }
 
                     // As in RunC2CBatched: a lone group's result may stay in the scratch.
                     Vector<TS>* results = bufs;
@@ -816,14 +884,27 @@ namespace NumSharp
                         if (groupsPer == 1) results = res;
                     }
 
-                    for (int g = 0; g < full;)
+                    if (typeof(TOut) == typeof(double))
                     {
-                        int run = SideBySideRun<TS>(outB, g, full, w);
-                        if (run > 0) { SweepScatterReal(results + g * nout, op + outB[g * w], run, w, nout, outAxisStride); g += run; }
-                        else { ScatterReal(results + g * nout, op, outB + g * w, w, w, nout, outAxisStride); g++; }
+                        double* opWide = (double*)op;
+                        for (int g = 0; g < full;)
+                        {
+                            int run = SideBySideRun<TS>(outB, g, full, w);
+                            if (run > 0) { SweepScatterReal(results + g * nout, opWide + outB[g * w], run, w, nout, outAxisStride); g += run; }
+                            else { ScatterReal(results + g * nout, opWide, outB + g * w, w, w, nout, outAxisStride); g++; }
+                        }
+                        if (tail > 0)
+                            ScatterReal(results + full * nout, opWide, outB + full * w, tail, w, nout, outAxisStride);
                     }
-                    if (tail > 0)
-                        ScatterReal(results + full * nout, op, outB + full * w, tail, w, nout, outAxisStride);
+                    else
+                    {
+                        for (int g = 0; g < groups; g++)
+                        {
+                            int active = g < full ? w : tail;
+                            ScatterConvertedReal(results + g * nout, op, outB + g * w,
+                                active, w, nout, outAxisStride);
+                        }
+                    }
                 }
             }
             finally

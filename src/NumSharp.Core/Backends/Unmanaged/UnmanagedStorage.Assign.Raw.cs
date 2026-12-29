@@ -12,6 +12,10 @@ namespace NumSharp.Backends
     // ---------------------------------------------------------------------------------------------------------------------
     public partial class UnmanagedStorage
     {
+        internal static unsafe void RawArrayAssignArray(UnmanagedStorage dst, UnmanagedStorage src,
+            UnmanagedStorage mask, NDInnerLoopFunc loop)
+            => RawArrayAssignArray(dst, src, mask, loop, null);
+
         /// <summary>
         ///     NumPy's <c>raw_array_assign_array</c> (with <paramref name="mask"/> null) and
         ///     <c>raw_array_wheremasked_assign_array</c>: the axes sorted by the DESTINATION's absolute strides, an axis with a
@@ -28,8 +32,8 @@ namespace NumSharp.Backends
         /// <param name="mask">A bool mask broadcastable to <paramref name="dst"/>, or null for every element.</param>
         /// <param name="loop">The strided loop of one run, NumPy's <c>PyArrayMethod_StridedLoop</c> shape: <c>dataptrs[0]</c>
         ///     / <c>strides[0]</c> the source's first element and byte stride, <c>dataptrs[1]</c> / <c>strides[1]</c> the
-        ///     destination's, <c>count</c> the run's length; <c>auxdata</c> is null (a NumSharp loop captures what it
-        ///     needs).</param>
+        ///     destination's, <c>count</c> the run's length, and <c>auxdata</c> the caller-owned state.</param>
+        /// <param name="auxiliary">Optional state passed unchanged to each run.</param>
         /// <exception cref="Exception">Whatever <paramref name="loop"/> raises (a conversion error), at the run NumPy's walk
         ///     reaches it in; the runs before it are written.</exception>
         /// <remarks>
@@ -44,7 +48,7 @@ namespace NumSharp.Backends
         ///     </para>
         /// </remarks>
         internal static unsafe void RawArrayAssignArray(UnmanagedStorage dst, UnmanagedStorage src, UnmanagedStorage mask,
-            NDInnerLoopFunc loop)
+            NDInnerLoopFunc loop, void* auxiliary)
         {
             var ds = dst.Shape;
             int ndim = ds.NDim;
@@ -87,7 +91,7 @@ namespace NumSharp.Backends
             if (oShape[0] == 0)
                 return;
 
-            RawRunOuter(n, oShape, oa, ob, om, a, b, mask is null ? null : m, loop);
+            RawRunOuter(n, oShape, oa, ob, om, a, b, mask is null ? null : m, loop, auxiliary);
             // The walk reads raw addresses after the storages' last managed use: keep their buffers alive until it ends.
             GC.KeepAlive(dst);
             GC.KeepAlive(src);
@@ -127,7 +131,7 @@ namespace NumSharp.Backends
         /// <param name="m">The mask's first element, or null for no mask.</param>
         /// <param name="loop">The per-run strided loop.</param>
         private static unsafe void RawRunOuter(int n, long* shape, long* da, long* db, long* dm, byte* a, byte* b, byte* m,
-            NDInnerLoopFunc loop)
+            NDInnerLoopFunc loop, void* auxiliary)
         {
             long* coord = stackalloc long[n];
             for (int k = 0; k < n; k++)
@@ -145,7 +149,7 @@ namespace NumSharp.Backends
                 {
                     ptrs[0] = b;
                     ptrs[1] = a;
-                    loop(ptrs, strides, inner, null);
+                    loop(ptrs, strides, inner, auxiliary);
                 }
                 else
                 {
@@ -162,7 +166,7 @@ namespace NumSharp.Backends
                         {
                             ptrs[0] = b + start * db[0];
                             ptrs[1] = a + start * da[0];
-                            loop(ptrs, strides, i - start, null);
+                            loop(ptrs, strides, i - start, auxiliary);
                         }
                     }
                 }

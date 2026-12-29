@@ -92,6 +92,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double:  return MapIterGet<double>(src.MakeGeneric<double>(), indices, @out, extraDim);
                 case NPTypeCode.Single:  return MapIterGet<float>(src.MakeGeneric<float>(), indices, @out, extraDim);
                 case NPTypeCode.Decimal: return MapIterGet<decimal>(src.MakeGeneric<decimal>(), indices, @out, extraDim);
+                case NPTypeCode.Complex64: return MapIterGet<Complex64>(src.MakeGeneric<Complex64>(), indices, @out, extraDim);
                 case NPTypeCode.Complex: return MapIterGet<System.Numerics.Complex>(src.MakeGeneric<System.Numerics.Complex>(), indices, @out, extraDim);
                 default:
                     throw new NotSupportedException();
@@ -768,6 +769,9 @@ namespace NumSharp.Backends
                     break;
                 case NPTypeCode.Decimal:
                     MapIterSet<decimal>(src.MakeGeneric<decimal>(), indices, values);
+                    break;
+                case NPTypeCode.Complex64:
+                    MapIterSet<Complex64>(src.MakeGeneric<Complex64>(), indices, values);
                     break;
                 case NPTypeCode.Complex:
                     MapIterSet<System.Numerics.Complex>(src.MakeGeneric<System.Numerics.Complex>(), indices, values);

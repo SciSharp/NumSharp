@@ -556,6 +556,7 @@ namespace NumSharp.Tests.Fuzz
             // np.lib.format (API-parity batch 13): NumPy's .npy module over NpyFormat; each entry writes into a stream of
             // its own, so the only arrays are the operand's views and read_array's result.
             E(l, "np.lib.format.magic", "version 1.0", f => np.lib.format.magic(1, 0));
+            E(l, "np.lib.format.open_memmap", "existing file", f => np.lib.format.open_memmap(f.NpyPath, "r"));
             E(l, "np.lib.format.read_magic", "a version 2.0 prefix", f =>
                 Box(np.lib.format.read_magic(new MemoryStream(np.lib.format.magic(2, 0)))));
             E(l, "np.lib.format.dtype_to_descr", "float64", f => np.lib.format.dtype_to_descr(f.M.dtype));
@@ -634,6 +635,8 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.load", "npy bytes", f => np.load(f.NpyBytes));
             E(l, "np.load", "npz bytes", f => np.load(f.NpzBytes));
             E(l, "np.load", "npy path", f => np.load(f.NpyPath));
+            E(l, "np.memmap", "raw read-only mapping", f => np.memmap(f.NpyPath, mode: "r"));
+            E(l, "np.from_dlpack", "CPU view", f => np.from_dlpack(f.M));
             E(l, "np.load_npy", "bytes", f => np.load_npy(f.NpyBytes));
             E(l, "np.load_npy", "stream", f =>
             {
@@ -674,6 +677,40 @@ namespace NumSharp.Tests.Fuzz
             {
                 using (np.printoptions(precision: 4))
                     return f.M.ToString();
+            });
+            E(l, "np.errstate", "restore scoped float modes", f =>
+            {
+                using IDisposable scope = np.errstate(all: "raise");
+                return np.sqrt(f.M);
+            });
+            E(l, "np.geterr", "read modes", _ => np.geterr());
+            E(l, "np.seterr", "set modes", _ =>
+            {
+                using IDisposable scope = np.errstate();
+                return np.seterr(invalid: "raise");
+            });
+            E(l, "np.geterrcall", "read handler", _ => np.geterrcall());
+            E(l, "np.seterrcall", "set handler", _ =>
+            {
+                using IDisposable scope = np.errstate();
+                return np.seterrcall((_, _) => { });
+            });
+            E(l, "np.genfromtxt", "pooled float data and mask", _ =>
+            {
+                NDMaskedArray result = (NDMaskedArray)np.genfromtxt(new[] { "1,", ",3", "4,5" },
+                    delimiter: ",", filling_values: 0, usemask: true, unpack: true);
+                return new[] { result._data, result._mask };
+            });
+            E(l, "np.genfromtxt", "strict parse error releases partial data", _ =>
+            {
+                try
+                {
+                    return np.genfromtxt(new[] { "1,2", "3,bad" }, delimiter: ",", loose: false, usemask: true);
+                }
+                catch (ValueError)
+                {
+                    return null;
+                }
             });
             E(l, "np.roots", "quadratic", f => np.roots(f.V3), backend: true);
             E(l, "np.save", "to bytes", f => np.save(f.M));
@@ -926,6 +963,17 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="l">The entry list.</param>
         private static void AddObjects(List<LeakCase> l)
         {
+            E(l, "NDMemmap.flush", "flush a writable mapping", f =>
+            {
+                using NDMemmap mapped = np.lib.format.open_memmap(f.NpyPath);
+                mapped.flush();
+                return null;
+            });
+            E(l, "NDMemmap.Item", "file-backed slice after parent disposal", f =>
+            {
+                using NDMemmap mapped = np.lib.format.open_memmap(f.NpyPath, "r");
+                return mapped[":1"];
+            });
             E(l, "np.ufunc.add.reduceat", "sum indexed ranges in each row", f => np.ufunc.add.reduceat(f.M, new[] { 0, 2 }, 1));
             E(l, "np.ufunc.add.at", "repeated indices of an owned copy", f =>
             {

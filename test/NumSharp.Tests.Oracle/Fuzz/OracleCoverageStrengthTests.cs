@@ -154,6 +154,7 @@ namespace NumSharp.Tests.Fuzz
             ["meshgrid"] = "dtype-PRESERVING coordinate construction: int32/f64/c128 span the width classes",
             ["nested_iters"] = "iteration-ORDER protocol: traversal is dtype-independent (int32/f64/c128 span widths)",
             ["nditer_values"] = "iteration-ORDER protocol: the value stream's ORDER is dtype-independent",
+            ["ndarray.as_integer_ratio"] = "floating scalar ratios use float16, float32 and float64; longdouble shares the float64 lane",
             ["ndarray.getfield"] = "dtype-window accessor: complex128->float64 offsets are the canonical NumPy use (same-size reinterprets ride ndarray.view)",
             ["unique_values"] = "float lanes only: int/complex unique_values is NumPy-hash-order divergent [Misaligned]; the sorted twins gate those",
 
@@ -170,6 +171,16 @@ namespace NumSharp.Tests.Fuzz
             ["broadcast_shapes"] = "shape arithmetic: shape lists in, an int64 shape out — no operand dtype exists",
             ["getbufsize"] = "thread-local config getter: the axis is the buffer-size PARAM sweep (int64 result)",
             ["setbufsize"] = "thread-local config setter: the axis is the buffer-size PARAM sweep (int64 previous size)",
+            ["geterr"] = "scoped configuration getter; the cases vary the error modes",
+            ["seterr"] = "scoped configuration setter; the cases vary the modes and validation outcome",
+            ["geterrcall"] = "scoped callback getter; the cases vary handler kind and scope",
+            ["isnat"] = "the unit matrix uses signed 64-bit operand carriers",
+            ["datetime_as_string"] = "the unit and timezone matrix uses signed 64-bit operand carriers",
+            ["busday_count"] = "date and holiday operands use signed 64-bit day counts",
+            ["busday_offset"] = "date and holiday counts are int64; offsets exercise int32 and int64",
+            ["busdaycalendar"] = "weekday masks are parameters and holiday dates use signed 64-bit counts",
+            ["fromregex"] = "record field dtypes are descriptor strings; the input is text or bytes",
+            ["genfromtxt.records"] = "the case parameters and inferred fields carry the dtype axis; the input is text",
             ["get_printoptions"] = "config getter: the axis is the (options, key) PARAM sweep, text results",
             // np.nditer's iteration-protocol section reads multi_index after k Python next() calls over ONE float32
             // operand; its four cases joined the gate when the strings rebase (2026-10-12) closed gap SU42, which had

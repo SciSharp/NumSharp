@@ -136,7 +136,7 @@ namespace NumSharp
         // ---------------------------------------------------------------------------------------------
 
         /// <summary>The byte-order unit of an element: half the item for complex (real and imaginary swap apart), else the item.</summary>
-        private int SwapUnit => TypeCode == NPTypeCode.Complex ? ItemSize / 2 : ItemSize;
+        private int SwapUnit => Kind == 'c' ? ItemSize / 2 : ItemSize;
 
         /// <inheritdoc/>
         /// <remarks>
@@ -304,6 +304,19 @@ namespace NumSharp
                         Backends.Kernels.RangeFill.Real(b, length);
                     return true;
                 }
+                case NPTypeCode.Complex64:
+                {
+                    // CFLOAT_fill: the two progressions round independently in float32.
+                    float* elements = (float*)buffer;
+                    float re = elements[0], im = elements[1];
+                    float stepRe = elements[2] - re, stepIm = elements[3] - im;
+                    for (long i = 2; i < length; i++)
+                    {
+                        elements[2 * i] = re + i * stepRe;
+                        elements[2 * i + 1] = im + i * stepIm;
+                    }
+                    return true;
+                }
                 case NPTypeCode.Complex:
                 {
                     // CDOUBLE_fill: the real and imaginary progressions apart.
@@ -338,7 +351,7 @@ namespace NumSharp
         internal override unsafe bool nonzero(DType descr, byte* item)
         {
             byte* p = item;
-            if (!descr.isnative && TypeCode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex)
+            if (!descr.isnative && TypeCode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex64 or NPTypeCode.Complex)
             {
                 byte* slot = stackalloc byte[ReductionInitial.SlotBytes];
                 Buffer.MemoryCopy(item, slot, ItemSize, ItemSize);
@@ -350,6 +363,7 @@ namespace NumSharp
                 case NPTypeCode.Half: return (*(ushort*)p & 0x7fff) != 0;
                 case NPTypeCode.Single: return *(float*)p != 0f;
                 case NPTypeCode.Double: return *(double*)p != 0d;
+                case NPTypeCode.Complex64: return ((float*)p)[0] != 0f || ((float*)p)[1] != 0f;
                 case NPTypeCode.Complex: return ((double*)p)[0] != 0d || ((double*)p)[1] != 0d;
                 case NPTypeCode.Decimal: return *(decimal*)p != 0m;
                 default:

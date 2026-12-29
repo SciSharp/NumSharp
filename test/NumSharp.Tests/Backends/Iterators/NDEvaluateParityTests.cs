@@ -243,13 +243,12 @@ namespace NumSharp.Tests.Backends.Iterators
         [TestMethod]
         public void G6_ComplexLiteral_IsWeak_ForcesComplex()
         {
-            var f4 = np.array(new float[] { 1.5f });
-            var i4 = np.array(new int[] { 2 });
+            using NDArray f4 = np.array(new float[] { 1.5f });
+            using NDArray i4 = np.array(new int[] { 2 });
 
-            // f4 + 1j -> complex (NumPy complex64; NumSharp's single complex width) ; i4 + 1j -> complex128
-            var rf = np.evaluate((NDExpr)f4 + new Complex(0, 1));
-            Assert.AreEqual(NPTypeCode.Complex, rf.typecode);
-            Assert.AreEqual(new Complex(1.5, 1), rf.GetComplex(0));
+            using NDArray rf = np.evaluate((NDExpr)f4 + Complex.ImaginaryOne);
+            Assert.AreEqual(NPTypeCode.Complex64, rf.typecode);
+            Assert.AreEqual(new Complex64(1.5f, 1f), rf.GetAtIndex<Complex64>(0));
 
             var ri = np.evaluate((NDExpr)i4 * new Complex(0, 1));
             Assert.AreEqual(NPTypeCode.Complex, ri.typecode);

@@ -24,9 +24,12 @@ namespace NumSharp
     ///     so an engine assigned to <see cref="TensorEngine.Fft"/> computes every function of this module. The default,
     ///     <see cref="Backends.DefaultFftEngine"/>, validates and resolves everything NumPy's Python layer does —
     ///     n/axis/norm/shape/dtype and the N-D→1-D decomposition — then computes through
-    ///     <c>PocketFFTDriver.Execute</c>, the managed port of pocketfft's 1-D engine (bit-identical to NumPy 2.4.2 on the
-    ///     double/complex128 path). <c>fftshift</c>/<c>ifftshift</c> roll the array object and stay compositions over
-    ///     <c>np.roll</c> here.</para>
+    ///     <c>PocketFFTDriver.Execute</c>, the managed port of pocketfft's 1-D engine.
+    ///     <c>fftshift</c>/<c>ifftshift</c> roll the array object through <c>np.roll</c>.</para>
+    ///     <para>By default, half, float32 and complex64 inputs produce complex64 for the complex transforms.
+    ///     Inverse real transforms produce float16 for half inputs and float32 for float32 and complex64 inputs.
+    ///     An explicit output receives a same-kind cast from the selected loop, which may use higher precision
+    ///     than the default result.</para>
     /// </summary>
     /// <remarks>https://numpy.org/doc/stable/reference/routines.fft.html</remarks>
     [ModuleName("np.fft")]

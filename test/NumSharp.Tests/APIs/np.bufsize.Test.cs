@@ -40,7 +40,7 @@ namespace NumSharp.Tests.APIs
         [TestMethod]
         public void SetBufsize_Persists_WithinThread()
         {
-            // No errstate in NumSharp, so a bare setbufsize just persists (like numpy without errstate).
+            // A setbufsize outside an errstate scope persists in the caller's context.
             np.setbufsize(160);
             np.getbufsize().Should().Be(160L);
             np.getbufsize().Should().Be(160L);

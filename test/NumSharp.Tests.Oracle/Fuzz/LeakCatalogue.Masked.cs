@@ -24,6 +24,9 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.s_", "capture", f => Box(np.s_["1:3", "::2"].Length));
             E(l, "np.index_exp", "capture", f => Box(np.index_exp["::2"].Length));
             E(l, "np.ma.mr_", "masked concatenate", f => np.ma.mr_[f.MV, f.MV]);
+            E(l, "np.ufunc.ma.add.reduce", "masked column sums", f => np.ufunc.ma.add.reduce(f.MA));
+            E(l, "np.ufunc.ma.add.reduce", "single result", f => np.ufunc.ma.add.reduce(f.MA, axis: null));
+            E(l, "np.ufunc.ma.multiply.accumulate", "masked running products", f => np.ufunc.ma.multiply.accumulate(f.MA));
 
             // ---- creation (the plain np twins are corpus-gated; these wrap them) ----
             E(l, "np.ma.arange", "int stop", f => np.ma.arange(10));
@@ -166,6 +169,18 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "NDMaskedArray.filled", "default + value", f => new object[] { f.MA.filled(), f.MA.filled(-1.0) });
             E(l, "NDMaskedArray.flatten", "C", f => f.MA.flatten());
+            E(l, "NDMaskedArray.GetFillValue", "owned copy", f =>
+            {
+                NDMaskedArray copy = np.ma.array(f.M, copy: true);
+                _ = copy.GetFillValue();
+                return copy;
+            });
+            E(l, "NDMaskedArray.SetFillValue", "owned copy", f =>
+            {
+                NDMaskedArray copy = np.ma.array(f.M, copy: true);
+                copy.SetFillValue(-1.0);
+                return copy;
+            });
             // getfield: a masked VIEW of the data's field with the same mask memory (API-parity batch 12).
             E(l, "NDMaskedArray.getfield", "the float64 field, a masked view", f => f.MA.getfield(np.float64));
             E(l, "NDMaskedArray.harden_mask", "owned copy", f => f.MA.copy().harden_mask());
@@ -254,13 +269,14 @@ namespace NumSharp.Tests.Fuzz
             E(l, "NDMaskedArray.transpose", "default", f => f.MA.transpose());
             E(l, "NDMaskedArray.unshare_mask", "owned copy", f =>
             {
-                var m = f.MA.copy();
+                NDMaskedArray m = f.MA.copy();
                 // unshare_mask REPLACES the mask with a private copy and deliberately never disposes the superseded
                 // one (another masked array may still read it). This entry built the copy, so it is that mask's
                 // only holder and releases it itself — exactly what the member's documentation tells a caller to do.
-                var superseded = m._mask;
+                NDArray superseded = m._mask;
                 m.unshare_mask();
-                superseded?.Dispose();
+                if (!ReferenceEquals(superseded, m._mask))
+                    superseded?.Dispose();
                 return m;
             });
             E(l, "NDMaskedArray.var", "flat", f => f.MA.var());

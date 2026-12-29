@@ -183,8 +183,8 @@ namespace NumSharp.Tests.DTypes
         public void UnsupportedNumPyTypes_StillRaise()
         {
             // The fixed-width string spellings (S, S10, U, U32, c, str, bytes_) parse since the string dtypes
-            // landed (see StringDTypeGrammar_ParsesNumPysSpellings); void, object, complex64 and structured stay refused.
-            foreach (var s in new[] { "V", "V16", "O", "c8", "complex64", "F", "object", "i4,f8", "3f8", "(2,3)f8" })
+            // Object and subarray descriptors have no storage in this build.
+            foreach (string s in new[] { "O", "object", "3f8", "(2,3)f8" })
             {
                 Action act = () => np.dtype(s);
                 act.Should().Throw<NotSupportedException>(s);
@@ -298,12 +298,10 @@ namespace NumSharp.Tests.DTypes
             np.dtype("\x17").Should().BeSameAs(DType.Half);
             np.dtype("\x15").Should().BeSameAs(DTypeRegistry.DateTime64.singleton);
             np.dtype(">\x0c").ToString(true).Should().Be("dtype('>f8')");
-            Action complex64 = () => np.dtype("\x0e");
-            complex64.Should().Throw<NotSupportedException>();
+            np.dtype("\x0e").Should().BeSameAs(DType.Complex64);
             Action obj = () => np.dtype("\x11");
             obj.Should().Throw<NotSupportedException>();
-            Action voidType = () => np.dtype("\x14");
-            voidType.Should().Throw<NotSupportedException>();
+            np.dtype("\x14").Should().BeSameAs(DTypeRegistry.Void.singleton);
             Action expiredChar = () => np.dtype("\x18");
             expiredChar.Should().Throw<TypeError>().WithMessage("data type '\\x18' not understood");
         }
@@ -405,11 +403,15 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void CommaString_Fields_FollowNumPysOrderAndTexts()
         {
-            foreach (var s in new[] { "i4,f8", "f8, i4", "f8 ,i4", "i4,", "i4,<", "i4, ", "f8, i4", "f8,\x1ci4", "f8,i4　", "U,S", "2f8,i4" })
+            foreach (string s in new[] { "f8, i4", "f8 ,i4", "f8, i4", "f8,\x1ci4", "f8,i4　" })
             {
-                Action act = () => np.dtype(s);
-                act.Should().Throw<NotSupportedException>().WithMessage("*(a structured dtype) is not supported by NumSharp", s);
+                np.dtype(s).Should().Be(np.dtype("f8,i4"), s);
             }
+            foreach (string s in new[] { "i4,", "i4,<", "i4, " })
+                np.dtype(s).names.Should().Equal("f0");
+            np.dtype("U,S").names.Should().Equal("f0", "f1");
+            Action subarrayField = () => np.dtype("2f8,i4");
+            subarrayField.Should().Throw<NotSupportedException>().WithMessage("*(a structured dtype) is not supported by NumSharp");
 
             ExpectValueError("f8,x y", "format number 2 of \"f8,x y\" is not recognized");
             ExpectValueError("f8,​i4", "format number 2 of \"f8,​i4\" is not recognized");
@@ -429,8 +431,7 @@ namespace NumSharp.Tests.DTypes
 
             Action syntaxFirst = () => np.dtype("xyz,f8,,");
             syntaxFirst.Should().Throw<SyntaxError>().WithMessage("invalid syntax (<unknown>, line 1)");
-            Action unsupportedLast = () => np.dtype("()F");
-            unsupportedLast.Should().Throw<NotSupportedException>().WithMessage("NumPy dtype '()F' is not supported by NumSharp");
+            np.dtype("()F").Should().BeSameAs(DType.Complex64);
         }
 
         /// <summary>
@@ -498,7 +499,7 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void UnsupportedClasses_AreTold_FromInvalidStrings()
         {
-            foreach (var s in new[] { "csingle", "complex64", "object", "O4", "O8", "<O8", "void", "V" })
+            foreach (string s in new[] { "object", "O4", "O8", "<O8" })
             {
                 Action act = () => np.dtype(s);
                 act.Should().Throw<NotSupportedException>().WithMessage("*is not supported by NumSharp", s);

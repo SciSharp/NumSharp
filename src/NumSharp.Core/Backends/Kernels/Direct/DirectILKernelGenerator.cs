@@ -1032,6 +1032,8 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Char => 2,
                 NPTypeCode.Single => 4,
                 NPTypeCode.Double => 8,
+                NPTypeCode.Complex64 => 8,
+                NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64 => 8,
                 NPTypeCode.Decimal => 16,
                 NPTypeCode.Complex => 16,
                 _ => throw new NotSupportedException($"Type {type} not supported")
@@ -1059,6 +1061,9 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Single => typeof(float),
                 NPTypeCode.Double => typeof(double),
                 NPTypeCode.Decimal => typeof(decimal),
+                NPTypeCode.Complex64 => typeof(Complex64),
+                NPTypeCode.DateTime64 => typeof(DateTime64Value),
+                NPTypeCode.TimeDelta64 => typeof(TimeDelta64Value),
                 NPTypeCode.Complex => typeof(System.Numerics.Complex),
                 _ => throw new NotSupportedException($"Type {type} not supported")
             };
@@ -1137,6 +1142,9 @@ namespace NumSharp.Backends.Kernels
                 case NPTypeCode.Complex:
                     il.Emit(OpCodes.Ldobj, typeof(System.Numerics.Complex));
                     break;
+                case NPTypeCode.Complex64:
+                    il.Emit(OpCodes.Ldobj, typeof(Complex64));
+                    break;
                 default:
                     throw new NotSupportedException($"Type {type} not supported for ldind");
             }
@@ -1182,6 +1190,9 @@ namespace NumSharp.Backends.Kernels
                 case NPTypeCode.Complex:
                     il.Emit(OpCodes.Stobj, typeof(System.Numerics.Complex));
                     break;
+                case NPTypeCode.Complex64:
+                    il.Emit(OpCodes.Stobj, typeof(Complex64));
+                    break;
                 default:
                     throw new NotSupportedException($"Type {type} not supported for stind");
             }
@@ -1202,6 +1213,26 @@ namespace NumSharp.Backends.Kernels
         {
             if (from == to)
                 return; // No conversion needed
+
+            if (from == NPTypeCode.Complex64)
+            {
+                il.EmitCall(OpCodes.Call, typeof(Complex64).GetMethod("op_Implicit", new[] { typeof(Complex64) }), null);
+                EmitConvertTo(il, NPTypeCode.Complex, to);
+                return;
+            }
+
+            if (to == NPTypeCode.Complex64)
+            {
+                if (from == NPTypeCode.Complex)
+                {
+                    il.EmitCall(OpCodes.Call, typeof(Complex64).GetMethod("op_Explicit", new[] { typeof(System.Numerics.Complex) }), null);
+                    return;
+                }
+                EmitConvertTo(il, from, NPTypeCode.Single);
+                il.Emit(OpCodes.Ldc_R4, 0f);
+                il.Emit(OpCodes.Newobj, typeof(Complex64).GetConstructor(new[] { typeof(float), typeof(float) }));
+                return;
+            }
 
             // A Boolean's numeric value is exactly 0 or 1 — never its raw storage byte. A bool buffer
             // can legally hold non-0/1 bytes (np.frombuffer is a zero-copy VIEW, like NumPy; interop

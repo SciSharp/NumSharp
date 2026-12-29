@@ -19,6 +19,8 @@ namespace NumSharp
     // ---------------------------------------------------------------------------------------------------------------------
     public partial class NDArray
     {
+        private bool IsStructuredScalar { get; set; }
+
         /// <summary>
         ///     True when this array stands for a NumPy SCALAR (<c>numpy.generic</c>): a 0-d array that was not built as an
         ///     explicit 0-d ARRAY by <c>np.array(x)</c> / <c>np.asarray(x)</c> (<see cref="IsExplicitZeroDimArray"/>). It is
@@ -128,6 +130,8 @@ namespace NumSharp
         {
             if (item is null)
                 throw new ArgumentNullException(nameof(item));
+            if (item.TypeCode == NPTypeCode.Void && item.Descr.RecordLayout is not null)
+                return new NDArray(item) { IsStructuredScalar = true };
 
             // Text: the element read back (S / U without its trailing NULs, NumPy's itemsize trim) and its width discovered
             // again; StringDType's element (NumPy's NPY_USE_GETITEM: the Python str or the NA object) keeps its descriptor.
@@ -225,7 +229,7 @@ namespace NumSharp
         ///     <see cref="DType.From(NPTypeCode)"/> is NOT this - it picks the type code's default class and turns an
         ///     <c>np.intc</c> item into <c>'l'</c>.
         /// </remarks>
-        internal static DType ScalarDescr(DType descr) => descr.Meta.singleton;
+        internal static DType ScalarDescr(DType descr) => descr.Meta is VoidDTypeMeta ? descr : descr.Meta.singleton;
 
         /// <summary>
         ///     NumPy's element access (<c>array_item</c>): the item a full integer index selects (an integer for every
@@ -249,7 +253,7 @@ namespace NumSharp
         [NDAnchored]
         private unsafe NDArray ItemScalar(Slice[] slices)
         {
-            if (Storage.TypeCode == NPTypeCode.String)
+            if (Storage.TypeCode == NPTypeCode.String || Storage.TypeCode == NPTypeCode.Void && Storage.Descr.RecordLayout is not null)
                 return PyArray_Scalar(Storage.GetView(slices));
             // The offset (and NumPy's bounds error) before the allocation: a bad index allocates nothing.
             long offset = ItemOffset(slices);

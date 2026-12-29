@@ -140,9 +140,9 @@ namespace NumSharp.Tests.DTypes
             np.dtype("char").type_num.Should().Be(NPY_TYPES.NUMSHARP_CHAR);
 
             // Numbers with no NumSharp type at all are rejected (never silently substituted).
-            ((Action)(() => DType.From(NPY_TYPES.NPY_CFLOAT))).Should().Throw<NotSupportedException>("no complex64");
+            DType.From(NPY_TYPES.NPY_CFLOAT).Should().BeSameAs(DType.Complex64);
+            DType.From(NPY_TYPES.NPY_VOID).Should().BeSameAs(np.dtype("V"));
             ((Action)(() => DType.From(NPY_TYPES.NPY_OBJECT))).Should().Throw<NotSupportedException>();
-            ((Action)(() => DType.From(NPY_TYPES.NPY_VOID))).Should().Throw<NotSupportedException>();
         }
 
         // ---- datetime64 / timedelta64: parametric descriptors -----------------------------------------------------
@@ -182,8 +182,9 @@ namespace NumSharp.Tests.DTypes
                 d.isbuiltin.Should().Be(0, "a datetime typestr builds a fresh descriptor (and default_descr hands out a COPY of the singleton)");
             }
             d.isnative.Should().BeTrue();
-            d.type.Should().BeNull("no C# scalar type until the storage lane lands (Stage C)");
-            d.typecode.Should().Be(NPTypeCode.Empty);
+            bool duration = d.kind == 'm';
+            d.type.Should().Be(duration ? typeof(TimeDelta64Value) : typeof(DateTime64Value));
+            d.typecode.Should().Be(duration ? NPTypeCode.TimeDelta64 : NPTypeCode.DateTime64);
             d.Meta._parametric.Should().BeTrue();
             d.Meta._legacy.Should().BeTrue();
             d.Meta._is_numeric.Should().BeFalse();
@@ -192,15 +193,12 @@ namespace NumSharp.Tests.DTypes
         }
 
         [TestMethod]
-        public void Datetime_HasNoStorage_ConversionsRaiseNotSupported()
+        public void Datetime_UsesAnEightByteUnmanagedCell()
         {
-            var d = np.dtype("M8[ns]");
-            Action toType = () => { Type _ = (Type)d; };
-            Action toCode = () => { NPTypeCode _ = d; };
-            Action getCode = () => d.GetTypeCode();
-            toType.Should().Throw<NotSupportedException>().WithMessage("*has no NumSharp storage yet*Stage C*");
-            toCode.Should().Throw<NotSupportedException>();
-            getCode.Should().Throw<NotSupportedException>();
+            DType d = np.dtype("M8[ns]");
+            ((Type)d).Should().Be(typeof(DateTime64Value));
+            ((NPTypeCode)d).Should().Be(NPTypeCode.DateTime64);
+            d.GetTypeCode().SizeOf().Should().Be(8);
         }
 
         [TestMethod]

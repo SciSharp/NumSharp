@@ -42,6 +42,8 @@ namespace NumSharp
         [AsArrayFor(typeof(NDMatrix))]
         internal static NDArray ravel(NDArray a, char order)
         {
+            NDMemmap mapped = a as NDMemmap;
+            mapped?.ThrowIfDisposed();
             var s = a.Shape;
             // PyArray_Ravel's order resolution: 'K' is C / F for a C- / F-contiguous array (0-d and size<=1 included);
             // 'A' is F only for a strictly F-contiguous array.
@@ -84,11 +86,15 @@ namespace NumSharp
                 // NumPy builds the view with the input's flags: a read-only input gives a read-only view.
                 if (!s.IsWriteable)
                     vec = vec.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
-                return new NDArray(a.Storage.Alias(vec)) { TensorEngine = a.TensorEngine };
+                return a.WrapStorageView(a.Storage.Alias(vec));
             }
 
             // PyArray_Flatten: a copy, read in the resolved order.
-            return a.flatten(o);
+            NDArray copy = a.flatten(o);
+            if (mapped is null)
+                return copy;
+            using (copy)
+                return new NDMemmap(copy.Storage, null);
         }
     }
 }

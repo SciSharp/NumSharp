@@ -25,6 +25,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Unmanaged;
 using NumSharp.Generic;
 using NumSharp.Utilities;
@@ -194,6 +195,20 @@ namespace NumSharp
             tensorEngine = storage.Engine ?? TensorEngine.Default;
             Storage.Engine = tensorEngine;
             InitializeArc();
+        }
+
+        // A view built over this array's storage keeps a memmap's file metadata. An explicit ndarray
+        // conversion supplies subok:false and takes its own reference on the very same storage.
+        [NDAnchored]
+        internal NDArray WrapStorageView(UnmanagedStorage storage, bool subok = true)
+        {
+            if (this is NDMemmap mapped)
+            {
+                mapped.ThrowIfDisposed();
+                if (subok)
+                    return mapped.WrapView(storage);
+            }
+            return new NDArray(storage) { TensorEngine = TensorEngine };
         }
 
         /// <summary>
@@ -934,8 +949,8 @@ namespace NumSharp
         ///     (and the order) requirement is already satisfied, the input array itself is returned instead of a copy; when a
         ///     conversion is needed a new array is still allocated and the input is never modified (NumPy semantics).</param>
         /// <returns>An <see cref="NDArray"/> of given <paramref name="dtype"/> with the requested layout.</returns>
-        /// <exception cref="NotSupportedException">The descriptor's class has no storage lane yet (a datetime64/timedelta64
-        ///     descriptor before Stage C), or <paramref name="casting"/> is 'same_value' for a numeric cast between two storage
+        /// <exception cref="NotSupportedException">The descriptor's class has no storage lane, or
+        ///     <paramref name="casting"/> is 'same_value' for a numeric cast between two storage
         ///     types (NumSharp has no value-checking cast loop yet; a cast within one storage type changes no value and runs).</exception>
         /// <exception cref="ValueError">An unknown <paramref name="order"/> (<c>order must be one of 'C', 'F', 'A', or 'K' (got
         ///     '…')</c>), then an unknown <paramref name="casting"/> name (<c>casting must be one of 'no', 'equiv', 'safe',
@@ -953,6 +968,18 @@ namespace NumSharp
             // NumPy's astype(None): PyArray_DescrConverter reads None as the default descriptor, float64 (the same rule
             // np.dtype(None) follows), so a null dtype is a cast to float64, not an error.
             dtype ??= np.DefaultTypeDescr;
+            if (this.dtype.Meta is DatetimeDTypeMeta || dtype.Meta is DatetimeDTypeMeta)
+                return Backends.Temporal.TemporalCasting.AsType(this, dtype, order, casting, copy);
+            if (typecode == NPTypeCode.Void || dtype.typecode == NPTypeCode.Void)
+            {
+                char recordOrder = OrderResolver.Resolve(order, Shape);
+                NPY_CASTING recordCasting = DTypeCasting.ParseCastingSameValue(casting, out _);
+                if (!DTypeCasting.CanCastTypeTo(this.dtype, dtype, recordCasting))
+                    throw DTypeCasting.InvalidCastError(this.dtype, dtype, recordCasting, scalar: ndim == 0);
+                if (!copy && (order is 'K' or 'k' || (recordOrder == 'F' ? Shape.IsFContiguous : Shape.IsContiguous)))
+                    return this;
+                return NDIter.CopyAs(dtype, this, order, TensorEngine);
+            }
             // A fixed-width string carries its width on the DESCRIPTOR (<U5), which the type-code cast below cannot
             // express: a string array or a string target takes NumPy's array_astype over descriptors (adapt an unsized
             // 'U' / 'S' to the array, the copy=False view shortcut, the casting rule, then the string copy route).
@@ -1183,9 +1210,12 @@ namespace NumSharp
         /// </remarks>
         [NewSubtype("this")]
         public NDArray view(DType dtype = null)
+            => ViewCore(dtype, subok: true);
+
+        private NDArray ViewCore(DType dtype, bool subok)
         {
             if (dtype is null)
-                return new NDArray(Storage.Alias()) { TensorEngine = TensorEngine };
+                return WrapStorageView(Storage.Alias(), subok);
             // numpy._core._internal._view_is_safe (NumPy 2.5): `if _is_view_safe_cast(oldtype, newtype): return`, else a dtype
             // that holds references (StringDType's hasobject) refuses the view. For StringDType the cast is a view only
             // between descriptors that SHARE AN ALLOCATOR (stringdtype_to_stringdtype_resolve_descriptors), i.e. through the
@@ -1196,7 +1226,7 @@ namespace NumSharp
             if (Storage.IsVString || dtype.Meta is VStringDTypeMeta)
             {
                 if (ReferenceEquals(dtype, this.dtype))
-                    return new NDArray(Storage.Alias()) { TensorEngine = TensorEngine };
+                    return WrapStorageView(Storage.Alias(), subok);
                 throw new TypeError(ViewOfReferencesText);
             }
             // The descriptor route also takes a NON-NATIVE numeric descriptor ('>i4' on a little-endian host): NumPy reads the
@@ -1204,22 +1234,24 @@ namespace NumSharp
             // checks and then refuses it with NotSupportedException, as it refuses a non-native string view. Its lane alone
             // (int32) used to give a native alias that read 258 where NumPy reads 33619968 (parity QA-38). A one-byte
             // descriptor is always native ('|').
-            if (typecode == NPTypeCode.String || dtype.Meta is StringDTypeMeta || !dtype.isnative)
-                return new NDArray(Storage.AliasAsDescr(dtype)) { TensorEngine = TensorEngine };
+            if (typecode is NPTypeCode.String or NPTypeCode.Void || dtype.Meta is StringDTypeMeta or VoidDTypeMeta || !dtype.isnative)
+                return WrapStorageView(Storage.AliasAsDescr(dtype), subok);
             if (dtype.GetTypeCode() == Storage.TypeCode)
             {
                 // The same lane: the view is an alias, and it takes the requested class when that is a lane-sharing one
                 // (a.view(np.longdouble) of a float64 array is 'g', and the 'g' array's view(np.float64) is float64). The
                 // alias is a new storage object, so labelling it leaves this array's dtype alone.
                 var alias = Storage.Alias();
-                if (dtype.Meta is LegacyBuiltinDTypeMeta builtin && !ReferenceEquals(builtin, Storage.Descr?.Meta))
+                if (dtype.Meta is DatetimeDTypeMeta)
+                    alias.SetLaneDescr(dtype);
+                else if (dtype.Meta is LegacyBuiltinDTypeMeta builtin && !ReferenceEquals(builtin, Storage.Descr?.Meta))
                     alias.SetLaneDescr(builtin.singleton);
-                return new NDArray(alias) { TensorEngine = TensorEngine };
+                return WrapStorageView(alias, subok);
             }
             // AliasAs reinterprets bytes without conversion (like NumPy's view)
             var reinterpreted = Storage.AliasAs(dtype.GetTypeCode());
             reinterpreted.AdoptLaneSharingDescr(dtype);
-            return new NDArray(reinterpreted) { TensorEngine = TensorEngine };
+            return WrapStorageView(reinterpreted, subok);
         }
 
         /// <summary>
@@ -1270,7 +1302,14 @@ namespace NumSharp
             if (!typeof(NDArray).IsAssignableFrom(type))
                 throw new ValueError("Type must be a sub-type of ndarray type");
             if (type == typeof(NDArray))
-                return view(dtype);
+                return this is NDMemmap ? ViewCore(dtype, subok: false).MarkExplicitZeroDimArray() : view(dtype);
+            if (type == typeof(NDMemmap))
+            {
+                if (this is NDMemmap)
+                    return ViewCore(dtype, subok: true);
+                using NDArray plain = ViewCore(dtype, subok: false);
+                return new NDMemmap(plain.Storage, null);
+            }
             if (type == typeof(NDCharArray))
             {
                 // PyArray_View builds the subclass object over the CURRENT descriptor (chararray's __array_finalize__ reads

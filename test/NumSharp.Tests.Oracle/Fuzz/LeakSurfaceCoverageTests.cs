@@ -96,6 +96,9 @@ namespace NumSharp.Tests.Fuzz
             // NDCharArray (numpy.char.chararray): the members it declares — the stripping indexers and enumerator and every
             // ndarray member it re-declares to return a chararray. What it merely inherits is the ndarray module's.
             ("NDCharArray", typeof(NDCharArray), true),
+            ("NDMemmap", typeof(NDMemmap), true),
+            ("np.ufunc.ma.add", typeof(np.ufunc.ma.add), true),
+            ("np.ufunc.ma.multiply", typeof(np.ufunc.ma.multiply), true),
             ("np.ufunc.add", typeof(np.ufunc.add), true),
             ("np.ufunc.maximum", typeof(np.ufunc.maximum), true),
             ("np.ufunc.minimum", typeof(np.ufunc.minimum), true),
@@ -583,6 +586,8 @@ namespace NumSharp.Tests.Fuzz
                     if (OracleSurfaceCoverageTests.MaAliases.TryGetValue(m.Name, out var maTarget) && Has(maTarget))
                         return "corpus: ma alias";
                     return null;
+                case "np.rec":
+                    return Has("rec." + m.Name) ? "corpus: rec" : null;
                 case "np.emath":
                     return Has("emath." + m.Name) ? "corpus: emath" : null;
                 // numpy.polynomial submodules: module-qualified corpus keys ("chebyshev.chebval", plan D5) —

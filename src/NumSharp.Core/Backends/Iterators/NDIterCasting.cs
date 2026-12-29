@@ -59,6 +59,8 @@ namespace NumSharp.Backends.Iteration
             // Complex absorbs everything except: complex -> non-complex is never safe.
             if (IsComplex(srcType) && !IsComplex(dstType))
                 return false;
+            if (dstType == NPTypeCode.Complex64)
+                return IsSafeCast(srcType, NPTypeCode.Single);
             if (IsComplex(dstType))
             {
                 // Every real type casts safely into complex128. NumPy treats real→complex128
@@ -162,6 +164,8 @@ namespace NumSharp.Backends.Iteration
             // which is safe yet cross-kind and was previously rejected.
             if (IsSafeCast(srcType, dstType))
                 return true;
+            if (IsComplex(srcType) && IsComplex(dstType))
+                return true;
 
             bool srcFloat = IsFloatingPoint(srcType);
             bool dstFloat = IsFloatingPoint(dstType);
@@ -208,7 +212,7 @@ namespace NumSharp.Backends.Iteration
                    type == NPTypeCode.UInt32 || type == NPTypeCode.UInt64 || type == NPTypeCode.Char;
         }
 
-        private static bool IsComplex(NPTypeCode type) => type == NPTypeCode.Complex;
+        private static bool IsComplex(NPTypeCode type) => type is NPTypeCode.Complex64 or NPTypeCode.Complex;
 
         /// <summary>
         /// Validate all operand casts in an iterator state.
@@ -391,6 +395,12 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
+            if (srcType == NPTypeCode.Complex64 || dstType == NPTypeCode.Complex64)
+            {
+                ConvertComplex64(src, dst, srcType, dstType);
+                return;
+            }
+
             // Complex pathways — go through a Complex intermediate to preserve both
             // real and imaginary components when both endpoints are Complex, and to
             // drop imaginary cleanly on Complex -> real cast (NumPy ComplexWarning).
@@ -461,6 +471,31 @@ namespace NumSharp.Backends.Iteration
                     // Boolean/Byte/SByte/Int16/UInt16/Int32/UInt32/Int64/Char all fit in long.
                     WriteFromInt64(dst, ReadAsInt64(src, srcType), dstType);
                     return;
+            }
+        }
+
+        private static void ConvertComplex64(void* src, void* dst, NPTypeCode srcType, NPTypeCode dstType)
+        {
+            if (srcType == NPTypeCode.Complex64)
+            {
+                Complex64 value = Unsafe.ReadUnaligned<Complex64>(src);
+                if (dstType == NPTypeCode.Complex)
+                    Unsafe.WriteUnaligned(dst, (Complex)value);
+                else if (dstType == NPTypeCode.Boolean)
+                    *(byte*)dst = (byte)(value.Real != 0f || value.Imaginary != 0f ? 1 : 0);
+                else
+                {
+                    float real = value.Real;
+                    ConvertValue(&real, dst, NPTypeCode.Single, dstType);
+                }
+            }
+            else if (srcType == NPTypeCode.Complex)
+                Unsafe.WriteUnaligned(dst, (Complex64)Unsafe.ReadUnaligned<Complex>(src));
+            else
+            {
+                float real;
+                ConvertValue(src, &real, srcType, NPTypeCode.Single);
+                Unsafe.WriteUnaligned(dst, new Complex64(real, 0));
             }
         }
 

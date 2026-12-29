@@ -86,12 +86,13 @@ namespace NumSharp
                         if (cls.Kind == 'c')
                             return cls;
                         // NumPy lifts a real float class to the complex class of its precision: long double to
-                        // clongdouble, float64 to complex128, and float16 / float32 to complex64, which NumSharp's single
-                        // complex width carries as complex128.
+                        // clongdouble, float64 to complex128, and float16 / float32 to complex64.
                         if (ReferenceEquals(cls, DTypeRegistry.LongDouble))
                             return DTypeRegistry.CLongDouble;
+                        if (cls.TypeCode is NPTypeCode.Half or NPTypeCode.Single)
+                            return DTypeRegistry.Complex64;
                         if (cls.Kind == 'f')
-                            return DTypeRegistry.Complex128; // NumSharp's single complex width
+                            return DTypeRegistry.Complex128;
                         break;
                     case PyScalarKind.Float:
                         if (cls.Kind == 'c' || cls.Kind == 'f')
@@ -124,8 +125,6 @@ namespace NumSharp
                 if (a.IsNumPyNumeric && b.IsNumPyNumeric)
                 {
                     int byTypeNumber = NumPyPromotionTable.Promote(a.type_num, b.type_num);
-                    // complex64 (14) has no NumSharp class: NumPy's table names it only beside float16 / float32 with a
-                    // complex64 operand, which NumSharp never has, so a -1 or an unregistered number is NotImplemented.
                     return byTypeNumber < 0 ? null : LegacyClasses.ByTypeNum[byTypeNumber];
                 }
                 if (!a.OwnsTypeCode || !b.OwnsTypeCode)
@@ -669,6 +668,10 @@ namespace NumSharp
                     return;
                 case Half:
                     descr = DType.Half;
+                    meta = descr.Meta;
+                    return;
+                case Complex64:
+                    descr = DType.Complex64;
                     meta = descr.Meta;
                     return;
                 case decimal:

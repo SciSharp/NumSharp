@@ -35,7 +35,7 @@ namespace NumSharp.Tests.IO
             {
                 try
                 {
-                    var loaded = (NDArray)np.load(c.Bytes);
+                    using NDArray loaded = (NDArray)np.load(c.Bytes, max_header_size: c.MaxHeaderSize ?? NpyFormat.MaxHeaderSize);
 
                     if (DtypeMismatch(loaded, c.NsDtype, c.NsDescr) is { } why)
                         f.Add(c, "dtype: " + why);
@@ -247,11 +247,12 @@ namespace NumSharp.Tests.IO
             {
                 try
                 {
-                    var original = (NDArray)np.load(c.Bytes);
-                    var reloaded = (NDArray)np.load(np.save(original));
+                    long maxHeaderSize = c.MaxHeaderSize ?? NpyFormat.MaxHeaderSize;
+                    using NDArray original = (NDArray)np.load(c.Bytes, max_header_size: maxHeaderSize);
+                    using NDArray reloaded = (NDArray)np.load(np.save(original), max_header_size: maxHeaderSize);
 
-                    if (reloaded.typecode != original.typecode || reloaded.dtype.str != original.dtype.str)
-                        f.Add(c, $"dtype: {original.dtype.str} -> {reloaded.dtype.str}");
+                    if (reloaded.dtype != original.dtype)
+                        f.Add(c, $"dtype: {original.dtype.ToString(true)} -> {reloaded.dtype.ToString(true)}");
                     else if (!reloaded.shape.SequenceEqual(original.shape))
                         f.Add(c, $"shape: ({string.Join(", ", original.shape)}) -> ({string.Join(", ", reloaded.shape)})");
                     else if (!NpyOracleCorpus.RawBytes(reloaded).SequenceEqual(c.NsBytes))
@@ -425,7 +426,8 @@ namespace NumSharp.Tests.IO
             {
                 NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16,
                 NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.String,
-                NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex,
+                NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex64, NPTypeCode.Complex,
+                NPTypeCode.DateTime64, NPTypeCode.TimeDelta64, NPTypeCode.Void,
             };
             CollectionAssert.AreEquivalent(expected, covered.ToArray(),
                 "every NumPy-representable NumSharp dtype must be exercised by the corpus " +
@@ -452,8 +454,12 @@ namespace NumSharp.Tests.IO
         {
             if (a.typecode != lane)
                 return $"expected {lane}, got {a.typecode}";
-            if (descr != null && a.dtype.str != descr)
-                return $"expected {descr}, got {a.dtype.str}";
+            if (descr != null)
+            {
+                string actual = a.dtype.RecordLayout is null ? a.dtype.str : PyLiteral.Repr(np.lib.format.dtype_to_descr(a.dtype));
+                if (actual != descr)
+                    return $"expected {descr}, got {actual}";
+            }
             return null;
         }
 

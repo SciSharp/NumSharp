@@ -456,6 +456,7 @@ namespace NumSharp
             typemap_arr_arr.Add((np.@decimal, np.int8), np.@decimal);
             typemap_arr_arr.Add((np.@decimal, np.float16), np.@decimal);
 
+            DTypePromotion.AddComplex64Promotions(typemap_arr_arr);
             _typemap_arr_arr = typemap_arr_arr.ToFrozenDictionary(kv => (kv.Key.Item1.type, kv.Key.Item2.type), kv => kv.Value.type);
 
             var nptypemap_arr_arr = new Dictionary<(NPTypeCode, NPTypeCode), NPTypeCode>(typemap_arr_arr.Count);
@@ -756,6 +757,7 @@ namespace NumSharp
             typemap_arr_scalar.Add((np.@decimal, np.int8), np.@decimal);
             typemap_arr_scalar.Add((np.@decimal, np.float16), np.@decimal);
 
+            DTypePromotion.AddComplex64ScalarPromotions(typemap_arr_scalar, typemap_arr_arr);
             _typemap_arr_scalar = typemap_arr_scalar.ToFrozenDictionary(kv => (kv.Key.Item1.type, kv.Key.Item2.type), kv => kv.Value.type);
 
             var nptypemap_arr_scalar = new Dictionary<(NPTypeCode, NPTypeCode), NPTypeCode>(typemap_arr_scalar.Count);
@@ -786,7 +788,7 @@ namespace NumSharp
             NPTypeCode.Double,
             NPTypeCode.Decimal,
             NPTypeCode.Decimal,
-            NPTypeCode.Complex, //Complex64
+            NPTypeCode.Complex64,
             NPTypeCode.Complex, //Complex128
             //NPTypeCode.Complex, //Complex128
             NPTypeCode.Single,
@@ -813,7 +815,7 @@ namespace NumSharp
             (NPTypeCode.Double, NPTypeCode.Double.GetPriority() + 1),
             (NPTypeCode.Decimal, NPTypeCode.Decimal.GetPriority()),
             (NPTypeCode.Decimal, NPTypeCode.Decimal.GetPriority()),
-            (NPTypeCode.Complex, NPTypeCode.Complex.GetPriority()), //Complex64
+            (NPTypeCode.Complex64, NPTypeCode.Complex64.GetPriority()),
             (NPTypeCode.Complex, NPTypeCode.Complex.GetPriority()), //Complex128
             //NPTypeCode.Complex, //Complex128
             (NPTypeCode.Single, NPTypeCode.Single.GetPriority()),

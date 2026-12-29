@@ -413,6 +413,9 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: return AliasAs<float>();
                 case NPTypeCode.Double: return AliasAs<double>();
                 case NPTypeCode.Decimal: return AliasAs<decimal>();
+                case NPTypeCode.Complex64: return AliasAs<Complex64>();
+                case NPTypeCode.DateTime64: return AliasAs<DateTime64Value>();
+                case NPTypeCode.TimeDelta64: return AliasAs<TimeDelta64Value>();
                 case NPTypeCode.Complex: return AliasAs<System.Numerics.Complex>();
                 default:
                     throw new NotSupportedException($"Type code {typeCode} is not supported.");
@@ -448,12 +451,13 @@ namespace NumSharp.Backends
         /// <exception cref="InvalidOperationException">If this storage is not a Complex storage.</exception>
         public unsafe UnmanagedStorage AliasComplexLane(bool imaginary)
         {
-            if (_typecode != NPTypeCode.Complex)
+            if (_typecode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
                 throw new InvalidOperationException(
                     $"AliasComplexLane requires a Complex storage but got {_typecode}.");
 
-            // The backing buffer holds `bufferSize` Complex values == 2*bufferSize float64 lanes.
-            long doubleCount = _shape.bufferSize * 2;
+            // The backing buffer has two real components per complex element.
+            long laneCount = _shape.bufferSize * 2;
+            NPTypeCode lane = _typecode == NPTypeCode.Complex64 ? NPTypeCode.Single : NPTypeCode.Double;
 
             // float64 element strides = Complex element strides * 2 (a Complex is two float64s wide).
             long[] cstr = _shape.strides;
@@ -462,7 +466,7 @@ namespace NumSharp.Backends
                 dstr[i] = cstr[i] * 2;
 
             long laneOffset = _shape.offset * 2 + (imaginary ? 1 : 0);
-            var laneShape = new Shape(_shape.dimensions, dstr, laneOffset, doubleCount);
+            Shape laneShape = new Shape(_shape.dimensions, dstr, laneOffset, laneCount);
 
             // Inherit read-only-ness: a lane of a non-writeable Complex must not become writeable
             // (the internal Shape ctor defaults WRITEABLE on). Same guard as Alias(Shape).
@@ -471,12 +475,12 @@ namespace NumSharp.Backends
 
             // Non-owning float64 slice over the SAME memory.
             // Counted on the Complex owner's block (WrapShared): disposing the owner while the lane lives keeps the buffer.
-            var slice = ArraySlice.WrapShared<double>(InternalArray.Address, doubleCount, InternalArray);
+            IArraySlice slice = ArraySlice.WrapShared(lane, InternalArray.Address, laneCount, InternalArray);
 
-            var r = new UnmanagedStorage();
+            UnmanagedStorage r = new UnmanagedStorage();
             r._shape = laneShape;
-            r._typecode = NPTypeCode.Double;
-            r._dtype = typeof(double);
+            r._typecode = lane;
+            r._dtype = lane.AsType();
             r.SetInternalArray(slice);
             r.Count = laneShape.size; // logical element count (bufferSize may be larger for a sliced/broadcast view)
             r._baseStorage = _baseStorage ?? this;
@@ -667,7 +671,7 @@ namespace NumSharp.Backends
                 return InternalArray.Slice(_shape.offset, _shape.size).Clone();
             }
 
-            if (_shape.IsScalar && _typecode != NPTypeCode.String)
+            if (_shape.IsScalar && _typecode is not (NPTypeCode.String or NPTypeCode.Void))
                 return ArraySlice.Scalar(GetValue(0), _typecode);
 
             // Scalar-broadcast (all strides 0): every element is the SAME single source value, so
@@ -676,7 +680,7 @@ namespace NumSharp.Backends
             // Proven 6-8x for the same-type broadcast clone (bcast u8->u8 4M: 0.83->5.69x).
             // Bit-identical (same value in every slot).
             // (A string element is not re-encoded from its decoded value: the general path below copies its raw bytes.)
-            if (_shape.IsScalarBroadcast && _typecode != NPTypeCode.String)
+            if (_shape.IsScalarBroadcast && _typecode is not (NPTypeCode.String or NPTypeCode.Void))
                 return ArraySlice.Allocate(InternalArray.TypeCode, _shape.size, GetValue(0));
 
             //Linear copy of all the sliced items (non-contiguous: broadcast, stepped, transposed).

@@ -415,6 +415,10 @@ namespace NumSharp.Tests.Fuzz
 
             return m.Owner switch
             {
+                "ndarray" when m.Name is "numerator" or "denominator" => new[]
+                {
+                    new ReadTarget("integer scalar", _ => Disposable(NDArray.Scalar(-7))),
+                },
                 "ndarray" => NdarrayTargets,
                 // A fresh RandomState, not the global singleton: the settable Seed REseeds its instance.
                 "np.random" => new[] { new ReadTarget("RandomState(1234)", _ => (np.random.RandomState(1234), Noop)) },
@@ -517,6 +521,7 @@ namespace NumSharp.Tests.Fuzz
                     }),
                 },
                 "NpzFile" => new[] { new ReadTarget("load_npz(bytes)", f => Disposable(np.load_npz(f.NpzBytes))) },
+                "NDMemmap" => new[] { new ReadTarget("existing npy mapping", f => Disposable(np.lib.format.open_memmap(f.NpyPath, "r"))) },
                 "NDListArray" => new[]
                 {
                     // An owning split result and a view of one: base / T / mT build new list arrays, flags reads the ranges'.

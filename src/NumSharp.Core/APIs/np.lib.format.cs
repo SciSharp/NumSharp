@@ -18,13 +18,26 @@ namespace NumSharp
             /// <remarks>
             ///     Typed as C# sees NumPy's values: a format version is <c>(int major, int minor)</c>, a header a dictionary
             ///     of <c>descr</c> (string), <c>fortran_order</c> (bool) and <c>shape</c> (<c>long[]</c>), a file a
-            ///     <see cref="Stream"/>. Not offered: <c>open_memmap</c> (NumSharp has no <c>np.memmap</c>) and
-            ///     <c>isfileobj</c> (a test for CPython's file objects, which a C# <see cref="Stream"/> never is). NumPy's
+            ///     <see cref="Stream"/>. The <c>isfileobj</c> test for CPython file objects is Python-specific. NumPy's
             ///     ValueErrors are raised as <see cref="ValueError"/> with NumPy's texts. API-parity batch 13.
             /// </remarks>
             [ModuleName("np.lib.format")]
             public static class format
             {
+                /// <summary>Opens a mapped <c>.npy</c> file, or writes a new header and maps its data in <c>w+</c> mode.</summary>
+                /// <param name="filename">Path to the file.</param>
+                /// <param name="mode">The file mapping mode.</param>
+                /// <param name="dtype">Element type when creating the file, defaulting to <c>float64</c>.</param>
+                /// <param name="shape">Array dimensions when creating the file.</param>
+                /// <param name="fortran_order">Whether to create a column-major array.</param>
+                /// <param name="version">Optional format version to write.</param>
+                /// <param name="max_header_size">Maximum header size when reading an existing file.</param>
+                public static NDMemmap open_memmap(string filename, string mode = "r+", DType dtype = null,
+                                                    Shape? shape = null, bool fortran_order = false,
+                                                    (int major, int minor)? version = null,
+                                                    long max_header_size = NpyFormat.MaxHeaderSize)
+                    => NpyFormat.OpenMappedNpy(filename, mode, dtype, shape, fortran_order, version, max_header_size);
+
                 /// <summary>The alignment of the data that follows a header, in bytes (NumPy's <c>ARRAY_ALIGN</c>): every
                 ///     header is padded so the data starts on a multiple of it.</summary>
                 public const int ARRAY_ALIGN = NpyFormat.ArrayAlign;
@@ -99,10 +112,10 @@ namespace NumSharp
                 ///     <c>StringDType</c> (NumPy "lies that the dtype is object" and pickles the array).
                 /// </summary>
                 /// <param name="dtype">The descriptor.</param>
-                /// <returns>The descr string.</returns>
+                /// <returns>A typestring or, for a structured dtype, a list of field descriptions.</returns>
                 /// <exception cref="ArgumentNullException"><paramref name="dtype"/> is null.</exception>
                 /// <exception cref="NotSupportedException">A dtype with no NumPy descr (decimal).</exception>
-                public static string dtype_to_descr(DType dtype)
+                public static object dtype_to_descr(DType dtype)
                     // The descriptor logic lives in the IO layer (NpyFormat.DescrOf: dtype.str for a non-native legacy
                     // descriptor, the writer's native mapping otherwise); the facade only forwards.
                     => NpyFormat.DescrOf(dtype);
@@ -118,7 +131,6 @@ namespace NumSharp
                 ///     understood</c>), as NumPy's <c>numpy.dtype</c> raises.</exception>
                 /// <exception cref="NotSupportedException">A NumPy dtype NumSharp cannot represent (the object dtype
                 ///     <c>'|O'</c>, datetime64, ...).</exception>
-                /// <remarks>NumPy's list form (a structured descr) has no counterpart: NumSharp has no structured dtypes.</remarks>
                 public static DType descr_to_dtype(string descr)
                 {
                     if (descr is null)
@@ -126,6 +138,12 @@ namespace NumSharp
                     // NumPy: `if isinstance(descr, str): return numpy.dtype(descr)` (no padding removal for a plain string).
                     return np.dtype(descr);
                 }
+
+                /// <summary>Read a structured field description containing explicit padding entries.</summary>
+                public static DType descr_to_dtype(object descr)
+                    => descr is IReadOnlyList<object> fields ? NpyFormat.StructuredDescrToDtype(fields)
+                        : descr is string text ? descr_to_dtype(text)
+                        : throw new TypeError("descr must be a dtype string or a list of structured fields");
 
                 /// <summary>
                 ///     NumPy's <c>drop_metadata(dtype)</c>: the descriptor without its metadata. NumSharp's descriptors carry
@@ -250,7 +268,7 @@ namespace NumSharp
                     }
                     // NumPy's `_read_array_header` returns `descr_to_dtype(d['descr'])`: the header's own descriptor, byte
                     // order and complex64 included, not the storage lane NpyFormat materializes the data in.
-                    return ((long[])header.Shape.Clone(), header.FortranOrder, descr_to_dtype(header.DescrText));
+                    return ((long[])header.Shape.Clone(), header.FortranOrder, descr_to_dtype(header.DescrValue));
                 }
 
                 /// <summary>

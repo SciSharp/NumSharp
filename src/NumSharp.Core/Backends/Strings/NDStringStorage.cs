@@ -181,6 +181,8 @@ namespace NumSharp.Backends.Strings
                 case decimal m:
                     // NumSharp's decimal prints as a float64 scalar (ArrayFormatter.ScalarStr's rule).
                     return NDTextFormat.FormatFloat(Converts.ToDouble(m), FloatKind.Double, buf);
+                case Complex64 c:
+                    return NDTextFormat.FormatComplex(c, buf, FloatKind.Single);
                 case Complex c:
                     return NDTextFormat.FormatComplex(c, buf);
                 default:

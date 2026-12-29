@@ -17,7 +17,7 @@ namespace NumSharp
         //     |   |   \-> unsignedinteger   uint8 uint16 uint32 uint64 (char)
         //     |   \-> inexact
         //     |       +-> floating          float16 float32 float64 (+ Python's float) (decimal)
-        //     |       \-> complexfloating   complex64* complex128 (+ Python's complex)
+        //     |       \-> complexfloating   complex64 complex128 (+ Python's complex)
         //     +-> flexible
         //     |   +-> character         bytes_ (+ Python's bytes) str_ (+ Python's str)
         //     |   \-> void*
@@ -67,7 +67,7 @@ namespace NumSharp
         /// <remarks>Abstract: converting it to a dtype raises <c>Converting `np.inexact` or `np.floating` to a dtype not allowed</c>.</remarks>
         public static NDScalarType floating => NDScalarType.Floating;
 
-        /// <summary><c>numpy.complexfloating</c>: complex128 (NumSharp has no complex64).</summary>
+        /// <summary><c>numpy.complexfloating</c>: complex64 and complex128.</summary>
         /// <remarks>Abstract: converting it to a dtype raises <c>Converting `np.complex` to a dtype is not allowed.</c></remarks>
         public static NDScalarType complexfloating => NDScalarType.ComplexFloating;
 
@@ -79,26 +79,12 @@ namespace NumSharp
         /// <remarks>Abstract: converting it to a dtype raises <c>Converting `np.character` to a dtype is not allowed</c>.</remarks>
         public static NDScalarType character => NDScalarType.Character;
 
-        // =========================================================================================================
-        // NumPy's concrete classes NumSharp has no dtype for. They are classes all the same: the hierarchy, np.ScalarType
-        // and every type test see them (np.issubdtype(np.complex64, np.complexfloating) is True); np.dtype(cls) and the
-        // explicit (DType) conversion refuse with a NotSupportedException.
-        // =========================================================================================================
-
-        /// <summary>
-        ///     <c>numpy.complex64</c> (two float32 parts): a class under <see cref="complexfloating"/> with no NumSharp dtype —
-        ///     NumSharp's one complex width is <see cref="complex128"/>. Type tests work (<c>np.issubdtype(np.complex64,
-        ///     np.inexact)</c> is True, <c>np.isdtype(np.complex64, "complex floating")</c> True), <c>np.finfo(np.complex64)</c>
-        ///     is float32's, and <c>np.dtype(np.complex64)</c> raises <see cref="System.NotSupportedException"/>.
-        /// </summary>
-        /// <remarks>
-        ///     <c>np.zeros(3, np.complex64)</c> does not compile: a class converts to a descriptor only explicitly, and
-        ///     NumSharp cannot allocate complex64 storage. Use <see cref="complex128"/>.
-        /// </remarks>
-        public static NDScalarType complex64 => NDScalarType.Complex64;
+        /// <summary><c>numpy.complex64</c>, the scalar class for two binary32 components.
+        /// Use <c>np.dtype(np.complex64)</c> to obtain its array descriptor.</summary>
+        public static NDScalarType complex64 => NDScalarType.Of(DTypeRegistry.Complex64);
 
         /// <summary><c>numpy.csingle</c>: NumPy's other name for <see cref="complex64"/> — the same class object.</summary>
-        public static NDScalarType csingle => NDScalarType.Complex64;
+        public static NDScalarType csingle => complex64;
 
         /// <summary>
         ///     <c>numpy.object_</c>: a class directly under <see cref="generic"/> with no NumSharp dtype (NumSharp has no
@@ -107,8 +93,8 @@ namespace NumSharp
         public static NDScalarType object_ => NDScalarType.Object_;
 
         /// <summary>
-        ///     <c>numpy.void</c>: a class under <see cref="flexible"/> with no NumSharp dtype (NumSharp has no raw-byte or
-        ///     structured arrays); <c>np.dtype(np.void)</c> raises <see cref="System.NotSupportedException"/>.
+        ///     <c>numpy.void</c>: a class under <see cref="flexible"/>. Use a sized descriptor such as
+        ///     <c>np.dtype("V8")</c> for opaque array elements or supply the fields of a structured layout.
         /// </summary>
         public static NDScalarType @void => NDScalarType.Void;
 
@@ -161,8 +147,7 @@ namespace NumSharp
         ///     </para>
         ///     <para>
         ///     Differences from NumPy, all from NumSharp's dtype set: the names of the classes NumSharp has no dtype for are
-        ///     absent (<c>complex64</c>, <c>csingle</c>, <c>void</c>, <c>object_</c>, <c>object</c>) — the values here are
-        ///     descriptors, and those classes (<see cref="complex64"/>, <see cref="object_"/>, <see cref="@void"/>) have none.
+        ///     absent (<c>void</c>, <c>object_</c>, <c>object</c>) because this table's values are dtype descriptors.
         ///     The C-type names map to their own classes, as in NumPy (<c>"longdouble"</c> is <see cref="longdouble"/>,
         ///     equal to but not the class of <see cref="float64"/>; <c>"intc"</c> is <see cref="intc"/>, its own class on
         ///     Windows). <c>"datetime64"</c> / <c>"timedelta64"</c> map to the generic-unit descriptors
@@ -185,7 +170,7 @@ namespace NumSharp
         ///     NumPy's construction, reproduced: <c>ScalarType = [int, float, complex, bool, bytes, str, memoryview] +
         ///     sorted(dict.fromkeys(sctypeDict.values()), key=lambda t: (dtype(t).kind.lower(), dtype(t).itemsize))</c> — a
         ///     STABLE sort, so classes of one kind and size keep their <c>sctypeDict</c> order (<c>intc</c> before
-        ///     <c>int32</c> on Windows). The classes NumSharp has no dtype for (<see cref="complex64"/>, <see cref="object_"/>,
+        ///     <c>int32</c> on Windows). The classes NumSharp has no dtype for (<see cref="object_"/>,
         ///     <see cref="@void"/>) are in it, as in NumPy; NumSharp's own decimal and char classes are not (they are no NumPy
         ///     name). The C-integer classes follow the host's C <c>long</c>: Windows lists <c>intc</c> and <c>int32</c>,
         ///     Linux <c>int64</c> and <c>longlong</c>.
@@ -290,7 +275,6 @@ namespace NumSharp
                     // name's class is the class of its descriptor.
                     NDScalarType cls = key switch
                     {
-                        "complex64" or "csingle" => NDScalarType.Complex64,
                         "void" => NDScalarType.Void,
                         "object_" or "object" => NDScalarType.Object_,
                         _ => SctypeDict[key],
@@ -324,7 +308,7 @@ namespace NumSharp
                 var ordered = new Dictionary<string, DType>(byName.Count);
                 foreach (var key in NumPySctypeDictKeys)
                 {
-                    // The dtype-less classes' names (complex64, csingle, void, object_, object) have no entry.
+                    // The dtype-less classes' names (void, object_, object) have no entry.
                     if (byName.TryGetValue(key, out var descr))
                         ordered.Add(key, descr);
                 }
@@ -359,6 +343,7 @@ namespace NumSharp
                     ["float32"] = DType.Single,
                     ["float64"] = DType.Double,
                     ["longdouble"] = DTypeRegistry.LongDouble.singleton,
+                    ["complex64"] = DType.Complex64,
                     ["complex128"] = DType.Complex,
                     ["clongdouble"] = DTypeRegistry.CLongDouble.singleton,
                     ["bytes_"] = bytes,
@@ -388,6 +373,7 @@ namespace NumSharp
                     ["double"] = DType.Double,
                     ["cdouble"] = DType.Complex,
                     ["single"] = DType.Single,
+                    ["csingle"] = DType.Complex64,
                     ["half"] = DType.Half,
                     ["bool_"] = DType.Boolean,
                     ["int_"] = intp,

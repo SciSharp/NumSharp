@@ -376,6 +376,20 @@ None of these computes NumSharp operations: each converts tensors between NumSha
   a failed `detach`, a CPU tensor without a data pointer, a TorchSharp with no recognizable `THSTensor_new`, `cpu()` of a
   GPU tensor, the deleter's last-resort catch.
 
+## CPU DLPack
+
+- `np.from_dlpack` accepts an `IDLPackProvider` or a `DLPackCapsule` owning a native DLPack tensor. The capsule
+  is single-use. `TakeOwnership` accepts a producer's native pointer and `Detach` transfers the pointer to a native
+  consumer. An unconsumed capsule calls the producer's deleter on disposal.
+- Import wraps the occupied byte span with `ArraySlice.WrapOwned`, including the byte offset and negative or zero
+  strides. Every array view keeps the producer alive through the existing ARC storage. Legacy tensors import
+  read-only. Versioned tensors carry the producer's read-only flag. A cleared write flag cannot be enabled on
+  an imported buffer because its base is the capsule.
+- Export uses one native block for the DLPack header, shape and strides. The deleter holds and releases one ARC reference.
+  Use `max_version: (1, 0)` for the versioned ABI and read-only exports. `copy: true` requests an independent array.
+- The CPU ABI supports bool, integers, float16/32/64, and complex128 at native byte order. DLPack complex64 does
+  not yet have a NumSharp storage lane. GPU tensors need a separate backend.
+
 ## The pythonnet bridge carries text
 
 - `S` / `U` are ordinary buffers and VIEW both ways (`<U1` and a 4-byte `wchar_t` buffer import as `U1`, never `Char`;

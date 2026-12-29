@@ -21,6 +21,9 @@ namespace NumSharp.Backends
         ///     (<c>np.subtract(a, b, dtype=float)</c> is <c>[1., -1., 0.]</c>): np.linspace subtracts bool ends that way.</remarks>
         public override NDArray Subtract(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (HasTemporalOperand(lhs, rhs))
+                return ExecuteTemporalBinary(lhs, rhs, BinaryOp.Subtract, dtype, @out, where);
+
             if (TryPlainBinary(lhs, rhs, BinaryOp.Subtract, dtype, @out, where) is { } plain)
                 return plain;
 

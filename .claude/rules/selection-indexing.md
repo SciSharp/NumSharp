@@ -20,6 +20,9 @@ paths:
   entry, NumPy's list: an index array or a mask). Gate `Selection/NDArray.Indexer.OneSignature.Test.cs`.
   - Integer and slice-string indexing (`nd[0]`, `nd["1:3"]`, `nd["::-1"]`); boolean masks (`nd[mask]`; `nd[mask] = v` is
     `TensorEngine.BooleanMaskSet`, NumPy's `array_assign_boolean_subscript`, below); fancy indexing (`nd[indices]`).
+  - Structured arrays also use field names and titles as string keys. A `string[]` selects a shared record view with the
+    original item width and the selected fields' offsets, even with a packed layout. A single field uses `getfield`, so
+    its byte strides must be expressible in whole field elements and its scalar dtype must use native byte order.
   - A raw `int[]`/`long[]` as the ONLY index is fancy (NumPy parity): `nd[new int[]{0,2}]` selects rows 0 and 2 (shape
     `(2,…)`), not the element at `(0,2)`. `nd[0,2]` (separate scalar ints) is a coordinate. Coordinate access by array is
     `nd.GetData(int[]/long[])` (`Backends/NDArray.cs`), and internal coordinate callers must use it.

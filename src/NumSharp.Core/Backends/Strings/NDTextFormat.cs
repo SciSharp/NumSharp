@@ -35,6 +35,8 @@ namespace NumSharp.Backends.Strings
         ///     decimal scalar); canonical <see cref="double"/>.</summary>
         Double,
 
+        /// <summary>complex64; two binary32 components.</summary>
+        Complex64,
         /// <summary>complex128; canonical <see cref="System.Numerics.Complex"/>.</summary>
         Complex,
     }
@@ -84,6 +86,7 @@ namespace NumSharp.Backends.Strings
             NPTypeCode.Half => TextNumberKind.Half,
             NPTypeCode.Single => TextNumberKind.Single,
             NPTypeCode.Double or NPTypeCode.Decimal => TextNumberKind.Double,
+            NPTypeCode.Complex64 => TextNumberKind.Complex64,
             NPTypeCode.Complex => TextNumberKind.Complex,
             _ => throw new NotSupportedException($"{tc} has no number <-> text conversion."),
         };
@@ -101,6 +104,7 @@ namespace NumSharp.Backends.Strings
             TextNumberKind.Half => NPTypeCode.Half,
             TextNumberKind.Single => NPTypeCode.Single,
             TextNumberKind.Double => NPTypeCode.Double,
+            TextNumberKind.Complex64 => NPTypeCode.Complex64,
             _ => NPTypeCode.Complex,
         };
 
@@ -144,6 +148,8 @@ namespace NumSharp.Backends.Strings
                     return FormatFloat(*(float*)value, FloatKind.Single, buf);
                 case TextNumberKind.Double:
                     return FormatFloat(*(double*)value, FloatKind.Double, buf);
+                case TextNumberKind.Complex64:
+                    return FormatComplex(*(Complex64*)value, buf, FloatKind.Single);
                 default:
                     return FormatComplex(*(Complex*)value, buf);
             }
@@ -396,22 +402,22 @@ namespace NumSharp.Backends.Strings
         /// <param name="v">The value.</param>
         /// <param name="buf">Receives the text.</param>
         /// <returns>The text's length.</returns>
-        internal static int FormatComplex(Complex v, Span<char> buf)
+        internal static int FormatComplex(Complex v, Span<char> buf, FloatKind kind = FloatKind.Double)
         {
             double re = v.Real, im = v.Imaginary;
             int n;
             if (re == 0.0 && !double.IsNegative(re))
             {
-                n = FormatComplexPart(im, buf);
+                n = FormatComplexPart(im, buf, kind);
                 buf[n++] = 'j';
                 return n;
             }
 
             n = 0;
             buf[n++] = '(';
-            n += FormatComplexPart(re, buf.Slice(n));
+            n += FormatComplexPart(re, buf.Slice(n), kind);
             int imStart = n;
-            int imLen = FormatComplexPart(im, buf.Slice(n));
+            int imLen = FormatComplexPart(im, buf.Slice(n), kind);
             // The imaginary part always carries a sign: a part that does not start with one gets '+'.
             if (buf[imStart] != '-' && buf[imStart] != '+')
             {
@@ -430,9 +436,9 @@ namespace NumSharp.Backends.Strings
         /// <param name="d">The part.</param>
         /// <param name="buf">Receives the text.</param>
         /// <returns>The text's length.</returns>
-        private static int FormatComplexPart(double d, Span<char> buf)
+        private static int FormatComplexPart(double d, Span<char> buf, FloatKind kind)
         {
-            int n = FormatFloat(d, FloatKind.Double, buf);
+            int n = FormatFloat(d, kind, buf);
             if (n >= 2 && buf[n - 2] == '.' && buf[n - 1] == '0')
                 n -= 2;
             return n;

@@ -81,7 +81,7 @@ namespace NumSharp
             if (x is null)
                 throw new ArgumentNullException(nameof(x));
 
-            return x.GetTypeCode != NPTypeCode.Complex;
+            return x.GetTypeCode is not (NPTypeCode.Complex64 or NPTypeCode.Complex);
         }
 
         /// <summary>
@@ -106,7 +106,7 @@ namespace NumSharp
             if (x is null)
                 throw new ArgumentNullException(nameof(x));
 
-            return x.GetTypeCode == NPTypeCode.Complex;
+            return x.GetTypeCode is NPTypeCode.Complex64 or NPTypeCode.Complex;
         }
     }
 }

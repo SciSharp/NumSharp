@@ -229,6 +229,9 @@ namespace NumSharp.Backends
         /// <returns>True when no conversion is needed.</returns>
         internal static bool SatisfiesRequest(NDArray a, DType requested)
         {
+            if (requested.Meta is DatetimeDTypeMeta)
+                return a.typecode == requested.typecode && requested.isnative
+                    && (requested.DatetimeMetadata.Value.IsGeneric || requested.DatetimeMetadata == a.dtype.DatetimeMetadata);
             if (a.typecode != NPTypeCode.String && !(requested.Meta is StringDTypeMeta))
                 return a.typecode == requested.GetTypeCode();
             if (a.typecode != NPTypeCode.String || !(requested.Meta is StringDTypeMeta) || !requested.isnative)
@@ -301,6 +304,8 @@ namespace NumSharp.Backends
             // PyDataType_ISUNSIZED: no request, or an unsized string class, discovers the descriptor from the values; any
             // other request (a numeric class, a sized string class, StringDType) is the descriptor.
             var descr = dtype is null || dtype.itemsize == 0 ? Discover(values, dtype) : dtype;
+            if (descr.Meta is DatetimeDTypeMeta { IsTimedelta: false } date && descr.DatetimeMetadata.Value.IsGeneric)
+                descr = Backends.Temporal.TemporalText.ResolveDateUnits(date, values);
             // NPY_NEEDS_INIT: a cell that holds a reference must be valid (empty) before setitem replaces it; every other
             // element's bytes are all written by its store, so the buffer is not zeroed first.
             var result = descr.Meta.HasReferences ? new NDArray(descr, new Shape(dims), true) : NDArray.ForOverwrite(descr, new Shape(dims));

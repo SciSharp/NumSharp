@@ -111,7 +111,7 @@ opt-in, not ordinary Pandas-to-Pandas CoW isolation.
 | complex64 | no NumSharp view | widens to NumSharp complex128 on copy |
 | text column of `str` (`'str'`, `object`) | no: `to_numpy()` is an object array, nothing to share | a NumSharp `StringDType()` copy |
 | text column projected as an object array containing a missing value (`None`, `NaN`, `pd.NA`) | no | refused by the object-array import policy; convert explicitly to a NumPy `StringDType` with a representable NA object first |
-| mixed object, datetime, timedelta, timezone, `MultiIndex` values | unsupported | no corresponding general object/time storage in NumSharp |
+| mixed object, datetime, timedelta, timezone, `MultiIndex` values | unsupported | the pandas bridge has no mapping for these values |
 
 **Missing text is supported by NumSharp's `StringDType`.** The direct Pandas limitation above is the
 projection: the bridge does not guess an NA policy for an arbitrary object array. Convert that

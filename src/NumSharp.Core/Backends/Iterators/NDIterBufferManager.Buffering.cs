@@ -845,6 +845,10 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
+            if (state.TemporalContext != IntPtr.Zero && NDIterTemporalContext.Transfer(ref state, op, arr,
+                arrElemStride * arrSize, buf, bufElemStride * bufSize, count, toBuffer, mask, maskStride))
+                return;
+
             var arrType = state.GetOpSrcDType(op);
             var bufType = state.GetOpDType(op);
             if (toBuffer)

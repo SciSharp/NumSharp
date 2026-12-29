@@ -532,9 +532,9 @@ namespace NumSharp.Backends.Iteration
                     // A NEP 55 StringDType request is allocated with that descriptor instance (na_object, coerce): a fresh
                     // buffer of empty strings with its own allocator, as NumPy allocates it — its type code (the String lane)
                     // names no string class, so np.zeros(shape, NPTypeCode.String) would refuse it.
-                    DType? stringAllocDescr = NDStringStorage.IsString(resolvedDescr)
+                    DType? allocDescr = NDStringStorage.IsString(resolvedDescr)
                         ? NDStringStorage.AllocationDescr(resolvedDescr)
-                        : resolvedDescr?.Meta is VStringDTypeMeta ? resolvedDescr : null;
+                        : resolvedDescr?.Meta is VStringDTypeMeta or DatetimeDTypeMeta ? resolvedDescr : null;
 
                     NPTypeCode allocDtype;
                     bool isArrayMaskOp = (opFlags[opIdx] & NDIterPerOpFlags.ARRAYMASK) != 0;
@@ -606,8 +606,8 @@ namespace NumSharp.Backends.Iteration
                     }
 
                     // Allocate the NDArray with the resolved dtype and shape
-                    var shape = outputShape.Length == 0 ? new Shape() : new NumSharp.Shape(outputShape, copy: false);
-                    op[opIdx] = stringAllocDescr is not null ? new NDArray(stringAllocDescr, shape, true) : new NDArray(allocDtype, shape, true);
+                    Shape shape = outputShape.Length == 0 ? new Shape() : new Shape(outputShape, copy: false);
+                    op[opIdx] = allocDescr is not null ? new NDArray(allocDescr, shape, true) : new NDArray(allocDtype, shape, true);
                     if (allocatedOps is not null)
                         allocatedOps[opIdx] = true;
                     // Remembered so that a construction failing after this point releases the array (see _allocatedSlots).
@@ -1291,7 +1291,10 @@ namespace NumSharp.Backends.Iteration
             // final (an allocated output, a copy-route temporary or a COPY_IF_OVERLAP copy already in its slot) and before the
             // first buffer allocation, which gives a StringDType buffer an allocator of its own.
             if (plan != null)
+            {
                 NDIterVStringContext.AttachIfNeeded(ref *_state, _operands ?? op, plan.IterDescrs);
+                NDIterTemporalContext.AttachIfNeeded(ref *_state, _operands ?? op, plan.IterDescrs);
+            }
 
             // NumPy's NPY_ITER_CONTIG rule for the callers without descriptors (np.nditer applies it at the copy-route seam,
             // MaterializeDescriptorRoutes, before the coalescing, as NumPy does): a contiguous-requested operand whose
@@ -4543,6 +4546,7 @@ namespace NumSharp.Backends.Iteration
                 // The copy's StringDType context: the same descriptors and array allocators, and its own (zeroed) allocator
                 // per StringDType buffer — the refill below duplicates every string it reads into it.
                 vstrings?.CloneForCopy(ref *_state, ref *newStatePtr, duplicateBufferStrings: false);
+                NDIterTemporalContext.Copy(ref *_state, ref *newStatePtr);
 
                 // NumPy's NpyIter_Copy re-buffers the copy at the current position rather than copying the buffers: the
                 // array positions of IterIndex (the core offset included) and a fresh fill from the arrays.
@@ -4734,7 +4738,7 @@ namespace NumSharp.Backends.Iteration
     /// NUMSHARP DIVERGENCE: These methods support unlimited dimensions via dynamic allocation.
     /// Dimension arrays are allocated on demand and freed after use.
     /// </summary>
-    public static unsafe class NDIter
+    public static unsafe partial class NDIter
     {
         /// <inheritdoc cref="ReduceBool{T, TKernel}(UnmanagedStorage)"/>
         public static bool ReduceBool<T, TKernel>(NDArray src)
@@ -4792,7 +4796,7 @@ namespace NumSharp.Backends.Iteration
 
         public static bool TryCopySameType(UnmanagedStorage dst, UnmanagedStorage src)
         {
-            if (dst.TypeCode != src.TypeCode)
+            if (dst.TypeCode != src.TypeCode || dst.TypeCode == NPTypeCode.Void)
                 return false;
 
             NumSharpException.ThrowIfNotWriteable(dst.Shape);
@@ -5120,6 +5124,18 @@ namespace NumSharp.Backends.Iteration
         {
             if (dst is null) throw new ArgumentNullException(nameof(dst));
             if (src is null) throw new ArgumentNullException(nameof(src));
+
+            if (dst.Descr?.Meta is DatetimeDTypeMeta && dst.TypeCode == src.TypeCode
+                && dst.Descr.DatetimeMetadata != src.Descr.DatetimeMetadata)
+            {
+                Temporal.TemporalCasting.CopyUnits(dst, src, null);
+                return;
+            }
+            if (dst.TypeCode == NPTypeCode.Void || src.TypeCode == NPTypeCode.Void)
+            {
+                CopyVoid(dst, src);
+                return;
+            }
 
             // Fixed-width strings have no element kernel: the string route copies their bytes through uint8 / uint32
             // UNIT VIEWS (one extra trailing axis of characters) by calling back into this method, so broadcasting,

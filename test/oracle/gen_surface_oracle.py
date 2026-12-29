@@ -36,6 +36,7 @@ Run (needs the pinned NumPy (numpy-version.txt, 2.5.4); deterministic: a rerun i
 import argparse
 import builtins
 import collections
+import io
 import itertools
 import json
 import math
@@ -2389,6 +2390,204 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_scalar_numeric():
+    def emit_member(name, dtype, input_value, member, owner, sample):
+        _, desc = operand(input_value, "own")
+        def call(operands):
+            scalar = dtype(operands[0][()])
+            result = getattr(scalar, member)
+            return str(result() if callable(result) else result)
+        emit("scalar_numeric", f"ndarray.{member}", f"{name}:{sample}", [desc],
+             {"dtype": name, "member": f"{owner}.{member}"}, "text", call)
+
+    for name in ("byte", "short", "intc", "long", "longlong", "ubyte", "ushort", "uintc", "ulong", "ulonglong"):
+        dtype = getattr(np, name)
+        info = np.iinfo(dtype)
+        samples = {"min": info.min, "max": info.max, "zero": 0, "mixed_bits": -93 if info.min < 0 else 93}
+        for sample, value in samples.items():
+            for member in ("bit_count", "numerator", "denominator", "is_integer"):
+                owner = name if member == "bit_count" else "integer"
+                emit_member(name, dtype, dtype(value), member, owner, sample)
+
+    for name in ("half", "single", "double", "longdouble"):
+        dtype = getattr(np, name)
+        # The project's longdouble lane is binary64 on all hosts. Test values exactly representable in it.
+        storage = np.float64 if name == "longdouble" else dtype
+        info = np.finfo(storage)
+        samples = {"negative_zero": -0.0, "integral": -12.0, "fraction": -1.25, "decimal": 0.1,
+                   "subnormal": info.smallest_subnormal, "max": info.max, "inf": np.inf,
+                   "negative_inf": -np.inf, "nan": np.nan}
+        for sample, value in samples.items():
+            for member in ("is_integer", "as_integer_ratio"):
+                emit_member(name, dtype, storage(value), member, name, sample)
+def gen_dlpack():
+    class CapsuleProducer:
+        def __init__(self, array):
+            self.array = array
+
+        def __dlpack__(self, **kwargs):
+            return self.array.__dlpack__()
+
+    for dt in ALL13:
+        data = values((3, 4), dt, seed=2)
+        for layout, desc in kinds_of(data, ["c", "f", "reversed", "strided_neg", "bcast_offset", "readonly"]):
+            for copy in (None, False, True):
+                emit("dlpack", "from_dlpack", f"{dt}:{layout}:{copy}", [desc], {"copy": copy}, "array",
+                     lambda ops: np.from_dlpack(ops[0], copy=copy))
+            emit("dlpack", "ndarray.__dlpack__", f"{dt}:{layout}", [desc], {}, "array",
+                 lambda ops: np.from_dlpack(CapsuleProducer(ops[0])))
+    _, desc = operand(np.array(1, dtype=np.int64), "c")
+    emit("dlpack", "ndarray.__dlpack_device__", "cpu", [desc], {}, "text",
+         lambda ops: repr(ops[0].__dlpack_device__()))
+
+    for dtype, layout in (("float32", "f"), ("bool", "reversed"), ("uint16", "empty"), ("complex128", "c")):
+        data = np.arange(6).reshape(2, 3).astype(dtype)
+        _, desc = operand(data, layout)
+        emit("dlpack", "ndarray.__dlpack_device__", f"{dtype}:{layout}", [desc], {}, "text",
+             lambda ops: repr(ops[0].__dlpack_device__()))
+def gen_floating_point_errors():
+    def call(ufunc, arrays, label, over=None, where=False):
+        def apply(ops):
+            with np.errstate(all="raise", over=over):
+                if where:
+                    return ufunc(ops[0], ops[1], where=ops[2], out=ops[3])
+                return ufunc(*ops)
+
+        params = {"ufunc": ufunc.__name__, "all": "raise"}
+        if over is not None:
+            params["over"] = over
+        if where:
+            params["where"] = True
+        emit("fpstate", "errstate", label, [operand(x, "c")[1] for x in arrays], params, "array", apply)
+
+    for dtype_name in FLOATS:
+        dtype = np.dtype(dtype_name).type
+        info = np.finfo(dtype)
+        numerator = np.array([1, 0], dtype=dtype)
+        call(np.divide, [numerator, dtype(0)], f"{dtype_name}:zero-and-invalid")
+        call(np.divide, [dtype(info.smallest_subnormal), dtype(2)], f"{dtype_name}:divide-under")
+        call(np.divide, [dtype(info.tiny), dtype(2)], f"{dtype_name}:exact-subnormal")
+        call(np.divide, [dtype(info.max), dtype(0.5)], f"{dtype_name}:divide-over")
+        call(np.add, [dtype(info.max), dtype(info.max)], f"{dtype_name}:add-over")
+        call(np.subtract, [dtype(np.inf), dtype(np.inf)], f"{dtype_name}:subtract-invalid")
+        call(np.multiply, [dtype(info.smallest_subnormal), dtype(0.5)], f"{dtype_name}:multiply-under")
+        call(np.multiply, [np.array([info.tiny], dtype=dtype), np.nextafter(dtype(1), dtype(0))],
+             f"{dtype_name}:multiply-rounds-inexact-to-smallest-normal")
+        call(np.multiply, [np.array([np.nextafter(dtype(info.tiny), dtype(0))]), np.nextafter(dtype(1), dtype(2))],
+             f"{dtype_name}:multiply-almost-exact-smallest-normal")
+        call(np.sqrt, [np.array([-2, 9], dtype=dtype)], f"{dtype_name}:sqrt-invalid")
+        call(np.exp, [np.array([1000, -1000], dtype=dtype)], f"{dtype_name}:exp-over")
+        call(np.exp, [np.array([1000, -1000], dtype=dtype)], f"{dtype_name}:exp-under", over="ignore")
+        call(np.exp, [np.array([-np.inf, 0], dtype=dtype)], f"{dtype_name}:exp-no-flags")
+        call(np.divide, [numerator, np.array([2, 0], dtype=dtype), np.array([True, False]), np.zeros(2, dtype=dtype)],
+             f"{dtype_name}:where-skips-invalid", where=True)
+
+    for uint_dtype, float_dtype, bits in ((np.uint16, np.float16, 0x7C01),
+                                         (np.uint32, np.float32, 0x7F800001),
+                                         (np.uint64, np.float64, 0x7FF0000000000001)):
+        sample = np.array([bits], dtype=uint_dtype).view(float_dtype)
+        call(np.exp, [sample], f"{sample.dtype.name}:exp-signaling-nan")
+
+    def get_modes(_):
+        with np.errstate(all="warn", under="ignore"):
+            return ",".join(np.geterr().values())
+
+    def set_modes(_, all_mode, divide_mode):
+        with np.errstate(all="ignore"):
+            previous = np.seterr(all=all_mode, divide=divide_mode)
+            return ",".join(previous.values()) + "/" + ",".join(np.geterr().values())
+
+    def get_handler(_):
+        with np.errstate(call=None):
+            return repr(np.geterrcall())
+
+    def set_handler(ops):
+        with np.errstate(call=None, all="call"):
+            events = []
+            previous = np.seterrcall(lambda kind, flags: events.append(f"{kind}:{flags}"))
+            np.divide(*ops)
+            return repr(previous) + "/" + ",".join(events)
+
+    emit("fpstate", "geterr", "modes", [], {}, "text", get_modes)
+    for all_mode, divide_mode in [("raise", "ignore"), ("warn", "call"), (None, "log"), (None, "invalid-mode")]:
+        emit("fpstate", "seterr", f"{all_mode}:{divide_mode}", [], {"all": all_mode, "divide": divide_mode}, "text",
+             lambda ops: set_modes(ops, all_mode, divide_mode))
+    emit("fpstate", "geterrcall", "none", [], {}, "text", get_handler)
+    emit("fpstate", "seterrcall", "combined-status", [operand(np.array([1.0, 0.0]), "c")[1], operand(np.array(0.0), "c")[1]],
+         {}, "text", set_handler)
+
+
+def gen_floating_point_domains():
+    def call(operation, name, values, dtype, masked=False):
+        operands = [operand(np.asarray(values, dtype=dtype), "c")[1]]
+        params = {"ufunc": operation.__name__, "all": "raise"}
+        if masked:
+            operands.extend([operand(np.array([False, True]), "c")[1],
+                             operand(np.array([-23, -23], dtype=dtype), "c")[1]])
+            params["where"] = True
+
+        def run(ops):
+            with np.errstate(all="raise"):
+                return operation(ops[0], where=ops[1], out=ops[2]) if masked else operation(ops[0])
+
+        emit("fpstate", "errstate", f"{np.dtype(dtype).name}:{operation.__name__}:{name}", operands, params, "array", run)
+
+    for dtype in (np.float16, np.float32, np.float64):
+        limits = np.finfo(dtype)
+        for operation in (np.log, np.log2, np.log10):
+            call(operation, "pole", [-1, -0.0, 1], dtype)
+            call(operation, "domain", [-np.inf, np.inf], dtype)
+            call(operation, "masked-domain", [-1, 1], dtype, masked=True)
+        call(np.log1p, "pole", [-2, -1], dtype)
+        call(np.log1p, "domain", [-2, np.inf], dtype)
+        call(np.log1p, "masked-domain", [-2, 0], dtype, masked=True)
+        for operation, values in ((np.arcsin, [1, 2]), (np.arccos, [-np.inf, -1]),
+                                  (np.arccosh, [0, 1]), (np.arctanh, [0, 2])):
+            call(operation, "domain", values, dtype)
+        call(np.arctanh, "pole", [-1, 1, 2], dtype)
+        call(np.reciprocal, "zero", [0, 1], dtype)
+        call(np.reciprocal, "overflow", [limits.smallest_subnormal], dtype)
+        call(np.reciprocal, "underflow", [limits.max], dtype)
+        call(np.square, "overflow", [limits.max], dtype)
+        call(np.square, "underflow", [limits.smallest_subnormal], dtype)
+        call(np.square, "masked-overflow", [limits.max, 2], dtype, masked=True)
+    call(np.log1p, "positive-normal-rounding", [np.finfo(np.float16).tiny], np.float16)
+    call(np.log1p, "exact-min-subnormal", [np.finfo(np.float16).smallest_subnormal], np.float16)
+
+
+def gen_floating_point_config():
+    def modes(params):
+        with np.errstate(under="ignore", **params):
+            return ",".join(np.geterr().values())
+
+    for params in ({"all": "ignore", "divide": "raise"}, {"all": "raise", "invalid": "ignore"},
+                   {"all": "warn", "over": "call"}):
+        emit("fpstate", "geterr", repr(params), [], params, "text", lambda _, p=params: modes(p))
+
+    def verify_callback(kind):
+        handler = io.StringIO() if kind == "writer" else lambda *_: None
+        with np.errstate(call=handler):
+            if kind == "nested":
+                with np.errstate(call=None):
+                    disabled = np.geterrcall() is None
+                return repr(disabled) + "/" + repr(np.geterrcall() is handler)
+            return repr(np.geterrcall() is handler)
+
+    for kind in ("callback", "writer", "nested"):
+        emit("fpstate", "geterrcall", kind, [], {"handler": kind}, "text", lambda _, k=kind: verify_callback(k))
+
+    def install_callback(ops):
+        with np.errstate(call=None, all="call"):
+            events = []
+            previous = np.seterrcall(lambda kind, flags: events.append(f"{kind}:{flags}"))
+            np.divide(*ops)
+            return repr(previous) + "/" + ",".join(events)
+
+    for name, dtype, numerator, denominator in (("divide", "float16", [1], [0]),
+                                                 ("invalid", "float32", [0], [0]),
+                                                 ("integer-promotion", "int32", [1, 0], [0, 0])):
+        args = [operand(np.asarray(value, dtype=dtype), "c")[1] for value in (numerator, denominator)]
+        emit("fpstate", "seterrcall", name, args, {}, "text", install_callback)
 def gen_ufunc_extrema_accumulate():
     def call(operands, fn, axis, dtype):
         return fn(operands[0], axis=axis, dtype=dtype, out=operands[1] if len(operands) > 1 else None)
@@ -2518,11 +2717,240 @@ def gen_ufunc_at():
     scalar = operand(np.array(3, dtype="int64"), "c")[1]
     for selection in ({"tuple": []}, True, False, "...", [0]):
         update(f"scalar:{selection}", scalar, rhs, selection)
+def gen_complex64_storage():
+    z = (np.arange(12, dtype=np.float32).reshape(3, 4) / 3).astype(np.complex64)
+    z.imag = np.array([0., -0., -3.5, np.inf], dtype=np.float32)
+    for layout, desc in kinds_of(z, ["c", "f", "c_offset", "permuted", "strided", "strided_neg", "readonly", "bcast", "empty_view"]):
+        for api, fn in [("real", np.real), ("imag", np.imag)]:
+            emit("complex64_storage", api, layout, [desc], {}, "array", lambda ops, fn=fn: fn(ops[0]))
+        cast_targets = ("complex128", "float32", "bool")
+        for dtype in cast_targets:
+            emit("complex64_storage", "astype", f"{layout}:to:{dtype}", [desc], {"dtype": dtype}, "array",
+                 lambda ops, dtype=dtype: ops[0].astype(dtype))
+    for dtype in ["float16", "float32", "float64", "int32", "complex128"]:
+        source = z.astype(dtype)
+        for layout, desc in kinds_of(source, ["c", "f", "strided_neg", "bcast"]):
+            emit("complex64_storage", "astype", f"{layout}:from:{dtype}", [desc], {"dtype": "complex64"}, "array",
+                 lambda ops: ops[0].astype("complex64"))
+
+
+def gen_complex64_arithmetic():
+    rng = np.random.default_rng(715)
+    z = np.array(rng.uniform(-1, 1, (2, 3, 5)) + 1j * rng.uniform(-1, 1, (2, 3, 5)), dtype="c8")
+    layouts = ["c", "f", "c_offset", "permuted", "strided", "strided_neg", "bcast", "empty_view"]
+    for layout, lhs in kinds_of(z, layouts):
+        for right in (z * np.complex64(.3-.2j), z.real, z.real.astype("f8"), np.array(2-1j, dtype="c8")):
+            rhs = operand(right, "c")[1]
+            for op in ("add", "subtract", "multiply", "divide"):
+                fn = getattr(np, op)
+                emit("complex64_arithmetic", op, f"{layout}:rhs:{right.dtype}:{right.ndim}", [lhs, rhs], {},
+                     "array", lambda ops, fn=fn: fn(*ops))
+    z = np.array([complex(.1, .2), complex(-.5, .8660253882408142), complex(-0., -0.), complex(np.inf, np.nan)],
+                 dtype="c8")
+    for layout, lhs in kinds_of(z, ["c", "strided", "strided_neg", "reversed"]):
+        emit("complex64_arithmetic", "abs", layout, [lhs], {}, "array", lambda ops: np.abs(ops[0]))
+def gen_temporal_ufuncs():
+    ticks = np.array([0, -(1 << 63), -17, 29, 60001, -86399999], dtype="int64").reshape(2, 3)
+    for layout, data in kinds_of(ticks, ["c", "f", "reversed", "strided", "strided_neg", "bcast", "empty"]):
+        for dtype in ("M8[2Y]", "M8[D]", "M8[ms]", "M8[as]", "m8[5s]"):
+            emit("temporal", "isnat", f"{layout}:{dtype}", [data], {"dtype": dtype}, "array",
+                 lambda ops, d=dtype: np.isnat(ops[0].view(d)))
+            if dtype[0] == "m":
+                continue
+            for unit, tz in ((None, "naive"), ("auto", "UTC"), ("s", "UTC"), ("D", "naive")):
+                def format_dates(ops, d=dtype, u=unit, z=tz):
+                    result = np.datetime_as_string(ops[0].view(d), unit=u, timezone=z)
+                    return result.dtype.str + ":" + "|".join(result.ravel(order="C").tolist())
+
+                emit("temporal", "datetime_as_string", f"{layout}:{dtype}:{unit}:{tz}", [data],
+                     {"dtype": dtype, "unit": unit, "tz": tz}, "text", format_dates)
+
+
+def gen_business_days():
+    dates = np.array([-1202, -31, 0, 31, 60, 19782, 19812, 19814, 20064, 20119, 23943, 65530],
+                     dtype="int64").reshape(3, 4)
+    ends = np.array([[-18461, 19620, 19813, 31]], dtype="int64")
+    offsets = np.array([-100000, -27, 0, 5, 72, 547, -2, 100000, 1, -7, 6, 8], dtype="int32").reshape(3, 4)
+    holidays = np.array([-(1 << 63), -12, 10, 31, 19788, 19812, 19813, 19815, 19813, 30001], dtype="int64")
+    boundaries = operand(ends, "c")[1]
+    offsets = operand(offsets, "strided_neg")[1]
+    for mask in ("1111100", "Sun Mon Tue Thu Sat", "0000010", "1111111", "0000000"):
+        for holiday_values in (holidays, np.empty(0, dtype="int64")):
+            hols = operand(holiday_values, "c")[1]
+            params = {"weekmask": mask}
+
+            def calendar(ops, week=mask):
+                cal = np.busdaycalendar(week, ops[0].view("M8[D]"))
+                return repr(cal.weekmask.tolist()) + "/" + repr(cal.holidays.view("i8").tolist())
+
+            emit("business_days", "busdaycalendar", f"{mask}:holidays={holiday_values.size}", [hols], params, "text", calendar)
+            if mask == "0000000":
+                continue
+            for layout, data in kinds_of(dates, ["c", "f", "reversed", "strided_neg", "bcast"]):
+                key = f"{layout}:{mask}:holidays={holiday_values.size}"
+                emit("business_days", "busday_count", key, [data, boundaries, hols], params, "array",
+                     lambda ops, week=mask: np.busday_count(ops[0].view("M8[D]"), ops[1].view("M8[D]"),
+                                                          weekmask=week, holidays=ops[2].view("M8[D]")))
+                for roll in ("following", "preceding", "modifiedfollowing", "modifiedpreceding", "nat", "raise"):
+                    emit("business_days", "busday_offset", f"{key}:{roll}", [data, offsets, hols],
+                         dict(params, roll=roll), "array",
+                         lambda ops, week=mask, roll=roll: np.busday_offset(ops[0].view("M8[D]"), ops[1], roll=roll,
+                                                                          weekmask=week, holidays=ops[2].view("M8[D]")).view("i8"))
+def gen_genfromtxt():
+    def call(name, lines, converter_cols=(), **kwargs):
+        def read(_):
+            options = dict(kwargs)
+            if isinstance(options.get("missing_values"), dict):
+                options["missing_values"] = {int(k): v for k, v in options["missing_values"].items()}
+            if isinstance(options.get("filling_values"), dict):
+                options["filling_values"] = {int(k): v for k, v in options["filling_values"].items()}
+            if converter_cols:
+                options["converters"] = {i: lambda s: float(s.removesuffix("%")) / 100 for i in converter_cols}
+            result = np.genfromtxt(lines, **options)
+            return (result.data, result.mask) if options.get("usemask") else result
+
+        params = dict(kwargs, lines=lines, converter_cols=converter_cols)
+        emit("genfromtxt", "genfromtxt", name, [], params, "tuple" if kwargs.get("usemask") else "array", read)
+
+    floats = ["# header", "1.5,,-0.0", "inf,NA,-inf", "0x20,1_000,2.5", "١.٥, 7,8"]
+    for dtype in ["float16", "float32", "float64"]:
+        for mask in (False, True):
+            for minrank in (0, 1, 2):
+                call(f"{dtype}:mask={mask}:ndmin={minrank}", floats, delimiter=",", dtype=dtype, ndmin=minrank,
+                     usemask=mask, missing_values="NA,1.5")
+                call(f"{dtype}:fill:mask={mask}:ndmin={minrank}", floats, delimiter=",", dtype=dtype, ndmin=minrank,
+                     usemask=mask, missing_values={"1": ["NA", "7"]}, filling_values={"0": -3, "1": 12})
+    for dtype in ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]:
+        call(dtype, ["12.7,,3", "4,?,9_0", "7,2,3"], delimiter=",", dtype=dtype, filling_values=0, usemask=True)
+        call(f"{dtype}:strict", ["1.7,,3"], delimiter=",", dtype=dtype, loose=False, filling_values=0)
+    call("boolean", ["True,false,", "fAlSe, true,1"], delimiter=",", dtype="bool", usemask=True)
+    call("boolean:strict", ["True,false,", "fAlSe, true,1"], delimiter=",", dtype="bool", loose=False)
+    call("boolean:strip", ["True,false,", "fAlSe, true,True"], delimiter=",", dtype="bool", autostrip=True, usemask=True)
+    call("complex", ["(1+2j),-j", "1E-3+3J,?", "inf,1_1j"], delimiter=",", dtype="complex128", usemask=True, missing_values="?")
+    for name, lines in [("bool", ["true,","false,"]), ("int", [",1",",2"]),
+                        ("floating", ["1.2,","2.4,"]), ("float-promotion", ["1,-1","2.5,3.4"]),
+                        ("complex", ["1j,2j","3j,4j"])]:
+        call(f"infer:{name}", lines, dtype=None, delimiter=",", usemask=True)
+    for lines in ([], ["1"], ["1,2"], ["1", "2"]):
+        for minrank in (0, 1, 2):
+            for unpack in (False, True):
+                call(f"shape:{len(lines)}:{max(map(len, lines), default=0)}:{minrank}:{unpack}",
+                     lines, delimiter=",", ndmin=minrank, usemask=True, unpack=unpack)
+    call("select", ["1,2,3", "4,5,6", "7,8,9"], delimiter=",", usecols=[-1, 0, 0], usemask=True, unpack=True)
+    call("select:int", ["1,2,3", "4,5,6", "7,8,9"], delimiter=",", usecols=-2)
+    call("select:error", ["1,2,3", "4", "7,8,9"], delimiter=",", usecols=[1])
+    call("select:skip", ["1,2,3", "4", "7,8,9"], delimiter=",", usecols=[1], invalid_raise=False)
+    call("fixed", ["001002003", "010020030"], delimiter=3)
+    call("variable", ["123456", "987654", "133"], delimiter=[1, 2, 3], usemask=True)
+    call("tokens", [" # ignored", "1::2::3 %% comment", "4::  ::6"], delimiter="::", comments="%%",
+         usemask=True, skip_header=1)
+    call("whitespace", ["\t1\u001c2 3\n", "4 \t5 6"], usemask=True)
+    call("footer", ["ignore", "1,2", "# line", "3,4", "5"], delimiter=",", skip_header=1, skip_footer=1)
+    call("header", ["ignore", "ignore", "# line", "1,2", "3", "4,5"], delimiter=",", skip_header=2)
+    call("limits", ["1,2", "# line", "3,4", "5"], delimiter=",", max_rows=2)
+    call("limits:conflict", ["1,2"], delimiter=",", max_rows=2, skip_footer=1)
+    call("limits:zero", ["1,2"], delimiter=",", max_rows=0)
+    call("strict-order", ["1,unknown", "unknown,2"], delimiter=",", loose=False)
+    call("shape-before-strict", ["1,?", "2,3,4"], delimiter=",", loose=False)
+    call("converted", ["25%,1,75%", "50%,2,--"], converter_cols=(2, 0), delimiter=",",
+         filling_values={2: 0.25}, missing_values="--", usemask=True)
+    call("converted:footer", ["25%,1,75%", "50%,2,--", "200%,3,--"], converter_cols=(2, 0),
+         delimiter=",", missing_values="--", usemask=True, skip_footer=1)
+
+
+def gen_record_io():
+    from numpy.lib.format import dtype_to_descr
+
+    def record_text(result):
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    integers = np.array([[1, -5, 3], [9, -2, 0]], dtype="int16")
+    decimals = np.array([[1.25, -3.5, 0], [-0., 1.5, np.inf]], dtype="float64")
+    for layout, left in kinds_of(integers, ["c", "f", "reversed", "strided_neg", "bcast", "empty"]):
+        right = operand(decimals, layout)[1]
+        for formats in (None, "i4,f4", "i2,>f8", "f8,f8"):
+            emit("records", "rec.fromarrays", f"{layout}:{formats}", [left, right],
+                 {"formats": formats, "names": "quantity, rate"}, "text",
+                 lambda ops, f=formats: record_text(np.rec.fromarrays(ops, formats=f, names="quantity, rate")))
+
+    for left_type, right_type in (("int32", "float32"), ("bool", "float16"), ("uint8", "complex128")):
+        left = operand(integers.astype(left_type), "c")[1]
+        right = operand(decimals.astype(right_type), "reversed")[1]
+        emit("records", "rec.fromarrays", f"{left_type}:{right_type}", [left, right],
+             {"formats": None, "names": "quantity, rate"}, "text",
+             lambda ops: record_text(np.rec.fromarrays(ops, names="quantity, rate")))
+
+    for name, text, regexp, dtype, binary in (
+        ("mixed", "bad\n10 2.25\n-5 -1.5\n", r"(-?\d+)\s+(-?\d+\.\d+)", "i4,>f8", False),
+        ("one capture", "abc 18def 42", r"(\d+)", ">i4,", False),
+        ("whole match", "abc -8def 42", r"-?\d+", "i4,", False),
+        ("regroup bytes", "a b c d", r"(\w)", "S1,S1", False),
+        ("binary", "9 é", r"(\d+) (.)", "i2,S1", True),
+        ("empty", "not a row", r"(\d+) (\d+)", "i4,", False),
+        ("field mismatch", "1 2", r"(\d+) (\d+)", "i4,", False),
+        ("scalar dtype", "1 2", r"(\d+) (\d+)", "i4", False),
+    ):
+        def fromregex(_, text=text, regexp=regexp, dtype=dtype, binary=binary):
+            file = io.BytesIO(text.encode("latin-1")) if binary else io.StringIO(text)
+            return record_text(np.fromregex(file, regexp, dtype))
+
+        emit("records", "fromregex", name, [], {"text": text, "regexp": regexp, "dtype": dtype, "binary": binary}, "text", fromregex)
+
+
+def gen_genfromtxt_records():
+    from numpy.lib.format import dtype_to_descr
+    from numpy.ma import MaskedArray
+
+    def describe(result):
+        if isinstance(result, list):
+            return ";".join(describe(column) for column in result)
+        if isinstance(result, MaskedArray):
+            return describe(result.data) + "/" + describe(result.mask)
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    def call(name, lines, **kwargs):
+        params = dict(kwargs, lines=lines, converter_cols=(), delimiter=",")
+        emit("records", "genfromtxt.records", name, [], params, "text",
+             lambda _: describe(np.genfromtxt(lines, delimiter=",", **kwargs)))
+
+    lines = ["# A Name,Values,flag", "12,1.5,True", "9,,False"]
+    for ndmin in (0, 1, 2):
+        for usemask in (False, True):
+            call(f"header:{ndmin}:mask={usemask}", lines, dtype=None, names=True, ndmin=ndmin, usemask=usemask)
+            call(f"packed:{ndmin}:mask={usemask}", ["1,2.5", "3,4.0"], dtype="i1,>f8", ndmin=ndmin, usemask=usemask)
+            call(f"unpack:{ndmin}:mask={usemask}", lines, dtype=None, names=True, ndmin=ndmin, usemask=usemask, unpack=True)
+            call(f"single:{ndmin}:mask={usemask}", ["value", "12"], dtype=None, names=True, ndmin=ndmin, usemask=usemask, unpack=True)
+
+    call("fill:selected", ["id,cost,name", "12,1.5,abc", "9,,aa"], dtype=None, names=True,
+         usecols=["name", "cost"], usemask=True, filling_values={"cost": -1})
+    call("names:cleanup", ["1,2.5,9,abc", "2,3.5,8,de"], dtype=None, names=["i d", "co!st", "file", "FiLe"],
+         case_sensitive="lower", excludelist=["cost"], replace_space="_")
+    call("inferred", ["3,4.3,a", "-2,-0.2,abc"], dtype=None)
+    call("header-only", ["id,score"], dtype=None, names=True, usemask=True)
+    call("no-header", [], dtype=None, names=True)
+    call("short-names", ["1,2", "3,4"], dtype=None, names=["one"])
+    call("partial-dtype-names", ["1,x", "2,y"], dtype="i4,f8", names=["one"])
+    call("keep-descriptor-order", ["1,2", "3,4"], dtype="i4,f8", names=["a", "b"], usecols=["b", "a"])
+    call("legacy-bytes", ["1,é,a", "2,a,b"], dtype=None, encoding="bytes")
+    call("legacy-unicode", ["1,é,μ", "2,a,b"], dtype=None, encoding="bytes")
+    call("empty-typed", [], dtype="f8", names=["a", "b"], usemask=True)
+    call("reserved-name", ["1,2,3"], dtype=None, names=["", "f0", "c"])
+    call("duplicate-name", ["1,2,3"], dtype=None, names=["x", "x", "x_1"])
+    call("typed-duplicate-name", ["1,2,3"], dtype="f8", names=["x", "x", "x_1"])
+    call("opaque-field", ["abc,1", "é,2"], dtype="V4,i1")
+    call("header-multiple-comments", ["prefix # heading,value # tail,end", "1,2,3"], dtype=None, names=True)
+    call("default-format-existing", ["1,2"], dtype="i4,f8", defaultfmt="col_%02d")
+    call("default-format-explicit", ["1,abc"], dtype=None, names=["", "word"], defaultfmt="col_%02d")
+    call("typed-short-names", ["1,2,3"], dtype="f8", names=["a", "b"])
+    call("typed-long-names", ["1,2,3"], dtype="f8", names=["a", "b", "c", "d"])
 
 
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at]
+            gen_batch7, gen_scalar_numeric, gen_dlpack, gen_floating_point_errors, gen_floating_point_domains,
+            gen_floating_point_config, gen_ufunc_extrema_accumulate, gen_ufunc_add_reduceat, gen_ufunc_at,
+            gen_complex64_storage, gen_complex64_arithmetic, gen_temporal_ufuncs, gen_business_days,
+            gen_genfromtxt, gen_record_io, gen_genfromtxt_records]
 
 
 def write_jsonl(path, cases):

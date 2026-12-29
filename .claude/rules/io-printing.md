@@ -38,24 +38,24 @@ lifts it.
   dtype, byte order kept; `'|O'` for a StringDType), `descr_to_dtype(descr)` (`np.dtype(descr)`, NumPy's statement for
   a string), `drop_metadata`, `header_data_from_array_1_0` (an `IDictionary` with a copied `long[]` shape),
   `write_array_header_1_0` / `_2_0`, `read_array_header_1_0` / `_2_0` (`(long[] shape, bool fortran_order, DType
-  dtype)`, the header's own descriptor), `write_array` / `read_array` (`np.save` / `np.load`'s bytes) and the constants
-  (`ARRAY_ALIGN`, `BUFFER_SIZE`, `MAGIC_LEN`, `MAGIC_PREFIX`, `GROWTH_AXIS_MAX_DIGITS`, `EXPECTED_KEYS`). NumPy's
-  ValueErrors are `ValueError` with NumPy's texts (`Header length 80069 too big for version=(1, 0)` included). Not
-  offered: `open_memmap` (no `np.memmap`) and `isfileobj` (a CPython file-object test).
+  dtype)`, the header's own descriptor), `write_array` / `read_array` (`np.save` / `np.load`'s bytes), `open_memmap`,
+  and the constants (`ARRAY_ALIGN`, `BUFFER_SIZE`, `MAGIC_LEN`, `MAGIC_PREFIX`, `GROWTH_AXIS_MAX_DIGITS`,
+  `EXPECTED_KEYS`). NumPy's ValueErrors are `ValueError` with NumPy's texts (`Header length 80069 too big for
+  version=(1, 0)` included). `isfileobj` is specific to CPython's file objects.
 
 | Dtype | Maps to | Notes |
 |-------|---------|-------|
 | Boolean/SByte/Byte | `\|b1` / `\|i1` / `\|u1` | single-byte types take the `\|` prefix, never `<` |
 | Int16…UInt64, Half, Single, Double | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | direct |
-| Complex | `<c16` | `<c8` widens to `Complex` on read |
+| Complex64 | `<c8` | Two float32 components, each swapped independently for big-endian input |
+| Complex | `<c16` | Two float64 components |
+| datetime64 / timedelta64 | `<M8[unit]` / `<m8[unit]` | Eight-byte counts and NaT. Native files can be mapped, and loading a big-endian file swaps each cell. |
 | `S` / `U` (fixed width) | `\|S<n>` / `<U<n>` | byte for byte, mmap too; a `>U` file swaps per 4-byte code point |
 | `StringDType` (`T`) | `\|O` + NumPy's pickle | below |
 | Char | `<U1` | WRITES `<U1` (2-byte UTF-16 widened to 4-byte UCS-4; non-BMP rejected); a `<U1` file reads back as a `U1` string array |
 | Decimal | — | `NotSupportedException`: no NumPy dtype (cast to Double) |
 
-- Object arrays (but a `T` array's pickle), structured/subarray dtypes, `datetime64`/`timedelta64`, `|V`, `<f16` and
-  `<c32` are parsed, then rejected with a precise message; the zero-width `<U0`/`|S0`/`|V0` are valid NumPy dtypes and
-  report "unsupported", never "invalid descriptor".
+- Fixed-width records and opaque void descriptors round-trip. Object arrays other than a `T` array's pickle, subarray dtypes, and unsupported extended precision are rejected. Zero-width `<U0` and `|S0` parse as NumPy descriptors before the unsupported-storage check.
 - `.npy` / `.npz` hold a `T` array as NumPy's pickle: NumPy writes the header `'descr': '|O'` and
   `pickle.dump(array, protocol=4)`, and `IO/NpyPickle.cs` writes the same bytes and reads them back, for a `T` array ONLY
   (NumSharp has no general unpickler).
@@ -83,16 +83,19 @@ lifts it.
     protocols 2–5 and an F source, `tnpz`), `IO/NpyOracleStringDTypeTests.cs`, `IO/NpyStringDTypePickleTests.cs`
     (several pickles in one stream, hostile lengths, the memo, refusals), and the reverse gate
     `test/oracle/verify_npy_interop.py` (NumPy reads `T` files and an `.npz` member NumSharp wrote).
-- `mmap_mode` (`NpyFormat.OpenMemmap`, a port of NumPy's `open_memmap` + `numpy.memmap`): `np.load(path, mmap_mode=…)`
-  returns an `NDArray` over a `MemoryMappedFile` view, zero-copy, the mapping released with the array and its views on
-  dispose/GC. As NumPy behaves through `np.load`: `r`/`readonly` → a read-only view; `r+` → read-write (flushes to disk);
+- `np.memmap` maps raw file data and normalizes the four mode aliases. `np.lib.format.open_memmap` reads a `.npy` header
+  or creates it in `w+` mode. Both return `NDMemmap`, with `flush()`, `filename`, `mode` and byte `offset`. Basic slices,
+  transposes, axis swaps, reshapes, ravels and dtype views keep `flush()` when they share mapped elements. Raw maps and
+  `.npy` maps use the same bounded accessor (`IO/NpyFormat.MemoryMapping.cs`). `np.load(path, mmap_mode=…)` returns
+  an `NDMemmap` through its array route.
+  As NumPy behaves through `np.load`: `r`/`readonly` → a read-only view; `r+` → read-write (flushes to disk);
   `c` → copy-on-write (not flushed). The other four documented spellings validate but fail downstream as in NumPy:
   `w+` → `TypeError "object of type 'NoneType' has no len()"`, `write`/`copyonwrite`/`readwrite` → `ValueError "invalid
   mode: '<mode>b'"` (they contain the letter w, so `open_memmap` misroutes them into its create branch; NumSharp does not
   truncate the file as NumPy's `w+` does). Validation happens only on the `.npy` branch: an `.npz` ignores `mmap_mode`
   (even an invalid value). mmap needs a real path: a stream / `byte[]` npy raises `ValueError "…Memmap cannot use existing
-  file handles"`. Big-endian and `<c8` files are refused (`NotSupportedException`): NumSharp byte-swaps / widens them on
-  read and cannot present them as a zero-copy view; an object (`T` pickle) file is NumPy's `ValueError "Array can't be
+  file handles"`. Big-endian files are refused (`NotSupportedException`): NumSharp byte-swaps them on read. Native
+  `<c8` maps directly to complex64 storage. An object (`T` pickle) file is NumPy's `ValueError "Array can't be
   memory-mapped: Python objects in dtype."`. Tests: `IO/NpyMemmapTests.cs`.
 - Every file NumSharp opens by path is shared as Python's `open()` shares it on Windows (`FILE_SHARE_READ |
   FILE_SHARE_WRITE`, .NET's `FileShare.ReadWrite`), through `IO/NDFileShare.cs` (`OpenRead`, `Create`, `Open`): the
