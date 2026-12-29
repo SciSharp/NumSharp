@@ -675,6 +675,23 @@ namespace NumSharp.Tests.Fuzz
                 using (np.printoptions(precision: 4))
                     return f.M.ToString();
             });
+            E(l, "np.genfromtxt", "pooled float data and mask", _ =>
+            {
+                NDMaskedArray result = (NDMaskedArray)np.genfromtxt(new[] { "1,", ",3", "4,5" },
+                    delimiter: ",", filling_values: 0, usemask: true, unpack: true);
+                return new[] { result._data, result._mask };
+            });
+            E(l, "np.genfromtxt", "strict parse error releases partial data", _ =>
+            {
+                try
+                {
+                    return np.genfromtxt(new[] { "1,2", "3,bad" }, delimiter: ",", loose: false, usemask: true);
+                }
+                catch (ValueError)
+                {
+                    return null;
+                }
+            });
             E(l, "np.roots", "quadratic", f => np.roots(f.V3), backend: true);
             E(l, "np.save", "to bytes", f => np.save(f.M));
             E(l, "np.save", "to stream", f =>

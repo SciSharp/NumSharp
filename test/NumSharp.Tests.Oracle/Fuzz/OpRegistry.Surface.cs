@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using NumSharp;
+using NumSharp.IO;
 
 namespace NumSharp.Tests.Fuzz
 {
@@ -46,6 +47,8 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "genfromtxt":
+                    return (NDArray)SurfaceGenFromTxt(p, false);
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -211,6 +214,11 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "genfromtxt":
+                {
+                    NDMaskedArray masked = (NDMaskedArray)SurfaceGenFromTxt(p, true);
+                    return new[] { masked._data, masked._mask };
+                }
                 case "histogram":
                 {
                     var r = Histogram(p, ops);
@@ -258,6 +266,25 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "rec.fromarrays":
+                {
+                    using NDRecArray records = np.rec.fromarrays(ops, formats: SurfNullableStr(p, "formats"), names: SurfStr(p, "names"));
+                    return PackedRecordText(records);
+                }
+                case "fromregex":
+                {
+                    string text = SurfStr(p, "text");
+                    using TextReader reader = new StringReader(text);
+                    using Stream stream = p["binary"].GetBoolean() ? new MemoryStream(Encoding.Latin1.GetBytes(text)) : null;
+                    using NDArray records = np.fromregex((object)stream ?? reader, SurfStr(p, "regexp"), np.dtype(SurfStr(p, "dtype")));
+                    return PackedRecordText(records);
+                }
+                case "genfromtxt.records":
+                {
+                    bool mask = p.TryGetValue("usemask", out JsonElement option) && option.GetBoolean();
+                    object result = SurfaceGenFromTxt(p, mask);
+                    return LoadedRecordText(result);
+                }
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),
@@ -331,6 +358,27 @@ namespace NumSharp.Tests.Fuzz
             if (TrySurfaceObjectText(op, p, ops, out var objectText))
                 return objectText;
             throw new NotSupportedException($"text op '{op}' is not registered in OpRegistry");
+        }
+
+        private static string LoadedRecordText(object result)
+        {
+            switch (result)
+            {
+                case NDMaskedArray masked:
+                    using (NDArray values = masked._data)
+                    using (NDArray mask = masked._mask)
+                        return PackedRecordText(values) + "/" + PackedRecordText(mask);
+                case NDArray data:
+                    using (data)
+                        return PackedRecordText(data);
+                case Array columns:
+                    List<string> rendered = new(columns.Length);
+                    foreach (object column in columns)
+                        rendered.Add(LoadedRecordText(column));
+                    return string.Join(";", rendered);
+                default:
+                    throw new InvalidOperationException("Unexpected result from genfromtxt.");
+            }
         }
 
         // ---- dtype results ----------------------------------------------------------------------------------------
@@ -895,7 +943,58 @@ namespace NumSharp.Tests.Fuzz
         private static string SurfNullableStr(IReadOnlyDictionary<string, JsonElement> p, string key)
             => p.TryGetValue(key, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() : null;
 
+        private static object SurfaceGenFromTxt(IReadOnlyDictionary<string, JsonElement> p, bool useMask)
+        {
+            object delimiter = p.TryGetValue("delimiter", out JsonElement sep) && sep.ValueKind == JsonValueKind.Array
+                ? ParseIntArray(sep) : Value("delimiter");
+            object usecols = Value("usecols");
+            Dictionary<int, Func<string, object>> converters = new Dictionary<int, Func<string, object>>();
+            foreach (JsonElement column in p["converter_cols"].EnumerateArray())
+            {
+                converters.Add(column.GetInt32(), text =>
+                {
+                    if (double.TryParse(text.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                        return parsed / 100;
+                    throw new ValueError("invalid percentage");
+                });
+            }
+            string[] lines = p["lines"].EnumerateArray().Select(line => line.GetString()).ToArray();
+            return np.genfromtxt(lines, dtype: p.ContainsKey("dtype") ? Value("dtype") : "float64",
+                comments: p.ContainsKey("comments") ? (string)Value("comments") : "#",
+                delimiter: delimiter, skip_header: (int?)Value("skip_header") ?? 0,
+                skip_footer: (int?)Value("skip_footer") ?? 0, converters: converters, missing_values: Value("missing_values"),
+                filling_values: Value("filling_values"), usecols: usecols, names: StringList("names"),
+                excludelist: StringList("excludelist"), deletechars: (string)Value("deletechars"),
+                replace_space: (string)Value("replace_space") ?? "_", defaultfmt: (string)Value("defaultfmt") ?? "f%i",
+                case_sensitive: Value("case_sensitive"), autostrip: (bool?)Value("autostrip") ?? false,
+                unpack: (bool?)Value("unpack") ?? false, usemask: useMask, loose: (bool?)Value("loose") ?? true,
+                invalid_raise: (bool?)Value("invalid_raise") ?? true, max_rows: (int?)Value("max_rows"),
+                encoding: (string)Value("encoding"), ndmin: (int?)Value("ndmin") ?? 0);
+
+            object Value(string key) => p.TryGetValue(key, out JsonElement value) ? ConvertValue(value) : null;
+            object StringList(string key) => p.TryGetValue(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
+                ? value.EnumerateArray().Select(item => item.GetString()).ToArray() : Value(key);
+
+            static object ConvertValue(JsonElement value) => value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.False => false,
+                JsonValueKind.True => true,
+                JsonValueKind.Number => value.TryGetInt32(out int whole) ? (object)whole : value.GetDouble(),
+                JsonValueKind.Array => value.EnumerateArray().Select(ConvertValue).ToArray(),
+                JsonValueKind.Object => value.EnumerateObject().ToDictionary(
+                    pair => int.TryParse(pair.Name, CultureInfo.InvariantCulture, out int index)
+                        ? (object)index : pair.Name, pair => ConvertValue(pair.Value)),
+                _ => throw new NotSupportedException("Unknown genfromtxt oracle argument.")
+            };
+        }
+
         /// <summary>An optional dtype param (absent or null → null, NumPy's <c>dtype=None</c>).</summary>
+        private static string PackedRecordText(NDArray records)
+            => PyLiteral.Repr(np.lib.format.dtype_to_descr(records.dtype)) + ":" + PyRepr(records.shape)
+                + ":" + Convert.ToHexString(records.tobytes()).ToLowerInvariant();
+
         private static DType SurfDType(IReadOnlyDictionary<string, JsonElement> p, string key)
         {
             string s = SurfNullableStr(p, key);

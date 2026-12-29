@@ -84,6 +84,8 @@ namespace NumSharp
             {
                 if (key is null)
                     throw new ArgumentNullException(nameof(key));
+                if (TryReadRecordIndex(key, out NDArray records))
+                    return records;
                 // gentype_subscript: a NumPy scalar is indexed as the 0-d ARRAY of its value (PyArray_FromScalar), for
                 // every key, basic or advanced: a view of it (s[...], s[None]) is a writeable ndarray over a copy, never a
                 // view of the immutable scalar, and a key the 0-d array rejects raises NumPy's scalar text. Read-only is
@@ -93,7 +95,7 @@ namespace NumSharp
                 if (IsScalarSubscript)
                     return ScalarSubscript(key);
                 // The old this[string] / this[params Slice[]] body: one view of the storage, no index normalization.
-                if (TryBasicIndex(key, out Slice[] slices))
+                if (TryIndexSlices(key, out Slice[] slices))
                 {
                     // NumPy's array_subscript: an integer for every dimension (and () of a 0-d array) is an ITEM -
                     // array_item / PyArray_Scalar, NumPy's scalar: a read-only copy of the element, never a view that
@@ -117,7 +119,9 @@ namespace NumSharp
                 ThrowIfNotWriteable();
                 if (key is null)
                     throw new ArgumentNullException(nameof(key));
-                if (TryBasicIndex(key, out Slice[] slices))
+                if (TrySetRecordIndex(key, value))
+                    return;
+                if (TryIndexSlices(key, out Slice[] slices))
                 {
                     AssignThroughView(Storage.GetView(slices), value, IsItemIndex(slices));
                     return;

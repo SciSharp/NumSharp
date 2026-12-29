@@ -15,7 +15,7 @@ Casting/Implicit/NDArray.Explicit.ManagedLists.cs	2	0	# stays (C) CLR List<T> ca
 Casting/Implicit/NDArray.Explicit.SpanViews.cs	0	1	# stays (C) a Span<T> or Memory<T> alias requires an exact match to the CLR element type
 Casting/Implicit/NDArray.Implicit.ValueTypes.cs	6	8	# stays (C) scalar CLR casts check integer ranges and complex truth or refusals (QA-42) and parse decimal directly from either text representation
 Casting/NDArray.ToString.cs	0	1	# stays (C): NumSharp's char dtype prints as text (no NumPy dtype)
-Creation/np.dtype.cs	0	3	# stays (D): np.dtype is the dtype layer's own parser (PyArray_DescrConverter), its None arm included (np.dtype(None) is float64)
+Creation/np.dtype.cs	0	2	# stays (D): np.dtype is the dtype layer's own parser (PyArray_DescrConverter), its None arm included (np.dtype(None) is float64)
 Creation/np.dtype.commastring.cs	1	0	# stays (D): the comma-string parser is np.dtype's (_convert_from_tuple / arraydescr_new_from_subarray); the text line is NumPy 2.5's StringDType sub-array refusal, NumPy's NPY_DT_has_finalize test of the base's DType class (finalize_descr is an unported slot, so the class test stands for it)
 DTypes/np.dtypes.cs	2	0	# stays (D): the np.dtypes module names the S and U classes
 Indexing/np.ndenumerate.cs	0	1	# stays (C): ndenumerate<T>'s C# element-type check

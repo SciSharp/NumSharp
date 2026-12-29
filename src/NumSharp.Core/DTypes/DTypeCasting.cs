@@ -47,8 +47,14 @@ namespace NumSharp
             if (to != null)
                 toMeta = to.Meta;
             if (toMeta == null) throw new ArgumentNullException(nameof(toMeta));
-
             viewOffset = ArrayMethod.NoView;
+            if (from.Meta is VoidDTypeMeta || toMeta is VoidDTypeMeta)
+            {
+                if (from != to)
+                    return null;
+                viewOffset = 0;
+                return NPY_CASTING.NPY_NO_CASTING;
+            }
             var impl = from.Meta.GetCastingImpl(toMeta);
             if (impl == null)
                 return null;
@@ -172,6 +178,8 @@ namespace NumSharp
             if (to != null)
                 toMeta = to.Meta;
             if (toMeta == null) throw new ArgumentNullException(nameof(toMeta));
+            if (from.Meta is VoidDTypeMeta || toMeta is VoidDTypeMeta)
+                return GetCastInfo(from, to, toMeta, out _).HasValue;
 
             var impl = from.Meta.GetCastingImpl(toMeta);
             if (impl == null)

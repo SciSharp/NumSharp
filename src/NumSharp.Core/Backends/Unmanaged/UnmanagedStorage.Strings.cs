@@ -132,7 +132,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="address">The destination; it must hold <c>Count * DTypeSize</c> bytes.</param>
         /// <exception cref="ArgumentNullException"><paramref name="address"/> is null.</exception>
-        private unsafe void CopyStringBytesTo(void* address)
+        internal unsafe void CopyDescriptorBytesTo(void* address)
         {
             if (address == null)
                 throw new ArgumentNullException(nameof(address));
@@ -395,6 +395,8 @@ namespace NumSharp.Backends
         /// <returns>The new slice.</returns>
         private IArraySlice AllocateLike(long count, bool fillZeros)
         {
+            if (_typecode == NPTypeCode.Void)
+                return VoidArraySlice.Allocate(Descr, count, fillZeros);
             if (_typecode != NPTypeCode.String)
                 return ArraySlice.Allocate(_typecode, count, fillZeros);
             if (InternalArray is VStringArraySlice vstrings)
@@ -468,23 +470,29 @@ namespace NumSharp.Backends
                 throw new ArgumentNullException(nameof(descr));
             var meta = descr.Meta;
             bool toString = meta is StringDTypeMeta;
+            bool toVoid = meta is VoidDTypeMeta;
+            int oldSize = DTypeSize;
+            if (toVoid && descr.RecordLayout is null && descr.itemsize == 0 && oldSize != 0)
+            {
+                DType sized = DTypeRegistry.Void.Descr(oldSize);
+                descr = descr.metadata is null ? sized : sized.WithMetadata(descr.metadata);
+            }
             var code = toString ? NPTypeCode.String : descr.GetTypeCode(); // a descriptor-only class raises "no storage yet"
             // NumPy views in any byte order and validates only the sizes (array_descr_set), so a non-native descriptor is
             // refused AFTER those checks: arange(3, '<i4').view('>i8') stays NumPy's ValueError, arange(4, '<i4').view('>i8')
             // (a view NumPy builds, byte-swapped) is the refusal. The same-lane shortcut is native-only for that reason.
-            bool nonNative = !descr.isnative;
-            if (!nonNative && (toString ? descr.Equals(Descr) : code == _typecode))
+            bool nonNative = !toVoid && !descr.isnative;
+            if (!nonNative && (toVoid ? ReferenceEquals(descr, Descr) : toString ? descr.Equals(Descr) : code == _typecode))
                 return Alias();
 
-            int oldSize = DTypeSize;
-            int newSize = toString ? (int)descr.itemsize : code.SizeOf();
+            int newSize = toString || toVoid ? descr.itemsize : code.SizeOf();
             Shape shape;
             long count;
             if (newSize == oldSize)
             {
                 // A pure retag: every axis, stride and offset stays (same element size, so the units do not change).
                 shape = _shape;
-                count = InternalArray.BytesLength / newSize;
+                count = newSize == 0 ? InternalArray.Count : InternalArray.BytesLength / newSize;
             }
             else
             {
@@ -506,17 +514,20 @@ namespace NumSharp.Backends
 
             // The alias counts its references on THIS storage's block (WrapShared): disposing the owner while the view
             // lives does not free the buffer under it.
-            IArraySlice slice = toString
-                ? new StringArraySlice(ArraySlice.WrapShared<byte>(InternalArray.Address, count * newSize, InternalArray), descr)
-                : ArraySlice.WrapShared(code, InternalArray.Address, count, InternalArray);
+            IArraySlice slice = toVoid
+                ? new VoidArraySlice(ArraySlice.WrapShared<byte>(InternalArray.Address, count * newSize, InternalArray), descr, count)
+                : toString ? new StringArraySlice(ArraySlice.WrapShared<byte>(InternalArray.Address, count * newSize, InternalArray), descr)
+                    : ArraySlice.WrapShared(code, InternalArray.Address, count, InternalArray);
 
             var r = new UnmanagedStorage();
             r._shape = shape;
             r._typecode = code;
             r._dtype = code.AsType();
             r.SetInternalArray(slice);
+            r.SetLaneDescr(descr);
             r.Count = shape.size;
             r._baseStorage = _baseStorage ?? this;
+            r.WriteProtected = WriteProtected;
             r.OnReshaped(); // a view never owns its buffer (NumPy: base != NULL ⟹ !OWNDATA)
             r.Engine = Engine;
             return r;

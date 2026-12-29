@@ -580,6 +580,8 @@ namespace NumSharp.Tests.Fuzz
                     if (OracleSurfaceCoverageTests.MaAliases.TryGetValue(m.Name, out var maTarget) && Has(maTarget))
                         return "corpus: ma alias";
                     return null;
+                case "np.rec":
+                    return Has("rec." + m.Name) ? "corpus: rec" : null;
                 case "np.emath":
                     return Has("emath." + m.Name) ? "corpus: emath" : null;
                 // numpy.polynomial submodules: module-qualified corpus keys ("chebyshev.chebval", plan D5) —

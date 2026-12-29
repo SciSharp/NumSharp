@@ -147,10 +147,10 @@ A port of `_convert_from_str`:
 - a comma string (a top-level comma, a leading digit or a leading `()`) is NumPy's `_commastring` +
   `_convert_from_tuple` / `_convert_from_list` (`Creation/np.dtype.commastring.cs`): `(type, ())` is the type itself
   (`'()f8'` is the float64 singleton), a count sizes an unsized class (`'5U'` is a fresh `<U5`, `'2>U'` `>U2`, `'0U'` a
-  fresh `U0`), any other count is a sub-array and several fields a structured dtype, both `NotSupportedException`
-  `NumPy dtype '3f8' (a sub-array dtype) is not supported by NumSharp`. NumPy's errors keep their type, text and ORDER:
+  fresh `U0`). Several fields produce a packed structured descriptor. A nontrivial field subshape raises
+  `NotSupportedException` with `NumPy dtype '3f8' (a sub-array dtype) is not supported by NumSharp`. NumPy's errors keep their type, text and ORDER:
   every field is split and literal-evaluated before any converts, fields convert left to right, and a NumSharp-limit
-  refusal inside (`'F'`, `'O8'`, `'V'`) is deferred, carrying NumPy's item size in `Exception.Data`
+  refusal inside (`'F'`, `'O8'`) is deferred, carrying NumPy's item size in `Exception.Data`
   (`NumPyOnlyDType`), so `'F,xyz'` is the TypeError for `'xyz'` and `'300000000F'` the byte-size ValueError. The repeat
   group's `ast.literal_eval` is a decision model of CPython 3.12's two parser passes (tokenizer errors first; the
   "Perhaps you forgot a comma?" hint only inside `(`, and `'(' was never closed` when the second number ends the
@@ -175,9 +175,9 @@ A port of `_convert_from_str`:
   `'>d'`); `'str'` is `<U0`, `'bytes'` / `'bytes_'` / `'a'` the bytes class, `'cdouble'` complex128.
 - A string NumPy rejects raises NumPy's `TypeError`: `data type %R not understood` / `Alias %R was removed in NumPy 2.0.
   Use a name without a digit at the end.`, quoted by Python's `repr` (`data type "a'b" not understood`). A valid NumPy
-  dtype of a class NumSharp lacks (complex64 / `F` / `csingle`, `V` / `void`, `O` / `object` / `O4` / `O8`, and the C
+  dtype of a class NumSharp lacks (complex64 / `F` / `csingle`, `O` / `object` / `O4` / `O8`, and the C
   long double width where it is not 8 bytes, `DTypeRegistry.CLongDoubleSize`: `f16` / `c32` / `float128` /
-  `complex256` on 64-bit Linux, a sub-array or structured comma string) is a `NotSupportedException` "is not supported
+  `complex256` on 64-bit Linux, a sub-array dtype) is a `NotSupportedException` "is not supported
   by NumSharp", raised only where NumPy returns a dtype. `np.can_cast(str, …)`
   replaces a FROM string's parse error with NumPy's `did not understand one of the types; 'None' not accepted`. The 24
   C# spellings (`Int32`, `Single`, `Decimal`, …) are NumSharp's superset, asserted refused by NumPy.
@@ -304,7 +304,7 @@ prefix (`GetCastingImpl`, `DTypePromotion.CommonDType`). PascalCase members (`Na
   each model are compared like every other class. Exemptions are listed with reasons and retire themselves (each must
   stay absent or divergent): the dunders C# has no use for (`__bool__`, pickle, typing, `__mul__`/`__rmul__`
   sub-arrays), the unported slots (`setitem`, `getitem`, `finalize_descr`, `get_constant`, ArrFuncs,
-  `sort_meth`/`argsort_meth`), the absent classes (`Complex64DType`, `ObjectDType`, `VoidDType`), the long-double pair
+  `sort_meth`/`argsort_meth`), the absent classes (`Complex64DType`, `ObjectDType`), the long-double pair
   where Linux NumPy's is the 16-byte x87 type (`LongDoubleClasses`: the attributes compared where NumPy's size equals
   NumSharp's, `num` and `char` always), the datetime `type`, and the asymmetric `M8[1000ms] == M8[s]` (trap 4).
 

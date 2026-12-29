@@ -25,6 +25,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Unmanaged;
 using NumSharp.Generic;
 using NumSharp.Utilities;
@@ -953,6 +954,16 @@ namespace NumSharp
             // NumPy's astype(None): PyArray_DescrConverter reads None as the default descriptor, float64 (the same rule
             // np.dtype(None) follows), so a null dtype is a cast to float64, not an error.
             dtype ??= np.DefaultTypeDescr;
+            if (typecode == NPTypeCode.Void || dtype.typecode == NPTypeCode.Void)
+            {
+                char recordOrder = OrderResolver.Resolve(order, Shape);
+                NPY_CASTING recordCasting = DTypeCasting.ParseCastingSameValue(casting, out _);
+                if (!DTypeCasting.CanCastTypeTo(this.dtype, dtype, recordCasting))
+                    throw DTypeCasting.InvalidCastError(this.dtype, dtype, recordCasting, scalar: ndim == 0);
+                if (!copy && (order is 'K' or 'k' || (recordOrder == 'F' ? Shape.IsFContiguous : Shape.IsContiguous)))
+                    return this;
+                return NDIter.CopyAs(dtype, this, order, TensorEngine);
+            }
             // A fixed-width string carries its width on the DESCRIPTOR (<U5), which the type-code cast below cannot
             // express: a string array or a string target takes NumPy's array_astype over descriptors (adapt an unsized
             // 'U' / 'S' to the array, the copy=False view shortcut, the casting rule, then the string copy route).
@@ -1204,7 +1215,7 @@ namespace NumSharp
             // checks and then refuses it with NotSupportedException, as it refuses a non-native string view. Its lane alone
             // (int32) used to give a native alias that read 258 where NumPy reads 33619968 (parity QA-38). A one-byte
             // descriptor is always native ('|').
-            if (typecode == NPTypeCode.String || dtype.Meta is StringDTypeMeta || !dtype.isnative)
+            if (typecode is NPTypeCode.String or NPTypeCode.Void || dtype.Meta is StringDTypeMeta or VoidDTypeMeta || !dtype.isnative)
                 return new NDArray(Storage.AliasAsDescr(dtype)) { TensorEngine = TensorEngine };
             if (dtype.GetTypeCode() == Storage.TypeCode)
             {

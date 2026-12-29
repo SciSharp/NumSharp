@@ -322,14 +322,17 @@ namespace NumSharp.Tests.Interop
         }
 
         [TestMethod]
-        public void Load_NumpyStructuredDtype_IsRefused()
+        public void Load_NumpyStructuredDtype_PreservesFieldsAndPayload()
         {
             using (Py.GIL())
                 WithNpy(path =>
                 {
                     NumpySave(path, "np.array([(1, 2.5), (3, 4.5)], dtype=[('a', '<i4'), ('b', '<f8')])");
-                    ((Action)(() => { using var _ = np.load_npy(path); }))
-                        .Should().Throw<NotSupportedException>("a structured/record dtype has no NumSharp dtype");
+                    using NDArray records = np.load_npy(path);
+                    records.dtype.fields["a"].Item2.Should().Be(0);
+                    records.dtype.fields["b"].Item2.Should().Be(4);
+                    using PyObject expected = Python.np.eval("np.array([(1, 2.5), (3, 4.5)], dtype=[('a', '<i4'), ('b', '<f8')])");
+                    ByteContract.AssertSameBytes(records, expected, "packed structured dtype from NumPy");
                 });
         }
 

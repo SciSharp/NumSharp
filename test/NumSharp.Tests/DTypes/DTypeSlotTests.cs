@@ -124,7 +124,8 @@ namespace NumSharp.Tests.DTypes
 
         /// <summary>
         ///     Every class NumSharp.Core registers defines the slots its storage needs: a class with element storage
-        ///     overrides <c>setitem</c>, <c>getitem</c>, <c>copyswapn</c> and <c>nonzero</c>; only the numeric classes define
+        ///     overrides <c>setitem</c>, <c>getitem</c> and <c>copyswapn</c>. Every storage class except <c>VoidDType</c>
+        ///     also defines <c>nonzero</c>; only the numeric classes define
         ///     <c>fill</c> (NumPy's <c>S</c>, <c>U</c> and <c>StringDType</c> have no fill function); a class without storage
         ///     (the datetime pair until its storage lands, the three abstract Python scalar classes) overrides none. The count
         ///     is a tripwire: a new class must decide its slots before it is counted.
@@ -132,16 +133,17 @@ namespace NumSharp.Tests.DTypes
         [TestMethod]
         public void EveryClass_DefinesTheSlotsItsStorageNeeds()
         {
-            var classes = CoreClasses();
-            classes.Should().HaveCount(27,
-                "19 numeric classes, S and U, the datetime pair, StringDType and three abstract Python scalar classes; a new class decides its slots, then updates this count");
+            DTypeMeta[] classes = CoreClasses();
+            classes.Should().HaveCount(28,
+                "19 numeric classes, S and U, the datetime pair, StringDType, VoidDType and three abstract Python scalar classes");
             foreach (var m in classes)
             {
                 var type = m.GetType();
                 bool Overrides(string slot)
                     => type.GetMethod(slot, BindingFlags.Instance | BindingFlags.NonPublic)!.DeclaringType == type;
-                foreach (var slot in new[] { "setitem", "getitem", "copyswapn", "nonzero" })
+                foreach (string slot in new[] { "setitem", "getitem", "copyswapn" })
                     Overrides(slot).Should().Be(m.HasStorage, $"{m.Name}.{slot}");
+                Overrides("nonzero").Should().Be(m.HasStorage && m is not VoidDTypeMeta, $"{m.Name}.nonzero");
                 Overrides("fill").Should().Be(m is LegacyBuiltinDTypeMeta, $"{m.Name}.fill");
                 // NumPy's funcs->fill != NULL, the test np.arange makes before it computes anything
                 m.HasFill.Should().Be(m is LegacyBuiltinDTypeMeta, $"{m.Name}.HasFill");

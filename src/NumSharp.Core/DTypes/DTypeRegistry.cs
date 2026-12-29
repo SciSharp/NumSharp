@@ -38,6 +38,13 @@ namespace NumSharp
     /// </remarks>
     public static class DTypeRegistry
     {
+        internal static DType FixedWidthAlias(string name) => name switch
+        {
+            "bytes" or "bytes_" => Bytes.singleton,
+            "void" => Void.singleton,
+            _ => null,
+        };
+
         /// <summary>
         ///     Serializes registrations and nothing else: <see cref="Register"/> holds it across <see cref="Add"/>'s checks
         ///     and writes, so two registrations cannot both pass the checks and then collide in the tables. No lookup takes
@@ -205,6 +212,8 @@ namespace NumSharp
         ///     so it is reached by name only (<c>"S5"</c>, <see cref="np.bytes_"/>).
         /// </summary>
         public static StringDTypeMeta Bytes { get; }
+        /// <summary><c>np.dtypes.VoidDType</c>, the opaque and structured dtype class.</summary>
+        public static VoidDTypeMeta Void { get; }
         /// <summary>
         ///     <c>np.dtypes.StringDType</c> — the NEP 55 variable-width string class (kind <c>'T'</c>, type number 2056). It
         ///     shares the <see cref="NPTypeCode.String"/> lane with <see cref="Str"/> / <see cref="Bytes"/> but owns neither the
@@ -327,6 +336,10 @@ namespace NumSharp
             Add(Str);
             Bytes.singleton = new DType(Bytes, DType.NPY_IGNORE, null, 0, Bytes.TypeChar);
             Str.singleton = new DType(Str, DType.NPY_NATIVE, null, 0, Str.TypeChar);
+
+            Void = new VoidDTypeMeta();
+            Void.singleton = new DType(Void, DType.NPY_IGNORE, null, 0, Void.TypeChar);
+            Add(Void);
 
             DateTime64 = new DatetimeDTypeMeta(isTimedelta: false);
             TimeDelta64 = new DatetimeDTypeMeta(isTimedelta: true);

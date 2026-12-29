@@ -880,9 +880,9 @@ namespace NumSharp.Tests.Documentation
         }
 
         [TestMethod]
-        public void UnsupportedDtypes_StillThrow()
+        public void OpaqueVoidHasFixedWidthAndObjectThrows()
         {
-            ((Action)(() => np.dtype("V7"))).Should().Throw<NotSupportedException>();
+            np.dtype("V7").str.Should().Be("|V7");
             ((Action)(() => np.dtype("O"))).Should().Throw<NotSupportedException>();
         }
 

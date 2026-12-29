@@ -3,6 +3,10 @@
   "aliases": {
   },
   "support": {
+    "numpy.genfromtxt": {
+      "status": "partial",
+      "notes": "Reads homogeneous and structured results with named columns, heterogeneous inference, missing values, fills, column converters and masks. Structured fields require a supported fixed-width dtype."
+    },
     "numpy.ndarray.data": {
       "status": "partial",
       "notes": "Returns np.MemoryView, NumSharp's analog of the memoryview (tobytes, hex, shape, strides, format, readonly and the contiguity flags are gated by surface.jsonl); the Python buffer protocol itself (cast, release, slicing) has no C# counterpart."
@@ -21,7 +25,7 @@
     },
     "numpy.void": {
       "status": "partial",
-      "notes": "A scalar class (NDScalarType): the hierarchy and the type tests work, but NumSharp has no void or structured dtype, so np.dtype(np.void) raises NotSupportedException."
+      "notes": "Converts the NumPy void scalar class to the V0 descriptor. Sized void and structured record layouts have native storage. The Python void scalar method surface is partial."
     }
   },
   "stray_allowlist": {}

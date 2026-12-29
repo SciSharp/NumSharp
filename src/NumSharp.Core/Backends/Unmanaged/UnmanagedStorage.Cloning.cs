@@ -667,7 +667,7 @@ namespace NumSharp.Backends
                 return InternalArray.Slice(_shape.offset, _shape.size).Clone();
             }
 
-            if (_shape.IsScalar && _typecode != NPTypeCode.String)
+            if (_shape.IsScalar && _typecode is not (NPTypeCode.String or NPTypeCode.Void))
                 return ArraySlice.Scalar(GetValue(0), _typecode);
 
             // Scalar-broadcast (all strides 0): every element is the SAME single source value, so
@@ -676,7 +676,7 @@ namespace NumSharp.Backends
             // Proven 6-8x for the same-type broadcast clone (bcast u8->u8 4M: 0.83->5.69x).
             // Bit-identical (same value in every slot).
             // (A string element is not re-encoded from its decoded value: the general path below copies its raw bytes.)
-            if (_shape.IsScalarBroadcast && _typecode != NPTypeCode.String)
+            if (_shape.IsScalarBroadcast && _typecode is not (NPTypeCode.String or NPTypeCode.Void))
                 return ArraySlice.Allocate(InternalArray.TypeCode, _shape.size, GetValue(0));
 
             //Linear copy of all the sliced items (non-contiguous: broadcast, stepped, transposed).

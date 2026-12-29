@@ -124,7 +124,7 @@ class ObjectSurfaceTests(unittest.TestCase):
         for row_id in ("numpy.ufunc.outer", "numpy.add.reduce", "numpy.add.outer",
                        "numpy.add.resolve_dtypes", "numpy.ma.add.reduce", "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
-                       "numpy.recarray.reshape", "numpy.random.PCG64.ctypes"):
+                       "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
         # NpzFile's members carry NumPy's names since API-parity batch 13: keys() is NumSharp's own method and files an
         # exact match, no spelling adapter.
@@ -565,11 +565,10 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual("missing", rows["numpy.dtypes.StringDType.__reduce__"]["status"])
 
     def test_classes_numsharp_lacks_mark_their_inherited_members_as_repeats(self):
-        """On memmap / recarray / record / MaskedRecords (no NumSharp type), a member inherited unchanged from a class
+        """On memmap / record / MaskedRecords (no NumSharp type), a member inherited unchanged from a class
         the catalog lists itself names that class in ``inherited_repeat``; what the class defines is its own API."""
         expected = {
             "numpy.memmap.sum": "numpy.ndarray", "numpy.memmap.flush": None, "numpy.memmap.__getitem__": None,
-            "numpy.recarray.reshape": "numpy.ndarray", "numpy.recarray.field": None, "numpy.recarray.__getitem__": None,
             "numpy.record.item": "numpy.generic", "numpy.record.pprint": None,
             "numpy.ma.mrecords.MaskedRecords.filled": "numpy.ma.MaskedArray",
             "numpy.ma.mrecords.MaskedRecords.harden_mask": None,
@@ -577,10 +576,12 @@ class ObjectSurfaceTests(unittest.TestCase):
         for row_id, repeat_of in expected.items():
             self.assertEqual(repeat_of, self.by_id[row_id].get("inherited_repeat"), row_id)
         # A class NumSharp has a type for credits its inherited members by inheritance instead: none is a repeat.
-        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray"):
+        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray", "numpy.recarray"):
             self.assertFalse([row["id"] for row in self.rows
                               if row.get("object_type") == owner and row.get("inherited_repeat")], owner)
         self.assertIn("Inherited unchanged from numpy.ndarray", self.by_id["numpy.memmap.sum"]["notes"])
+        for row_id in ("numpy.recarray.field", "numpy.recarray.reshape"):
+            self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_scalar_type_members_are_credited_against_ndarray(self):
         """A NumPy scalar is a read-only 0-d NDArray: a scalar-type member is credited against NDArray by name or by
@@ -614,7 +615,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             "surface": "np", "category": "Types", "notes": "Existing namespace class row.",
         }
         excluded = [
-            {**flatiter, "id": "numpy.recarray"},
+            {**flatiter, "id": "numpy.record"},
             {**flatiter, "id": "numpy.dtype", "status": "unsupported", "support": "unsupported"},
             {**flatiter, "id": "numpy.flatiter.base", "kind": "property"},
         ]

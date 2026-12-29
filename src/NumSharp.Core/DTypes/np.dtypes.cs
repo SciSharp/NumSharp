@@ -21,8 +21,7 @@ namespace NumSharp
         ///     (<see cref="StringDTypeMeta"/>). <c>StringDType</c> (NEP 55) is NumPy's one class you CALL with keyword
         ///     parameters; C# cannot make a member both a class and a call, so it is the pair of factory methods
         ///     <see cref="StringDType(bool)"/> / <see cref="StringDType(object, bool)"/>, and the class itself is
-        ///     <see cref="DTypeRegistry.VString"/> (<c>type(dt)</c> is <see cref="DType.Meta"/>). The classes NumPy has and
-        ///     NumSharp does not (<c>Complex64DType</c>, <c>ObjectDType</c>, <c>VoidDType</c>) are absent rather than stubbed;
+        ///     <see cref="DTypeRegistry.VString"/> (<c>type(dt)</c> is <see cref="DType.Meta"/>).
         ///     <c>DecimalDType</c> and <c>CharDType</c> are NumSharp-only.
         /// </remarks>
         [ModuleName("np.dtypes")]
@@ -58,6 +57,8 @@ namespace NumSharp
             public static DatetimeDTypeMeta DateTime64DType => DTypeRegistry.DateTime64;
             /// <summary><c>numpy.dtypes.TimeDelta64DType</c> — parametric; descriptor-level in Stage A.</summary>
             public static DatetimeDTypeMeta TimeDelta64DType => DTypeRegistry.TimeDelta64;
+            /// <summary><c>numpy.dtypes.VoidDType</c>.</summary>
+            public static VoidDTypeMeta VoidDType => DTypeRegistry.Void;
             /// <summary>
             ///     <c>numpy.dtypes.StrDType</c> — fixed-width Unicode (<c>U</c>), parametric in the length:
             ///     <c>StrDType.Instantiate(5)</c> is NumPy's <c>StrDType(5)</c> → <c>dtype('&lt;U5')</c>.

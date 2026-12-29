@@ -36,6 +36,7 @@ Run (needs the pinned NumPy (numpy-version.txt, 2.5.4); deterministic: a rerun i
 import argparse
 import builtins
 import collections
+import io
 import itertools
 import json
 import math
@@ -2389,9 +2390,158 @@ def gen_batch7():
                      lambda o, window=window, axis=axis: sliding_window_view(o[0], tuple(window), axis=axis))
 
 
+def gen_genfromtxt():
+    def call(name, lines, converter_cols=(), **kwargs):
+        def read(_):
+            options = dict(kwargs)
+            if isinstance(options.get("missing_values"), dict):
+                options["missing_values"] = {int(k): v for k, v in options["missing_values"].items()}
+            if isinstance(options.get("filling_values"), dict):
+                options["filling_values"] = {int(k): v for k, v in options["filling_values"].items()}
+            if converter_cols:
+                options["converters"] = {i: lambda s: float(s.removesuffix("%")) / 100 for i in converter_cols}
+            result = np.genfromtxt(lines, **options)
+            return (result.data, result.mask) if options.get("usemask") else result
+
+        params = dict(kwargs, lines=lines, converter_cols=converter_cols)
+        emit("genfromtxt", "genfromtxt", name, [], params, "tuple" if kwargs.get("usemask") else "array", read)
+
+    floats = ["# header", "1.5,,-0.0", "inf,NA,-inf", "0x20,1_000,2.5", "١.٥, 7,8"]
+    for dtype in ["float16", "float32", "float64"]:
+        for mask in (False, True):
+            for minrank in (0, 1, 2):
+                call(f"{dtype}:mask={mask}:ndmin={minrank}", floats, delimiter=",", dtype=dtype, ndmin=minrank,
+                     usemask=mask, missing_values="NA,1.5")
+                call(f"{dtype}:fill:mask={mask}:ndmin={minrank}", floats, delimiter=",", dtype=dtype, ndmin=minrank,
+                     usemask=mask, missing_values={"1": ["NA", "7"]}, filling_values={"0": -3, "1": 12})
+    for dtype in ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]:
+        call(dtype, ["12.7,,3", "4,?,9_0", "7,2,3"], delimiter=",", dtype=dtype, filling_values=0, usemask=True)
+        call(f"{dtype}:strict", ["1.7,,3"], delimiter=",", dtype=dtype, loose=False, filling_values=0)
+    call("boolean", ["True,false,", "fAlSe, true,1"], delimiter=",", dtype="bool", usemask=True)
+    call("boolean:strict", ["True,false,", "fAlSe, true,1"], delimiter=",", dtype="bool", loose=False)
+    call("boolean:strip", ["True,false,", "fAlSe, true,True"], delimiter=",", dtype="bool", autostrip=True, usemask=True)
+    call("complex", ["(1+2j),-j", "1E-3+3J,?", "inf,1_1j"], delimiter=",", dtype="complex128", usemask=True, missing_values="?")
+    for name, lines in [("bool", ["true,","false,"]), ("int", [",1",",2"]),
+                        ("floating", ["1.2,","2.4,"]), ("float-promotion", ["1,-1","2.5,3.4"]),
+                        ("complex", ["1j,2j","3j,4j"])]:
+        call(f"infer:{name}", lines, dtype=None, delimiter=",", usemask=True)
+    for lines in ([], ["1"], ["1,2"], ["1", "2"]):
+        for minrank in (0, 1, 2):
+            for unpack in (False, True):
+                call(f"shape:{len(lines)}:{max(map(len, lines), default=0)}:{minrank}:{unpack}",
+                     lines, delimiter=",", ndmin=minrank, usemask=True, unpack=unpack)
+    call("select", ["1,2,3", "4,5,6", "7,8,9"], delimiter=",", usecols=[-1, 0, 0], usemask=True, unpack=True)
+    call("select:int", ["1,2,3", "4,5,6", "7,8,9"], delimiter=",", usecols=-2)
+    call("select:error", ["1,2,3", "4", "7,8,9"], delimiter=",", usecols=[1])
+    call("select:skip", ["1,2,3", "4", "7,8,9"], delimiter=",", usecols=[1], invalid_raise=False)
+    call("fixed", ["001002003", "010020030"], delimiter=3)
+    call("variable", ["123456", "987654", "133"], delimiter=[1, 2, 3], usemask=True)
+    call("tokens", [" # ignored", "1::2::3 %% comment", "4::  ::6"], delimiter="::", comments="%%",
+         usemask=True, skip_header=1)
+    call("whitespace", ["\t1\u001c2 3\n", "4 \t5 6"], usemask=True)
+    call("footer", ["ignore", "1,2", "# line", "3,4", "5"], delimiter=",", skip_header=1, skip_footer=1)
+    call("header", ["ignore", "ignore", "# line", "1,2", "3", "4,5"], delimiter=",", skip_header=2)
+    call("limits", ["1,2", "# line", "3,4", "5"], delimiter=",", max_rows=2)
+    call("limits:conflict", ["1,2"], delimiter=",", max_rows=2, skip_footer=1)
+    call("limits:zero", ["1,2"], delimiter=",", max_rows=0)
+    call("strict-order", ["1,unknown", "unknown,2"], delimiter=",", loose=False)
+    call("shape-before-strict", ["1,?", "2,3,4"], delimiter=",", loose=False)
+    call("converted", ["25%,1,75%", "50%,2,--"], converter_cols=(2, 0), delimiter=",",
+         filling_values={2: 0.25}, missing_values="--", usemask=True)
+    call("converted:footer", ["25%,1,75%", "50%,2,--", "200%,3,--"], converter_cols=(2, 0),
+         delimiter=",", missing_values="--", usemask=True, skip_footer=1)
+
+
+def gen_record_io():
+    from numpy.lib.format import dtype_to_descr
+
+    def record_text(result):
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    integers = np.array([[1, -5, 3], [9, -2, 0]], dtype="int16")
+    decimals = np.array([[1.25, -3.5, 0], [-0., 1.5, np.inf]], dtype="float64")
+    for layout, left in kinds_of(integers, ["c", "f", "reversed", "strided_neg", "bcast", "empty"]):
+        right = operand(decimals, layout)[1]
+        for formats in (None, "i4,f4", "i2,>f8", "f8,f8"):
+            emit("records", "rec.fromarrays", f"{layout}:{formats}", [left, right],
+                 {"formats": formats, "names": "quantity, rate"}, "text",
+                 lambda ops, f=formats: record_text(np.rec.fromarrays(ops, formats=f, names="quantity, rate")))
+
+    for left_type, right_type in (("int32", "float32"), ("bool", "float16"), ("uint8", "complex128")):
+        left = operand(integers.astype(left_type), "c")[1]
+        right = operand(decimals.astype(right_type), "reversed")[1]
+        emit("records", "rec.fromarrays", f"{left_type}:{right_type}", [left, right],
+             {"formats": None, "names": "quantity, rate"}, "text",
+             lambda ops: record_text(np.rec.fromarrays(ops, names="quantity, rate")))
+
+    for name, text, regexp, dtype, binary in (
+        ("mixed", "bad\n10 2.25\n-5 -1.5\n", r"(-?\d+)\s+(-?\d+\.\d+)", "i4,>f8", False),
+        ("one capture", "abc 18def 42", r"(\d+)", ">i4,", False),
+        ("whole match", "abc -8def 42", r"-?\d+", "i4,", False),
+        ("regroup bytes", "a b c d", r"(\w)", "S1,S1", False),
+        ("binary", "9 é", r"(\d+) (.)", "i2,S1", True),
+        ("empty", "not a row", r"(\d+) (\d+)", "i4,", False),
+        ("field mismatch", "1 2", r"(\d+) (\d+)", "i4,", False),
+        ("scalar dtype", "1 2", r"(\d+) (\d+)", "i4", False),
+    ):
+        def fromregex(_, text=text, regexp=regexp, dtype=dtype, binary=binary):
+            file = io.BytesIO(text.encode("latin-1")) if binary else io.StringIO(text)
+            return record_text(np.fromregex(file, regexp, dtype))
+
+        emit("records", "fromregex", name, [], {"text": text, "regexp": regexp, "dtype": dtype, "binary": binary}, "text", fromregex)
+
+
+def gen_genfromtxt_records():
+    from numpy.lib.format import dtype_to_descr
+    from numpy.ma import MaskedArray
+
+    def describe(result):
+        if isinstance(result, list):
+            return ";".join(describe(column) for column in result)
+        if isinstance(result, MaskedArray):
+            return describe(result.data) + "/" + describe(result.mask)
+        return repr(dtype_to_descr(result.dtype)) + ":" + repr(list(result.shape)) + ":" + result.tobytes().hex()
+
+    def call(name, lines, **kwargs):
+        params = dict(kwargs, lines=lines, converter_cols=(), delimiter=",")
+        emit("records", "genfromtxt.records", name, [], params, "text",
+             lambda _: describe(np.genfromtxt(lines, delimiter=",", **kwargs)))
+
+    lines = ["# A Name,Values,flag", "12,1.5,True", "9,,False"]
+    for ndmin in (0, 1, 2):
+        for usemask in (False, True):
+            call(f"header:{ndmin}:mask={usemask}", lines, dtype=None, names=True, ndmin=ndmin, usemask=usemask)
+            call(f"packed:{ndmin}:mask={usemask}", ["1,2.5", "3,4.0"], dtype="i1,>f8", ndmin=ndmin, usemask=usemask)
+            call(f"unpack:{ndmin}:mask={usemask}", lines, dtype=None, names=True, ndmin=ndmin, usemask=usemask, unpack=True)
+            call(f"single:{ndmin}:mask={usemask}", ["value", "12"], dtype=None, names=True, ndmin=ndmin, usemask=usemask, unpack=True)
+
+    call("fill:selected", ["id,cost,name", "12,1.5,abc", "9,,aa"], dtype=None, names=True,
+         usecols=["name", "cost"], usemask=True, filling_values={"cost": -1})
+    call("names:cleanup", ["1,2.5,9,abc", "2,3.5,8,de"], dtype=None, names=["i d", "co!st", "file", "FiLe"],
+         case_sensitive="lower", excludelist=["cost"], replace_space="_")
+    call("inferred", ["3,4.3,a", "-2,-0.2,abc"], dtype=None)
+    call("header-only", ["id,score"], dtype=None, names=True, usemask=True)
+    call("no-header", [], dtype=None, names=True)
+    call("short-names", ["1,2", "3,4"], dtype=None, names=["one"])
+    call("partial-dtype-names", ["1,x", "2,y"], dtype="i4,f8", names=["one"])
+    call("keep-descriptor-order", ["1,2", "3,4"], dtype="i4,f8", names=["a", "b"], usecols=["b", "a"])
+    call("legacy-bytes", ["1,é,a", "2,a,b"], dtype=None, encoding="bytes")
+    call("legacy-unicode", ["1,é,μ", "2,a,b"], dtype=None, encoding="bytes")
+    call("empty-typed", [], dtype="f8", names=["a", "b"], usemask=True)
+    call("reserved-name", ["1,2,3"], dtype=None, names=["", "f0", "c"])
+    call("duplicate-name", ["1,2,3"], dtype=None, names=["x", "x", "x_1"])
+    call("typed-duplicate-name", ["1,2,3"], dtype="f8", names=["x", "x", "x_1"])
+    call("opaque-field", ["abc,1", "é,2"], dtype="V4,i1")
+    call("header-multiple-comments", ["prefix # heading,value # tail,end", "1,2,3"], dtype=None, names=True)
+    call("default-format-existing", ["1,2"], dtype="i4,f8", defaultfmt="col_%02d")
+    call("default-format-explicit", ["1,abc"], dtype=None, names=["", "word"], defaultfmt="col_%02d")
+    call("typed-short-names", ["1,2,3"], dtype="f8", names=["a", "b"])
+    call("typed-long-names", ["1,2,3"], dtype="f8", names=["a", "b", "c", "d"])
+
+
 SECTIONS = [gen_linalg, gen_histogram, gen_equiv_memory_shapes, gen_apply_bmat, gen_text, gen_ndarray,
             gen_attributes, gen_objects, gen_aliases, gen_scalar_types, gen_dragon4, gen_cumulative_initial, gen_ndim,
-            gen_batch7]
+            gen_batch7, gen_genfromtxt, gen_record_io, gen_genfromtxt_records]
 
 
 def write_jsonl(path, cases):

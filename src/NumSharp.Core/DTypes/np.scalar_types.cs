@@ -107,8 +107,8 @@ namespace NumSharp
         public static NDScalarType object_ => NDScalarType.Object_;
 
         /// <summary>
-        ///     <c>numpy.void</c>: a class under <see cref="flexible"/> with no NumSharp dtype (NumSharp has no raw-byte or
-        ///     structured arrays); <c>np.dtype(np.void)</c> raises <see cref="System.NotSupportedException"/>.
+        ///     <c>numpy.void</c>: a class under <see cref="flexible"/>. Use a sized descriptor such as
+        ///     <c>np.dtype("V8")</c> for opaque array elements or supply the fields of a structured layout.
         /// </summary>
         public static NDScalarType @void => NDScalarType.Void;
 

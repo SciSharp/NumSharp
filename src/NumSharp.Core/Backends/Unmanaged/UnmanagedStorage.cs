@@ -398,6 +398,8 @@ namespace NumSharp.Backends
                         throw VStringNotSupported(vstrings.Descr, "A route that copies elements as raw bytes");
                     return (int)Descr.itemsize;
                 }
+                if (_typecode == NPTypeCode.Void)
+                    return Descr.itemsize;
 
                 return _typecode.SizeOf();
             }
@@ -1321,6 +1323,17 @@ namespace NumSharp.Backends
                     break;
                 }
 
+                case NPTypeCode.Void:
+                {
+                    VoidArraySlice records = (VoidArraySlice)array;
+                    InternalArray = records;
+                    _slices.Byte = records.Bytes;
+                    Address = (byte*)records.Address;
+                    Count = records.Count;
+                    _descr = records.Descr;
+                    break;
+                }
+
                 default:
                     throw new NotSupportedException();
             }
@@ -1551,6 +1564,14 @@ namespace NumSharp.Backends
         private unsafe void AllocateChecked(Shape shape, DType dtype, bool fillZeros, bool overwriteAll)
         {
             var typeCode = dtype.GetTypeCode(); // throws the descriptive "no storage yet" for a descriptor-only class
+            if (typeCode == NPTypeCode.Void)
+            {
+                AllocationGuard.CheckDimensions(shape.dimensions, dtype.itemsize);
+                Shape fresh = shape.ForFreshAllocation();
+                bool zero = fillZeros || (!overwriteAll && (dtype.flags & DTypeMeta.NPY_NEEDS_INIT) != 0);
+                _Allocate(fresh, VoidArraySlice.Allocate(dtype, fresh.size, zero));
+                return;
+            }
             if (dtype.Meta is VStringDTypeMeta)
             {
                 // NEP 55 StringDType: 16-byte cells, always zero-filled (an all-zero cell is the empty string, and a cell of
@@ -1744,10 +1765,10 @@ namespace NumSharp.Backends
         /// </remarks>
         public unsafe void CopyTo(void* address)
         {
-            // Strings have no unmanaged CLR element type for CopyTo<T>: copy whole elements as bytes.
-            if (_typecode == NPTypeCode.String)
+            // The descriptor supplies the width of these elements.
+            if (_typecode is NPTypeCode.String or NPTypeCode.Void)
             {
-                CopyStringBytesTo(address);
+                CopyDescriptorBytesTo(address);
                 return;
             }
 

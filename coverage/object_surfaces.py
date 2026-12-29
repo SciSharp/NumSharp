@@ -98,7 +98,7 @@ OBJECT_SURFACES = (
     # so every member it credits is its own masked-array code, never an inherited ndarray member.
     ObjectSurface("ma.MaskedArray", "Masked arrays", "NumSharp.NDMaskedArray"),
     ObjectSurface("matrix", "Matrix objects", "NumSharp.NDMatrix"),
-    ObjectSurface("recarray", "Record arrays", disposition="subsystem"),
+    ObjectSurface("recarray", "Record arrays", "NumSharp.NDRecArray"),
     ObjectSurface("record", "Record arrays", disposition="subsystem"),
     # numpy.char's chararray is NumSharp's NDCharArray (an NDArray subclass, like NDMatrix): its members, the
     # inherited ones included, are credited against it. Before generator 1.16.0 the surface had no owner, so all of

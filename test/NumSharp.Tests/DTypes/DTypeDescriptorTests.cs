@@ -141,8 +141,8 @@ namespace NumSharp.Tests.DTypes
 
             // Numbers with no NumSharp type at all are rejected (never silently substituted).
             ((Action)(() => DType.From(NPY_TYPES.NPY_CFLOAT))).Should().Throw<NotSupportedException>("no complex64");
+            DType.From(NPY_TYPES.NPY_VOID).Should().BeSameAs(np.dtype("V"));
             ((Action)(() => DType.From(NPY_TYPES.NPY_OBJECT))).Should().Throw<NotSupportedException>();
-            ((Action)(() => DType.From(NPY_TYPES.NPY_VOID))).Should().Throw<NotSupportedException>();
         }
 
         // ---- datetime64 / timedelta64: parametric descriptors -----------------------------------------------------
