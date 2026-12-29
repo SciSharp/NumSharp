@@ -5,15 +5,15 @@
   "support": {
     "numpy.genfromtxt": {
       "status": "partial",
-      "notes": "Reads homogeneous data with missing values, fills, column converters and masks. Structured results, named columns and heterogeneous inference are pending."
+      "notes": "Reads homogeneous and mixed-dtype records with named columns, converters, fill values and field masks. Packed or non-native fields can require copies during unpacking, and zero-width string field unpacking is unavailable."
     },
     "numpy.errstate": {
       "status": "partial",
-      "notes": "Returns an IDisposable C# scope. Reports loop arithmetic status for real add, subtract, multiply, divide, sqrt and exp during configured scopes. Other loops and dtype transfer flags are pending."
+      "notes": "Returns an IDisposable C# scope. Configured scopes report flags for supported real arithmetic, logarithms, inverse functions, reciprocal and square. Other loops and dtype transfer flags are pending."
     },
     "numpy.seterr": {
       "status": "partial",
-      "notes": "Sets the modes for real add, subtract, multiply, divide, sqrt and exp loop arithmetic in the current execution context. Other loops and dtype transfer flags are pending."
+      "notes": "Sets the modes for supported real ufunc loops in the current execution context. Dtype transfer flags and implicit default warnings are pending."
     },
     "numpy.ndarray.data": {
       "status": "partial",
@@ -21,11 +21,11 @@
     },
     "numpy.complex64": {
       "status": "partial",
-      "notes": "An eight-byte storage dtype with scalar class, dtype promotion, casts, float32 component views and NPY/DLPack round trips. Computational loops are still being ported."
+      "notes": "An eight-byte storage dtype with promotion, casts, component views, arithmetic, FFTs and NPY/DLPack round trips. Some computation loops still require complex128."
     },
     "numpy.csingle": {
       "status": "partial",
-      "notes": "The scalar class alias for numpy.complex64. The storage and cast paths work, and computational loops are still being ported."
+      "notes": "The scalar class alias for numpy.complex64. It shares native storage and the same set of computation loops."
     },
     "numpy.object_": {
       "status": "partial",
@@ -33,7 +33,15 @@
     },
     "numpy.void": {
       "status": "partial",
-      "notes": "A scalar class (NDScalarType): the hierarchy and the type tests work, but NumSharp has no void or structured dtype, so np.dtype(np.void) raises NotSupportedException."
+      "notes": "Provides opaque and structured storage, dtype metadata, named indexing and NPY round trips. Sub-array fields and reference-owning fields are unsupported."
+    },
+    "numpy.recarray": {
+      "status": "partial",
+      "notes": "NDRecArray is created by np.rec.fromarrays and provides named field access. NumPy's direct recarray constructor and attribute lookup are unavailable."
+    },
+    "numpy.recarray.field": {
+      "status": "partial",
+      "notes": "Reads a field by name or title. A shared primitive field view requires native byte order and record strides that are whole multiples of the field width."
     }
   },
   "stray_allowlist": {}

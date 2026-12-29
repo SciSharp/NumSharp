@@ -65,7 +65,7 @@ Write once, run anywhere. The same algorithms can work on NumPy in Python and Nu
 
 The Array API Standard (version 2024.12) specifies:
 
-- **14 data types**
+- **13 data types**
 - **5 constants**
 - **133 core functions**
 - **7 array attributes**
@@ -76,9 +76,9 @@ Let's break these down.
 
 ---
 
-## Data Types: 14 Required
+## Required data types
 
-The standard mandates support for exactly these types:
+The standard requires the following 13 types and permits additional types. [Array API 2024.12 data types](https://data-apis.org/array-api/2024.12/API_specification/data_types.html)
 
 ### Integer Types
 
@@ -104,7 +104,7 @@ The standard mandates support for exactly these types:
 
 | Type | Bits | Components | C# Equivalent |
 |------|------|------------|---------------|
-| `complex64` | 64 | Two float32 | Custom struct needed |
+| `complex64` | 64 | Two float32 | `NumSharp.Complex64` |
 | `complex128` | 128 | Two float64 | `System.Numerics.Complex` |
 
 ### Boolean
@@ -115,9 +115,7 @@ The standard mandates support for exactly these types:
 
 ### NumSharp Status
 
-We support 12 of 14 types. **Missing:** `complex64` and `complex128`.
-
-Complex numbers are our biggest gap. C# has `System.Numerics.Complex`, but it's always 128-bit. For `complex64`, we'd need to implement our own struct with two `float` components.
+NumSharp stores all 13 required types. Arithmetic and FFTs support both complex widths. Some operations still require `complex128`.
 
 ---
 
@@ -205,19 +203,19 @@ These create new arrays from scratch or from existing data.
 | `empty` | Uninitialized array | ✅ |
 | `empty_like` | Same shape, uninitialized | ✅ |
 | `eye` | Identity matrix | ✅ |
-| `from_dlpack` | From DLPack capsule | ❌ |
+| `from_dlpack` | From a CPU DLPack producer | ✅ (CPU) |
 | `full` | Filled with constant | ✅ |
 | `full_like` | Same shape, filled | ✅ |
 | `linspace` | Evenly spaced (by count) | ✅ |
 | `meshgrid` | Coordinate matrices | ✅ |
 | `ones` | Filled with ones | ✅ |
 | `ones_like` | Same shape, ones | ✅ |
-| `tril` | Lower triangle | ❌ |
-| `triu` | Upper triangle | ❌ |
+| `tril` | Lower triangle | ✅ |
+| `triu` | Upper triangle | ✅ |
 | `zeros` | Filled with zeros | ✅ |
 | `zeros_like` | Same shape, zeros | ✅ |
 
-**Coverage: 81%** - Missing `tril`, `triu`, `from_dlpack`
+NumSharp exposes all 16 creation functions listed above.
 
 ### Element-wise Functions (67)
 
@@ -418,7 +416,7 @@ Accessible via `fft` namespace.
 | `fftshift` | Shift zero-frequency to center |
 | `ifftshift` | Inverse of fftshift |
 
-**NumSharp Status:** Not implemented. FFT requires complex number support.
+**NumSharp Status:** The listed FFT functions are available through `np.fft`.
 
 ---
 
@@ -430,7 +428,7 @@ The Array API deliberately excludes some things to remain implementable across d
 
 - **I/O operations** - No `save`, `load`, `fromfile`
 - **String dtypes** - `StringDType` and fixed-width strings are outside this standard's scope, **not absent from NumSharp**. NumSharp supports `S`, `U`, `T` and the `np.@char` / `NDCharArray` surface; see [Strings, bytes and chararrays](fundamentals/strings-and-bytes.md).
-- **Datetime dtypes** - No `datetime64`, `timedelta64`
+- **Datetime dtypes** - The standard excludes `datetime64` and `timedelta64`, which NumSharp supports through its NumPy API.
 - **Object dtype** - No arrays of arbitrary Python objects
 - **Specific error types** - Error handling is implementation-defined
 - **C API** - Only Python-level interface specified
@@ -458,36 +456,10 @@ Numba and other JIT compilers struggle with NumPy's value-dependent type rules. 
 
 ---
 
-## NumSharp's Path to Compliance
+## Tracking
 
-### Current Coverage
-
-| Category | Functions | NumSharp | % |
-|----------|-----------|----------|---|
-| Creation | 16 | 13 | 81% |
-| Element-wise | 67 | ~50 | 75% |
-| Statistical | 9 | 8 | 89% |
-| Manipulation | 14 | 11 | 79% |
-| Set | 4 | 1 | 25% |
-| Searching | 6 | 4 | 67% |
-| Sorting | 2 | 2 | 100% |
-| Linear Algebra | 4 | 4 | 100% |
-| Indexing | 2 | 0 | 0% |
-| Data Types | 6 | 3 | 50% |
-| Utility | 3 | 2 | 67% |
-| **Total Core** | **133** | **~98** | **~74%** |
-
-### Priority Items
-
-1. **Complex number types** - Blocks FFT extension and many math functions
-2. **`device` and `mT` properties** - Simple to add
-3. **Set functions** (`unique_*` family) - Moderate effort
-4. **Missing element-wise functions** - Incremental work
-5. **Indexing functions** (`take`, `take_along_axis`) - Moderate effort
-
-### Tracking
-
-See [Array API Standard Milestone](https://github.com/SciSharp/NumSharp/milestone/6) for detailed issue tracking.
+Check individual NumPy APIs, signatures and oracle cases in the [coverage dashboard](coverage-support-dashboard.md).
+Track work on Array API conformance in the [Array API Standard milestone](https://github.com/SciSharp/NumSharp/milestone/6).
 
 ---
 

@@ -120,11 +120,11 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
-        # NumSharp's np.add / np.ma.add are functions: a namesake never credits an object member.
+        # A same-named function alone does not credit an object member.
         for row_id in ("numpy.ufunc.outer", "numpy.add.reduce", "numpy.add.outer",
-                       "numpy.add.resolve_dtypes", "numpy.ma.add.reduce", "numpy.strings.add.reduce",
+                       "numpy.add.resolve_dtypes", "numpy.ma.add.accumulate", "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
-                       "numpy.recarray.reshape", "numpy.random.PCG64.ctypes"):
+                       "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
         # NpzFile's members carry NumPy's names since API-parity batch 13: keys() is NumSharp's own method and files an
         # exact match, no spelling adapter.
@@ -134,8 +134,7 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_masked_array_and_vectorize_members_credit_their_numsharp_owners(self):
         """numpy.ma.MaskedArray maps to NDMaskedArray and numpy.vectorize to Vectorized.
 
-        Without an owner type every member read missing (94 named MaskedArray rows, NumSharp implements 82: API-parity
-        batch 12 added base, device, to_device, getfield and setfield);
+        Without an owner type every member read missing (NumSharp implements 85 of the 94 named MaskedArray rows);
         each credit comes from a member NDMaskedArray declares itself (it has no NDArray base), and the
         members NumSharp lacks stay missing. Since generator 1.14.0 the class's 86 Python protocols are
         listed too, 26 of them credited through NDMaskedArray's operators, indexer and ToString.
@@ -144,9 +143,11 @@ class ObjectSurfaceTests(unittest.TestCase):
         named = [row for row in masked if not row.get("python_protocol")]
         credited = [row for row in named if row["status"] == "available"]
         self.assertEqual(94, len(named))
-        self.assertEqual(82, len(credited))
+        self.assertEqual(85, len(credited))
+        fill_targets = {"get_fill_value": "GetFillValue", "set_fill_value": "SetFillValue"}
         for row in credited:
-            self.assertEqual("NumSharp.NDMaskedArray." + row["name"], row["numsharp_target"], row["id"])
+            name = row["name"]
+            self.assertEqual("NumSharp.NDMaskedArray." + fill_targets.get(name, name), row["numsharp_target"], row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
         protocols = [row for row in masked if row.get("python_protocol")]
         self.assertEqual(86, len(protocols))
@@ -156,8 +157,9 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual("alias", row["availability"], row["id"])
             self.assertTrue(row["numsharp_target"].startswith("NumSharp.NDMaskedArray."), row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
-        for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords", "sharedmask"):
+        for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords"):
             self.assertEqual("missing", self.by_id[f"numpy.ma.MaskedArray.{gap}"]["status"], gap)
+        self.assertTrue({"get_fill_value", "set_fill_value", "sharedmask"} <= {row["name"] for row in credited})
         self.assertEqual("NumSharp.NDMaskedArray.filled", self.by_id["numpy.ma.MaskedArray.filled"]["numsharp_target"])
         self.assertEqual("NumSharp.Vectorized.signature", self.by_id["numpy.vectorize.signature"]["numsharp_target"])
         self.assertEqual("missing", self.by_id["numpy.vectorize.pyfunc"]["status"])
@@ -177,6 +179,13 @@ class ObjectSurfaceTests(unittest.TestCase):
 
     def test_all_106_ufunc_exports_have_every_ufunc_method_including_aliases(self):
         """Every top-level ufunc export (aliases included) has a row per ufunc method."""
+        targets = {
+            "numpy.add.at": "NumSharp.np.ufunc.add.at",
+            "numpy.add.reduceat": "NumSharp.np.ufunc.add.reduceat",
+            "numpy.maximum.at": "NumSharp.np.ufunc.maximum.at",
+            "numpy.maximum.accumulate": "NumSharp.np.ufunc.maximum.accumulate",
+            "numpy.minimum.accumulate": "NumSharp.np.ufunc.minimum.accumulate",
+        }
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:
@@ -186,7 +195,9 @@ class ObjectSurfaceTests(unittest.TestCase):
                 self.assertEqual(f"{name}.{method}", row["name"])
                 self.assertEqual("numpy." + name, row["object_type"])
                 self.assertEqual(documentation_url("ufunc", method, "method"), row["documentation_url"])
-                self.assertEqual("missing", row["status"])
+                target = targets.get(row["id"])
+                self.assertEqual(target, row["numsharp_target"], row["id"])
+                self.assertEqual("available" if target else "missing", row["status"], row["id"])
 
     def test_submodule_ufunc_exports_have_every_ufunc_method(self):
         """Ufuncs exported by a compared submodule (numpy.strings, numpy.char) are protocol owners too.
@@ -238,8 +249,15 @@ class ObjectSurfaceTests(unittest.TestCase):
         for absent in ("numpy.ma.equal.reduce", "numpy.ma.maximum.accumulate", "numpy.ma.divide.reduce",
                        "numpy.ma.sqrt.at", "numpy.ma.add.at", "numpy.ma.add.resolve_dtypes"):
             self.assertNotIn(absent, self.by_id, absent)
-        for row in rows.values():
-            self.assertEqual(("missing", "conditional", "ma"), (row["status"], row["applicability"], row["surface"]))
+        targets = {
+            "numpy.ma.add.reduce": "NumSharp.np.ufunc.ma.add.reduce",
+            "numpy.ma.multiply.accumulate": "NumSharp.np.ufunc.ma.multiply.accumulate",
+        }
+        for row_id, row in rows.items():
+            target = targets.get(row_id)
+            self.assertEqual(target, row["numsharp_target"], row_id)
+            self.assertEqual("available" if target else "missing", row["status"], row_id)
+            self.assertEqual(("conditional", "ma"), (row["applicability"], row["surface"]), row_id)
         # The rows describe NumPy's real behaviour.
         data = np.ma.array([1, 2, 3], mask=[False, True, False])
         self.assertEqual(4, np.ma.add.reduce(data))
@@ -342,6 +360,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             "__bool__": ("alias", "op_Explicit"), "__str__": ("alias", "ToString"), "__repr__": ("alias", "ToString"),
             "__getitem__": ("exact", "__getitem__"), "__setitem__": ("exact", "__setitem__"),
             "__len__": ("exact", "__len__"), "__iter__": ("exact", "__iter__"), "__contains__": ("exact", "__contains__"),
+            "__dlpack__": ("exact", "__dlpack__"), "__dlpack_device__": ("exact", "__dlpack_device__"),
         }
         for name, (availability, member) in expected.items():
             row = self.by_id[f"numpy.ndarray.{name}"]
@@ -351,7 +370,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["numsharp_source_paths"], name)
             self.assertEqual("ndarray", row["surface"], name)
         for name in ("__iadd__", "__imul__", "__itruediv__", "__floordiv__", "__pow__", "__matmul__", "__abs__",
-                     "__index__", "__divmod__", "__array__", "__array_interface__", "__dlpack__", "__copy__"):
+                     "__index__", "__divmod__", "__array__", "__array_interface__", "__copy__"):
             self.assertEqual("missing", self.by_id[f"numpy.ndarray.{name}"]["status"], name)
         # A protocol NumPy fills only to refuse, and one NumPy declares absent.
         self.assertEqual("not_applicable", self.by_id["numpy.ndarray.__delitem__"]["applicability"])
@@ -565,11 +584,9 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual("missing", rows["numpy.dtypes.StringDType.__reduce__"]["status"])
 
     def test_classes_numsharp_lacks_mark_their_inherited_members_as_repeats(self):
-        """On memmap / recarray / record / MaskedRecords (no NumSharp type), a member inherited unchanged from a class
+        """On record and MaskedRecords (no NumSharp type), a member inherited unchanged from a class
         the catalog lists itself names that class in ``inherited_repeat``; what the class defines is its own API."""
         expected = {
-            "numpy.memmap.sum": "numpy.ndarray", "numpy.memmap.flush": None, "numpy.memmap.__getitem__": None,
-            "numpy.recarray.reshape": "numpy.ndarray", "numpy.recarray.field": None, "numpy.recarray.__getitem__": None,
             "numpy.record.item": "numpy.generic", "numpy.record.pprint": None,
             "numpy.ma.mrecords.MaskedRecords.filled": "numpy.ma.MaskedArray",
             "numpy.ma.mrecords.MaskedRecords.harden_mask": None,
@@ -577,10 +594,12 @@ class ObjectSurfaceTests(unittest.TestCase):
         for row_id, repeat_of in expected.items():
             self.assertEqual(repeat_of, self.by_id[row_id].get("inherited_repeat"), row_id)
         # A class NumSharp has a type for credits its inherited members by inheritance instead: none is a repeat.
-        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray"):
+        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray",
+                      "numpy.memmap", "numpy.recarray"):
             self.assertFalse([row["id"] for row in self.rows
                               if row.get("object_type") == owner and row.get("inherited_repeat")], owner)
-        self.assertIn("Inherited unchanged from numpy.ndarray", self.by_id["numpy.memmap.sum"]["notes"])
+        for row_id in ("numpy.memmap.flush", "numpy.recarray.field", "numpy.recarray.reshape"):
+            self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_scalar_type_members_are_credited_against_ndarray(self):
         """A NumPy scalar is a read-only 0-d NDArray: a scalar-type member is credited against NDArray by name or by
@@ -597,7 +616,12 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(("available", "alias", "NumSharp.NDArray.op_Addition"),
                          (add["status"], add["availability"], add["numsharp_target"]))
         self.assertEqual("missing", rows["numpy.generic.__pow__"]["status"], "C# has no ** operator")
-        self.assertEqual("missing", rows["numpy.integer.is_integer"]["status"])
+        for owner, members in (("integer", ("is_integer", "numerator", "denominator")),
+                               ("intc", ("bit_count",)),
+                               ("double", ("is_integer", "as_integer_ratio"))):
+            for name in members:
+                row = rows[f"numpy.{owner}.{name}"]
+                self.assertEqual(("available", "NumSharp.NDArray." + name), (row["status"], row["numsharp_target"]))
         refused = rows["numpy.void.__delitem__"]
         self.assertEqual(("missing", "not_applicable"), (refused["status"], refused["applicability"]))
         self.assertTrue(all(row["disposition"] == "candidate" for row in rows.values()))
@@ -614,7 +638,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             "surface": "np", "category": "Types", "notes": "Existing namespace class row.",
         }
         excluded = [
-            {**flatiter, "id": "numpy.recarray"},
+            {**flatiter, "id": "numpy.record"},
             {**flatiter, "id": "numpy.dtype", "status": "unsupported", "support": "unsupported"},
             {**flatiter, "id": "numpy.flatiter.base", "kind": "property"},
         ]

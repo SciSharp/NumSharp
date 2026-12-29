@@ -1039,11 +1039,11 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
                  gap: signature_gap.GapMap | None = None) -> tuple[list[dict[str, Any]], set[str]]:
     """Build the full catalog: every NumPy row matched against NumSharp, plus NumSharp-only rows.
 
-    In order: the headline exports (with aliases, support overrides and the stray-host gate), NumSharp-only
+    In order: the headline exports (with aliases and the stray-host gate), NumSharp-only
     members of the annotated modules, the extended submodule families, the object surfaces (members and
     Python protocols, then per-ufunc methods), NumPy's scalar types, and the members of every other public
-    NumPy class; then rows a credit consumed are dropped from the NumSharp-only set, the NumPy-oracle
-    evidence is joined, and every credited call gets its signature-parity record (signature_parity.attach).
+    NumPy class. Apply support overrides after all rows exist, remove NumSharp-only rows consumed by a credit,
+    join the NumPy-oracle evidence, and attach the signature-parity records.
 
     :param np: the imported, version-pinned numpy module.
     :param inventory: the reflected NumSharp inventory (load_numsharp_inventory).
@@ -1131,13 +1131,6 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
                 notes.append(f"NumSharp exports the {export['name']} type ({type_target}).")
 
         support = "declared" if (target or type_target) else "missing"
-        support_override = support_overrides.get(row_id)
-        if support_override:
-            support = support_override["status"]
-            if support not in VALID_SUPPORT - {"missing", "extension"}:
-                raise SystemExit(f"Invalid support status for {row_id}: {support}")
-            if support_override.get("notes"):
-                notes.append(support_override["notes"])
         if target:
             consumed_targets.add(target)
             member = targets[target]
@@ -1175,7 +1168,7 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
                 )
 
         matched = target or type_target
-        display_status = "missing" if not matched else support if support in {"partial", "unsupported"} else "available"
+        display_status = "available" if matched else "missing"
         row = {
             **export,
             "category": category_for(export["surface"], export["name"], export["kind"]),
@@ -1194,10 +1187,9 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
         rows.append(row)
 
     unknown_aliases = set(aliases) - seen_ids
-    unknown_support = set(support_overrides) - seen_ids
     unknown_strays = set(stray_allowlist) - seen_ids
-    if unknown_aliases or unknown_support or unknown_strays:
-        unknown = ", ".join(sorted(unknown_aliases | unknown_support | unknown_strays))
+    if unknown_aliases or unknown_strays:
+        unknown = ", ".join(sorted(unknown_aliases | unknown_strays))
         raise SystemExit(f"Overrides reference NumPy exports that were not discovered: {unknown}")
 
     # Stray-host gate: an in-scope NumPy export left "missing" whose name nevertheless exists on an
@@ -1271,6 +1263,21 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
         signature=numpy_signature, documentation_url=documentation_url,
         types_by_simple_name=numsharp_types_by_simple, category_of=member_category, excluded=compat_excluded,
     ))
+
+    numpy_rows = {row["id"]: row for row in rows if row["origin"] == "numpy"}
+    unknown_support = set(support_overrides) - numpy_rows.keys()
+    if unknown_support:
+        raise SystemExit(f"Support overrides reference undiscovered NumPy APIs: {', '.join(sorted(unknown_support))}")
+    for row_id, override in support_overrides.items():
+        support = override["status"]
+        if support not in VALID_SUPPORT - {"missing", "extension"}:
+            raise SystemExit(f"Invalid support status for {row_id}: {support}")
+        row = numpy_rows[row_id]
+        row["support"] = support
+        if row["numsharp_target"]:
+            row["status"] = support if support in {"partial", "unsupported"} else "available"
+        if override.get("notes"):
+            row["notes"] = " ".join(filter(None, (row["notes"], override["notes"])))
 
     # A facade member used by an extended mapping is no longer a NumSharp-only extension.
     consumed_targets.update(row["numsharp_target"] for row in rows
@@ -1462,7 +1469,7 @@ def excluded_from_percentages(row: dict[str, Any]) -> str | None:
 
     * ``not_applicable``: NumPy itself refuses every call (a unary ufunc's ``reduce``, ``del a[i]``, the ordering
       of ``ndarray.flags``); the protocol exists only because CPython creates it from a C slot.
-    * ``inherited_repeat``: a member that a class NumSharp has no type for (memmap, recarray, record, MaskedRecords)
+    * ``inherited_repeat``: a member that a class NumSharp has no type for (for example record or MaskedRecords)
       inherits unchanged from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
       type); that class's own row counts the API, and the missing class shows through its class row and its own
       members (object_surfaces.object_surface_rows).
@@ -1924,8 +1931,8 @@ def markdown_text(summary: dict[str, Any], rows: list[dict[str, Any]], numpy_ver
         f"**{all_apis['missing']} missing**, **{all_apis['partial']} partial**. "
         f"Another **{all_apis['excluded']['total']}** catalogued APIs are listed but not counted: "
         f"**{all_apis['excluded']['not_applicable']}** calls NumPy itself refuses, and "
-        f"**{all_apis['excluded']['inherited_repeat']}** members a class NumSharp has no type for (memmap, recarray, "
-        "record, MaskedRecords) inherits unchanged from a class whose own rows count them.",
+        f"**{all_apis['excluded']['inherited_repeat']}** members a class NumSharp has no type for (for example "
+        "record or MaskedRecords) inherits unchanged from a class whose own rows count them.",
         "",
         f"The catalog includes **{summary['ufunc_protocols']['total']} per-ufunc protocol methods** "
         "(each public `numpy.ufunc` method on every ufunc export of the compared namespaces, plus the "

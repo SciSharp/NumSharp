@@ -565,11 +565,12 @@ back to Core for matrix products.
 
 The generated dashboard is the exhaustive API list. The important capability-level gaps are:
 
-- no native `complex64`, datetime/timedelta, object, structured or void array storage;
+- object array storage is unavailable. Selected `complex64` and temporal operations remain incomplete.
+  Structured dtypes support fixed-width fields, with layout restrictions on shared views of individual fields.
 - no general object-array formatting inputs; `np.evaluate` has no node for the `np.strings`
   transformations (`upper`, `strip`, `replace`, `center`, ...): call them directly, and their result can
   then enter an expression, whose other nodes compute on text as NumPy does;
-- no GPU device or DLPack import (`np.from_dlpack` is missing).
+- DLPack import and export support CPU arrays.
 
 The dashboard identifies other API gaps per published revision. A method that exists can still have
 parameter, layout or dtype-specific differences; the text guide lists those for strings, including

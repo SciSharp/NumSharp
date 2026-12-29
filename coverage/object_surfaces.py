@@ -98,7 +98,7 @@ OBJECT_SURFACES = (
     # so every member it credits is its own masked-array code, never an inherited ndarray member.
     ObjectSurface("ma.MaskedArray", "Masked arrays", "NumSharp.NDMaskedArray"),
     ObjectSurface("matrix", "Matrix objects", "NumSharp.NDMatrix"),
-    ObjectSurface("recarray", "Record arrays", disposition="subsystem"),
+    ObjectSurface("recarray", "Record arrays", "NumSharp.NDRecArray"),
     ObjectSurface("record", "Record arrays", disposition="subsystem"),
     # numpy.char's chararray is NumSharp's NDCharArray (an NDArray subclass, like NDMatrix): its members, the
     # inherited ones included, are credited against it. Before generator 1.16.0 the surface had no owner, so all of
@@ -704,8 +704,8 @@ def ufunc_protocol_rows(
       NumPy sets their ``reduce`` to None; ``ma.maximum``/``ma.minimum`` have reduce and outer;
       the domained and unary wrappers have none. Only methods that are callable get rows.
 
-    Every row is ``missing``: NumSharp exposes ufuncs as functions, so no NumSharp member can
-    implement an object member. Rows never enter the headline scope.
+    Rows start as ``missing``. The object inventory then credits the NumSharp method facades
+    that implement these protocols. Rows never enter the headline scope.
 
     :param np: the imported, version-pinned ``numpy`` module.
     :param seen_ids: ids emitted so far; updated in place, and an id already present is skipped
@@ -1021,7 +1021,7 @@ def object_surface_rows(
     of its own name, else by protocol_credit's C# spellings; a protocol NumPy refuses for
     every call is marked ``not_applicable`` (protocol_refusal) and never credited.
 
-    On a surface NumSharp has no type for (memmap, recarray, record, MaskedRecords), a member the class
+    On a surface NumSharp has no type for (for example record or MaskedRecords), a member the class
     inherits UNCHANGED from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
     type) is marked ``inherited_repeat`` with that class's id: the row repeats an API whose own row already
     counts, so generate_coverage.is_api_row keeps it out of every percentage, and the missing class shows
@@ -1195,7 +1195,7 @@ def object_surface_rows(
                 if member is None and type_inventory is not None and is_protocol_name(name) and not refusal:
                     credit = protocol_credit(spec.path, name, spec.clr_type, type_inventory)
                 # A class NumSharp lacks repeats every member it inherits unchanged from a catalogued class
-                # (memmap's 150 ndarray members): the row is kept, marked, and left out of the percentages.
+                # (record's inherited scalar members): the row is kept, marked, and left out of the percentages.
                 repeat_of = None
                 if spec.clr_type is None and inspect.isclass(cls):
                     definer = defining_class(cls, name)

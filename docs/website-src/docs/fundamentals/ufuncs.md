@@ -142,19 +142,23 @@ Pass an explicit `dtype` to control it: `np.sum(x, dtype: np.float64)`.
 
 ---
 
-## NumSharp does not expose ufunc-object methods
+## Ufunc methods
 
-NumPy attaches `reduce`, `accumulate`, `reduceat`, `outer`, and `at` to the ufunc *object* (`np.add.reduce(x)`, `np.multiply.accumulate(x)`, `np.add.at(x, idx, v)`). NumSharp has no ufunc-object surface - use the **direct functions** instead:
+NumSharp keeps callable functions such as `np.add` and exposes selected NumPy ufunc methods through `np.ufunc`. Standard reductions and scans also have direct functions.
 
 | NumPy ufunc method | NumSharp equivalent |
 |--------------------|---------------------|
 | `np.add.reduce(x, axis)` | `np.sum(x, axis)` |
-| `np.multiply.reduce(x)` | `np.prod(x)` |
-| `np.maximum.reduce(x)` / `np.minimum.reduce(x)` | `np.max(x)` / `np.min(x)` |
-| `np.add.accumulate(x)` | `np.cumsum(x)` |
-| `np.multiply.accumulate(x)` | `np.cumprod(x)` |
-| `np.add.at(x, idx, v)` (unbuffered scatter-add) | `np.add(x, v, @out: ...)` / `np.put`/`np.place` (note: no *accumulating* scatter) |
-| `np.add.outer(a, b)` | `a[Slice.All, np.newaxis] + b` (broadcast; `newaxis` is an index object, not a slice-string token) |
+| `np.multiply.reduce(x)` | `np.prod(x, axis: 0)` |
+| `np.maximum.reduce(x)` / `np.minimum.reduce(x)` | `np.max(x, axis: 0)` / `np.min(x, axis: 0)` |
+| `np.add.accumulate(x)` | `np.cumsum(x, axis: 0)` |
+| `np.multiply.accumulate(x)` | `np.cumprod(x, axis: 0)` |
+| `np.add.at(x, idx, v)` (unbuffered scatter-add) | `np.ufunc.add.at(x, idx, v)` |
+| `np.maximum.at(x, idx, v)` | `np.ufunc.maximum.at(x, idx, v)` |
+| `np.add.reduceat(x, idx)` | `np.ufunc.add.reduceat(x, idx)` |
+| `np.maximum.accumulate(x)` / `np.minimum.accumulate(x)` | `np.ufunc.maximum.accumulate(x)` / `np.ufunc.minimum.accumulate(x)` |
+| `np.ma.add.reduce(x)` / `np.ma.multiply.accumulate(x)` | `np.ufunc.ma.add.reduce(x)` / `np.ufunc.ma.multiply.accumulate(x)` |
+| `np.add.outer(a, b)` for two vectors | `a[Slice.All, np.newaxis] + b` |
 
 `np.maximum`/`np.minimum` (the elementwise pairwise ufuncs) exist as direct functions and are distinct from `np.max`/`np.min` (the reductions), exactly as in NumPy.
 
@@ -200,7 +204,7 @@ np.sum(np.array(new byte[] { 200, 200, 200 }));   // uint64 result (600) - no ui
 ## Troubleshooting
 
 ### "`np.add.reduce` doesn't exist"
-NumSharp has no ufunc-object methods. Use `np.sum` (see the [table above](#numsharp-does-not-expose-ufunc-object-methods)).
+Use `np.sum(x, axis: 0)` for `np.add.reduce(x)`. The [ufunc methods table](#ufunc-methods) lists the C# spelling for the other supported methods.
 
 ### "My int32 sum came back int64"
 That's the reduce upcast rule (NEP 50) - accumulating reductions widen small integer inputs. `min`/`max`/`abs` preserve the dtype. Pass `dtype:` to override.
