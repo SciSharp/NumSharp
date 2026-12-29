@@ -122,7 +122,7 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
         # NumSharp's np.add / np.ma.add are functions: a namesake never credits an object member.
         for row_id in ("numpy.ufunc.outer", "numpy.add.reduce", "numpy.add.outer",
-                       "numpy.add.resolve_dtypes", "numpy.ma.add.reduce", "numpy.strings.add.reduce",
+                       "numpy.add.resolve_dtypes", "numpy.ma.add.outer", "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
                        "numpy.recarray.reshape", "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
@@ -134,9 +134,9 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_masked_array_and_vectorize_members_credit_their_numsharp_owners(self):
         """numpy.ma.MaskedArray maps to NDMaskedArray and numpy.vectorize to Vectorized.
 
-        Without an owner type every member read missing (94 named MaskedArray rows, NumSharp implements 82: API-parity
-        batch 12 added base, device, to_device, getfield and setfield);
-        each credit comes from a member NDMaskedArray declares itself (it has no NDArray base), and the
+        Without an owner type every member read missing. NumSharp implements 85 of the 94 named MaskedArray members,
+        including the mask-sharing property and two fill-value methods.
+        Each credit comes from a member NDMaskedArray declares itself (it has no NDArray base), and the
         members NumSharp lacks stay missing. Since generator 1.14.0 the class's 86 Python protocols are
         listed too, 26 of them credited through NDMaskedArray's operators, indexer and ToString.
         """
@@ -144,9 +144,11 @@ class ObjectSurfaceTests(unittest.TestCase):
         named = [row for row in masked if not row.get("python_protocol")]
         credited = [row for row in named if row["status"] == "available"]
         self.assertEqual(94, len(named))
-        self.assertEqual(82, len(credited))
+        self.assertEqual(85, len(credited))
+        member_aliases = {"get_fill_value": "GetFillValue", "set_fill_value": "SetFillValue"}
         for row in credited:
-            self.assertEqual("NumSharp.NDMaskedArray." + row["name"], row["numsharp_target"], row["id"])
+            target = member_aliases.get(row["name"], row["name"])
+            self.assertEqual("NumSharp.NDMaskedArray." + target, row["numsharp_target"], row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
         protocols = [row for row in masked if row.get("python_protocol")]
         self.assertEqual(86, len(protocols))
@@ -156,8 +158,10 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual("alias", row["availability"], row["id"])
             self.assertTrue(row["numsharp_target"].startswith("NumSharp.NDMaskedArray."), row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
-        for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords", "sharedmask"):
+        for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords"):
             self.assertEqual("missing", self.by_id[f"numpy.ma.MaskedArray.{gap}"]["status"], gap)
+        self.assertEqual("NumSharp.NDMaskedArray.sharedmask",
+                         self.by_id["numpy.ma.MaskedArray.sharedmask"]["numsharp_target"])
         self.assertEqual("NumSharp.NDMaskedArray.filled", self.by_id["numpy.ma.MaskedArray.filled"]["numsharp_target"])
         self.assertEqual("NumSharp.Vectorized.signature", self.by_id["numpy.vectorize.signature"]["numsharp_target"])
         self.assertEqual("missing", self.by_id["numpy.vectorize.pyfunc"]["status"])
