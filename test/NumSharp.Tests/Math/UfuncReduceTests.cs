@@ -61,18 +61,27 @@ namespace NumSharp.Tests.Math
         }
 
         [TestMethod]
-        public void RejectsComplex64InMethodsThatHaveNoComplex64Loop()
+        public void RunsArithmeticAndExtremumMethodsInComplex64()
         {
             using NDArray source = np.array(new[] { new Complex64(2, 1), new Complex64(3, 0) });
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.add.reduce(source));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.multiply.reduce(source));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.maximum.reduce(source));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.minimum.reduce(source));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.add.accumulate(source));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.multiply.accumulate(source));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.multiply.reduceat(source, new[] { 0 }));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.maximum.reduceat(source, new[] { 0 }));
-            Assert.ThrowsExactly<NotSupportedException>(() => np.ufunc.minimum.reduceat(source, new[] { 0 }));
+            using NDArray sum = np.ufunc.add.reduce(source);
+            using NDArray product = np.ufunc.multiply.reduce(source);
+            using NDArray maximum = np.ufunc.maximum.reduce(source);
+            using NDArray minimum = np.ufunc.minimum.reduce(source);
+            using NDArray sums = np.ufunc.add.accumulate(source);
+            using NDArray products = np.ufunc.multiply.accumulate(source);
+            using NDArray indexedProduct = np.ufunc.multiply.reduceat(source, new[] { 0 });
+            using NDArray indexedMaximum = np.ufunc.maximum.reduceat(source, new[] { 0 });
+            using NDArray indexedMinimum = np.ufunc.minimum.reduceat(source, new[] { 0 });
+            Assert.AreEqual(new Complex64(5, 1), sum.GetAtIndex<Complex64>(0));
+            Assert.AreEqual(new Complex64(6, 3), product.GetAtIndex<Complex64>(0));
+            Assert.AreEqual(new Complex64(3, 0), maximum.GetAtIndex<Complex64>(0));
+            Assert.AreEqual(new Complex64(2, 1), minimum.GetAtIndex<Complex64>(0));
+            CollectionAssert.AreEqual(new[] { new Complex64(2, 1), new Complex64(5, 1) }, sums.ToArray<Complex64>());
+            CollectionAssert.AreEqual(new[] { new Complex64(2, 1), new Complex64(6, 3) }, products.ToArray<Complex64>());
+            CollectionAssert.AreEqual(new[] { new Complex64(6, 3) }, indexedProduct.ToArray<Complex64>());
+            CollectionAssert.AreEqual(new[] { new Complex64(3, 0) }, indexedMaximum.ToArray<Complex64>());
+            CollectionAssert.AreEqual(new[] { new Complex64(2, 1) }, indexedMinimum.ToArray<Complex64>());
         }
 
         [TestMethod]

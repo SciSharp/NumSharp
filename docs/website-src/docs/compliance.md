@@ -171,8 +171,8 @@ columns, and `np.genfromtxt` and `np.fromregex` can populate them from text.
 
 ### NumPy dtype families not represented natively
 
-- Object and subarray dtypes are not implemented. `NDListArray` and the restricted
-  StringDType pickle reader do not introduce a general object dtype.
+- `NDListArray` and the restricted StringDType pickle reader cover specific cases that NumPy represents with an object dtype.
+  General object dtype storage is unavailable. Fixed-shape subarrays are supported as structured fields.
 - The extended long double of NumPy's Linux and macOS builds (`float128`, `complex256`) has no .NET storage
   type. `np.longdouble` and `np.clongdouble` are their own classes stored like float64 and complex128, as on
   NumPy's Windows build (see [C-type classes](dtypes.md#c-type-classes)).
@@ -473,9 +473,9 @@ bytes as NumPy's writer.
 - A `StringDType` array is written as NumPy writes it: a `'|O'` header and NumPy's protocol-4 pickle
   of the array, byte for byte (frames, memo and batches included). It loads with `allow_pickle: true`,
   with its NA values, `na_object` and `coerce`. `.npz` members follow the same rules.
-- Fixed-width structured records and opaque void values round-trip through NumPy files.
+- Fixed-width structured records, including subarray fields, and opaque void values round-trip through NumPy files.
 - Decimal cannot be saved because NumPy has no decimal dtype. Other object arrays (any pickle that is
-  not a `StringDType` array's), subarray, zero-width string, and
+  not a `StringDType` array's), zero-width string, and
   unsupported extended-precision descriptors are rejected with a capability-specific error.
 - `np.load(..., mmap_mode: ...)` supports read-only, read-write, and copy-on-write mapping for a
   `.npy` file path. Streams and byte arrays cannot be memory-mapped.

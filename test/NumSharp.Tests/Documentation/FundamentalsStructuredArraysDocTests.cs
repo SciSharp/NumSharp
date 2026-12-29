@@ -13,7 +13,7 @@ namespace NumSharp.Tests.Documentation
     [TestClass]
     public class FundamentalsStructuredArraysDocTests
     {
-        /// <summary>Comma strings parse scalar fields. Fixed-shape sub-array fields require separate storage support.</summary>
+        /// <summary>Comma strings parse scalar fields and fixed-shape subarray fields.</summary>
         [TestMethod]
         public void StructuredDtypeStrings_ParseScalarFields()
         {
@@ -21,8 +21,11 @@ namespace NumSharp.Tests.Documentation
             dtype.names.Should().Equal("f0", "f1", "f2");
             dtype.fields["f2"].Should().Be((np.dtype("S3"), 12));
             dtype.itemsize.Should().Be(15);
-            ((Action)(() => np.dtype("3int8, float32"))).Should().Throw<NotSupportedException>();
-            ((Action)(() => np.dtype("(2,3)f8"))).Should().Throw<NotSupportedException>();
+            DType subarrayRecord = np.dtype("3int8, float32");
+            subarrayRecord.fields["f0"].Should().Be((np.dtype(np.int8, [3]), 0));
+            subarrayRecord.fields["f1"].Should().Be((np.float32, 3));
+            subarrayRecord.itemsize.Should().Be(7);
+            np.dtype("(2,3)f8").Should().Be(np.dtype(np.float64, [2, 3]));
             np.dtype("()f8").Should().BeSameAs(np.float64);
             np.dtype("10S").ToString(true).Should().Be("dtype('S10')");
         }

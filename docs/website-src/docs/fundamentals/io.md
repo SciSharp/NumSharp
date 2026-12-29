@@ -78,7 +78,7 @@ Memory mapping requires a file path and a dtype with a compatible fixed-width st
 | `\|V8` or a field list | opaque void or structured | preserves widths, offsets and supported field byte orders |
 | - | Decimal | **`NotSupportedException`** - no NumPy dtype |
 
-Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Object arrays other than a `StringDType` array's pickle, subarray dtypes, zero-width `S0`/`U0`, `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
+Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Structured records can contain fixed-shape subarray fields. Object arrays other than a `StringDType` array's pickle, zero-width `S0`/`U0`, and `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
 
 ---
 

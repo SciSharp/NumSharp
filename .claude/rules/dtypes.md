@@ -186,10 +186,11 @@ A port of `_convert_from_str`:
   Use a name without a digit at the end.`, quoted by Python's `repr` (`data type "a'b" not understood`). A valid NumPy
   dtype of a class NumSharp lacks (`O` / `object` / `O4` / `O8`, and the C
   long double width where it is not 8 bytes, `DTypeRegistry.CLongDoubleSize`: `f16` / `c32` / `float128` /
-  `complex256` on 64-bit Linux, a sub-array dtype) is a `NotSupportedException` "is not supported
+  `complex256` on 64-bit Linux) is a `NotSupportedException` "is not supported
   by NumSharp", raised only where NumPy returns a dtype. `np.can_cast(str, …)`
   replaces a FROM string's parse error with NumPy's `did not understand one of the types; 'None' not accepted`. The 24
   C# spellings (`Int32`, `Single`, `Decimal`, …) are NumSharp's superset, asserted refused by NumPy.
+- A fixed-shape subarray descriptor such as `3f8` or `(2,3)i4` keeps its base dtype and shape and can be used as a record field.
 - Builtins are singletons (`np.dtype("i8")` is the same object every call, `isbuiltin 1`), and so are the datetime
   letters (`np.dtype("M")`) and the unsized string classes (`np.dtype("U")`, `np.dtype("S")`); datetime typestrs (`M8`,
   `M8[ns]`), sized strings and non-native descriptors are fresh.

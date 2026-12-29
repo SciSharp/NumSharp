@@ -79,7 +79,7 @@ Use strings when the dtype is dynamic (from config, JSON, a file header), or to 
 
 ## Dtype String Parsing
 
-NumSharp's `np.dtype(string)` mirrors NumPy 2.x for supported dtypes. It raises NumPy's `TypeError` for invalid strings and `NotSupportedException` for recognized forms such as `O` and subarray dtypes.
+NumSharp's `np.dtype(string)` mirrors NumPy 2.x for supported dtypes. It raises NumPy's `TypeError` for invalid strings and `NotSupportedException` for recognized forms such as `O`.
 
 ### Single-char codes
 
@@ -161,14 +161,15 @@ NumSharp lacks".
 A comma string - a top-level comma, a leading digit or a leading `()` - is read the way NumPy's `_commastring` reads
 it: each field is `[byte order][repeat count][byte order]dtype`. A field whose NumPy result is a plain dtype parses:
 `np.dtype("()f8")` is float64 (an empty repeat count is the type itself), and a count sizes an unsized string class,
-so `np.dtype("5U")` is `<U5`, `np.dtype("2>U")` is `>U2` and `np.dtype("3S")` is `S3`. A sub-array (`"3f8"`,
-`"(2,3)i4"`) throws `NotSupportedException` (`NumPy dtype '3f8' (a sub-array
-dtype) is not supported by NumSharp`), and only after NumPy's own errors in the string, which keep NumPy's type and
-text: a `ValueError` such as `invalid shape in fixed-type tuple: dimension does not fit into a C int.`,
+so `np.dtype("5U")` is `<U5`, `np.dtype("2>U")` is `>U2` and `np.dtype("3S")` is `S3`. A subarray descriptor such as
+`"3f8"` or `"(2,3)i4"` keeps the element dtype and fixed shape. Invalid strings keep NumPy's error type and message,
+including `ValueError` such as `invalid shape in fixed-type tuple: dimension does not fit into a C int.`,
 `inconsistent byte-order specification < and >` or `invalid itemsize in generic type tuple` (`"()U"`), a `TypeError`
 for a field NumPy does not understand (`np.dtype("F,xyz")` names `'xyz'`, although NumSharp has no `F`), and a
 `SyntaxError` for a repeat count that is not a Python literal (`np.dtype("01f8")`: `leading zeros in decimal integer
 literals are not permitted; use an 0o prefix for octal integers (<unknown>, line 1)`).
+
+Use `np.dtype(np.float32, [3])` or `np.dtype("3f4")` to describe a field of three `float32` elements. See [Structured arrays](fundamentals/structured-arrays.md#views-and-storage).
 
 ---
 
@@ -262,9 +263,8 @@ NumPy has several dtype families that NumSharp does not store as arrays. They ar
 | NumPy dtype | NumPy character | Why not in NumSharp |
 |-------------|-----------------|---------------------|
 | `object` / `O` | `O` | Arbitrary Python-object arrays. Use .NET collections; `NDArray<object>` is not supported. The string split functions return the specialized `NDListArray`, not a general object dtype. |
-| Sub-array dtypes | `('f4', (3,))`; comma strings with a repeat count: `"3f8"`, `"(2,)f8"` | NumPy dtype-with-subshape. Not supported. A count on an unsized string class is no sub-array: `"5U"` is `<U5`, and `"()f8"` is float64. |
 
-Every row above is tested in `test/NumSharp.Tests/Creation/DTypeStringParityTests.cs` with an `ExpectThrow` assertion. If you run into one of these in ported NumPy code, the exception message tells you which NumSharp alternative to use.
+`ExpectUnsupported` in `test/NumSharp.Tests/Creation/DTypeStringParityTests.cs` covers the object dtype spellings.
 
 ---
 
@@ -779,7 +779,6 @@ It throws `NotSupportedException` instead for NumPy dtypes NumSharp doesn't impl
 
 ```csharp
 np.dtype("object");    // throws - object dtype
-np.dtype("3f8");       // throws - a sub-array of three float64
 ```
 
 A comma string NumPy refuses throws NumPy's error instead:
@@ -889,7 +888,7 @@ On `NDArray` itself the key properties are `.dtype` (a `DType`, NumPy's `ndarray
 |-----------|------|
 | `TypeError` | A dtype string NumPy rejects too (`data type 'xyz' not understood`, a removed alias such as `'bool8'`) |
 | `ValueError` / `SyntaxError` | A comma string NumPy refuses (`invalid shape in fixed-type tuple.`, `format number 2 of "f8,x y" is not recognized`; a repeat count that is not a Python literal) |
-| `NotSupportedException` | An unsupported NumPy descriptor such as object or a subarray dtype |
+| `NotSupportedException` | An unsupported NumPy descriptor such as object |
 | `StringComputationNotSupportedException` | A delegate node of the expression engine (`NDExpr.Call` inside `np.evaluate`) given a text argument: its parameters are numbers. Every other node computes on text as NumPy does, or raises NumPy's own error |
 | `DTypePromotionError` | No common dtype, such as `StringDType` with a numeric dtype or `S` |
 | `UnicodeEncodeError` / `UnicodeDecodeError` | An invalid encoding conversion, such as non-ASCII `U` → `S` or invalid UTF-8 `S` → `T` |

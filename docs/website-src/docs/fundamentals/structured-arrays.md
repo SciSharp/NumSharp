@@ -28,7 +28,7 @@ The default layout packs fields consecutively. Use `align: true` for padding bas
 - An integer index selects one record. A primitive field read from that record returns a scalar. Record values read through `GetAtIndex` are represented as boxed fields in declaration order.
 - `np.save` and `np.load` preserve supported structured dtypes and field byte orders in `.npy` and `.npz` files.
 
-Fixed-width nested records and opaque `V` fields are supported. Fields with sub-array shapes or reference-owning storage currently raise `NotSupportedException`.
+Fixed-width nested records, opaque `V` fields and subarray fields are supported. Define a vector field with `new DTypeField("position", np.dtype(np.float32, [3]))`. A field view appends the field's shape to the record array's shape. Primitive element views require native byte order and record strides that are whole multiples of the element width on axes longer than one. Use `GetAtIndex` and `SetAtIndex` on the records for layouts outside those limits. Record fields require fixed-width storage without managed references.
 
 ## Read columns and text
 
