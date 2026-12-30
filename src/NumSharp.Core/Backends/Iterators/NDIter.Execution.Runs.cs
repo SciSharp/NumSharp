@@ -426,7 +426,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>What <see cref="StoreSelected"/> takes for a run.</summary>
         /// <param name="count">The number of elements.</param>
         /// <param name="selected">How many of them are selected.</param>
-        /// <param name="mixed">How many groups of 32 are partly selected (<see cref="SelectedElements.Count"/>).</param>
+        /// <param name="mixed">How many mask groups are partly selected (<see cref="SelectedElements.Count"/>).</param>
         /// <param name="packed">Whether there are values for the selected elements only.</param>
         /// <returns>Picoseconds, the order of magnitude.</returns>
         internal readonly long StoreCost(long count, long selected, long mixed, bool packed)

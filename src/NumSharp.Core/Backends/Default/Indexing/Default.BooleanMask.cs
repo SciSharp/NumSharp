@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 using NumSharp.Generic;
@@ -282,18 +281,15 @@ namespace NumSharp.Backends
         {
             int size = arr.dtypesize;
             byte* to = (byte*)arr.Address + arr.Shape.offset * size, which = (byte*)mask.Address + mask.Shape.offset;
+            if (value.typecode != arr.typecode)
+                value = value.astype(arr.typecode);
             if (splat)
             {
-                if (value.typecode != arr.typecode)
-                    value = value.astype(arr.typecode);
-                Vector128<byte> one = default;
-                Buffer.MemoryCopy((byte*)value.Address + value.Shape.offset * size, &one, sizeof(Vector128<byte>), size);
-                SelectedElements.Fill(to, size, (byte*)&one, size, which, arr.size);
+                // Fill reads exactly one element by value before it writes through the mask.
+                SelectedElements.Fill(to, size, (byte*)value.Address + value.Shape.offset * size, size, which, arr.size);
                 return;
             }
 
-            if (value.typecode != arr.typecode)
-                value = value.astype(arr.typecode);   // a fresh array, so it can't overlap
             if (!value.Shape.IsContiguous || NDMemOverlap.SolveMayShareMemory(arr, value, 0) != MemOverlap.No)
                 value = value.flatten();
             SelectedElements.Assign(to, size, (byte*)value.Address + value.Shape.offset * size, value.size, size, which, arr.size);

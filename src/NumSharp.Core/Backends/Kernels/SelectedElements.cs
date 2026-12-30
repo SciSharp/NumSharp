@@ -63,18 +63,32 @@ namespace NumSharp.Backends.Kernels
             return table;
         }
 
-        /// <summary>Which of the next few elements are selected.</summary>
-        /// <param name="mask">Their mask.</param>
-        /// <param name="count">Their number, at least 1; more than 32 count as 32.</param>
-        /// <returns>A bit per element, the first one's lowest.</returns>
+        // One bit per mask byte. The JIT folds the hardware checks for this process.
+        // The AVX2 pack and scatter instructions below still operate on groups of eight.
+        private static int MaskWidth => Vector512.IsHardwareAccelerated ? Vector512<byte>.Count
+            : Vector256.IsHardwareAccelerated ? Vector256<byte>.Count
+            : Vector128.IsHardwareAccelerated ? Vector128<byte>.Count : sizeof(ulong);
+
+        private static ulong FullMask => ulong.MaxValue >> (64 - MaskWidth);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static uint Bits(byte* mask, long count)
+        private static ulong Bits(byte* mask, long count)
         {
-            if (count >= 32)
-                return ~Vector256.Equals(Vector256.Load(mask), Vector256<byte>.Zero).ExtractMostSignificantBits();
-            uint bits = 0;
+            if (count >= MaskWidth)
+            {
+                if (Vector512.IsHardwareAccelerated)
+                    return ~Vector512.Equals(Vector512.Load(mask), Vector512<byte>.Zero).ExtractMostSignificantBits();
+                if (Vector256.IsHardwareAccelerated)
+                    return ~Vector256.Equals(Vector256.Load(mask), Vector256<byte>.Zero).ExtractMostSignificantBits();
+                if (Vector128.IsHardwareAccelerated)
+                    return (ushort)~Vector128.Equals(Vector128.Load(mask), Vector128<byte>.Zero).ExtractMostSignificantBits();
+                count = MaskWidth;
+            }
+
+            // No padding is required behind the last mask byte.
+            ulong bits = 0;
             for (int i = 0; i < count; i++)
-                bits |= (mask[i] != 0 ? 1u : 0u) << i;
+                bits |= (mask[i] != 0 ? 1UL : 0UL) << i;
             return bits;
         }
 
@@ -82,21 +96,21 @@ namespace NumSharp.Backends.Kernels
         /// <param name="mask">The mask.</param>
         /// <param name="count">The number of elements.</param>
         /// <param name="runs">Receives how many runs of neighbours they form.</param>
-        /// <param name="mixed">Receives how many groups of 32 elements, counted from the first, are neither all selected nor all left
+        /// <param name="mixed">Receives how many mask groups, counted from the first, are neither all selected nor all left
         ///     out: those take the time of <see cref="Store(byte*, byte*, int, byte*, long)"/>.</param>
         /// <returns>The number of selected elements.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long Count(byte* mask, long count, out long runs, out long mixed)
         {
             long selected = 0, begun = 0, partly = 0;
-            uint last = 0;   // whether the element before was selected
-            for (long i = 0; i < count; i += 32)
+            ulong last = 0;   // whether the element before was selected
+            for (long i = 0; i < count; i += MaskWidth)
             {
-                uint bits = Bits(mask + i, count - i);
+                ulong bits = Bits(mask + i, count - i);
                 selected += BitOperations.PopCount(bits);
                 begun += BitOperations.PopCount(bits & ~(bits << 1 | last));
-                last = bits >> 31;
-                partly += bits + 1 > 1 ? 1 : 0;   // neither 0 nor all ones
+                last = bits >> (MaskWidth - 1);
+                partly += bits != 0 && bits != FullMask ? 1 : 0;
             }
 
             runs = begun;
@@ -126,9 +140,9 @@ namespace NumSharp.Backends.Kernels
         /// <param name="size">An element's bytes.</param>
         /// <param name="count">The number of elements.</param>
         /// <param name="selected">How many of them are selected.</param>
-        /// <param name="mixed">The groups of 32 that are partly selected.</param>
+        /// <param name="mixed">The mask groups that are partly selected.</param>
         /// <returns>Picoseconds.</returns>
-        internal static long StoreCost(int size, long count, long selected, long mixed) => 30 * count + 32 * mixed * (HasMaskedStore(size) ? 28 * size : 20 + 400 * selected / count);
+        internal static long StoreCost(int size, long count, long selected, long mixed) => 30 * count + MaskWidth * mixed * (HasMaskedStore(size) ? 28 * size : 20 + 400 * selected / count);
 
         /// <summary>What it takes to find the selected elements and move them one after another.</summary>
         /// <param name="count">The number of elements.</param>
@@ -171,10 +185,10 @@ namespace NumSharp.Backends.Kernels
         private static void Pack<T>(T* packed, T* from, byte* mask, long count) where T : unmanaged
         {
             fixed (ulong* positions = s_positions)
-                for (long i = 0; i < count; i += 32, from += 32)
+                for (long i = 0; i < count; i += MaskWidth, from += MaskWidth)
                 {
-                    uint bits = Bits(mask + i, count - i);
-                    if (!Avx2.IsSupported || sizeof(T) > 8 || count - i < 32)
+                    ulong bits = Bits(mask + i, count - i);
+                    if (!Avx2.IsSupported || sizeof(T) > 8 || count - i < MaskWidth)
                     {
                         for (; bits != 0; bits &= bits - 1)
                             *packed++ = from[(uint)BitOperations.TrailingZeroCount(bits)];
@@ -183,9 +197,9 @@ namespace NumSharp.Backends.Kernels
 
                     if (bits == 0)
                         continue;
-                    for (int g = 0; g < 32; g += 8, bits >>= 8)
+                    for (int g = 0; g < MaskWidth; g += 8, bits >>= 8)
                     {
-                        uint some = bits & 0xFF;
+                        uint some = (uint)bits & 0xFF;
                         PackEight((byte*)packed, (byte*)(from + g), sizeof(T), some, positions);
                         packed += (uint)BitOperations.PopCount(some);
                     }
@@ -264,10 +278,10 @@ namespace NumSharp.Backends.Kernels
         private static void Unpack<T>(T* to, T* packed, byte* mask, long count) where T : unmanaged
         {
             fixed (ulong* ranks = s_ranks)
-                for (long i = 0; i < count; i += 32, to += 32)
+                for (long i = 0; i < count; i += MaskWidth, to += MaskWidth)
                 {
-                    uint bits = Bits(mask + i, count - i);
-                    if (!Avx2.IsSupported || sizeof(T) is not (4 or 8) || count - i < 32)
+                    ulong bits = Bits(mask + i, count - i);
+                    if (!Avx2.IsSupported || sizeof(T) is not (4 or 8) || count - i < MaskWidth)
                     {
                         for (; bits != 0; bits &= bits - 1)
                             to[(uint)BitOperations.TrailingZeroCount(bits)] = *packed++;
@@ -276,9 +290,9 @@ namespace NumSharp.Backends.Kernels
 
                     if (bits == 0)
                         continue;
-                    for (int g = 0; g < 32; g += 8, bits >>= 8)
+                    for (int g = 0; g < MaskWidth; g += 8, bits >>= 8)
                     {
-                        uint some = bits & 0xFF;
+                        uint some = (uint)bits & 0xFF;
                         if (sizeof(T) == 4)
                             Avx2.MaskStore((uint*)(to + g), Lanes4(some),
                                 Avx2.PermuteVar8x32(Vector256.Load((uint*)packed), Avx2.ConvertToVector256Int32((byte*)(ranks + some)).AsUInt32()));
@@ -323,26 +337,23 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void Store<T>(T* to, T* from, byte* mask, long count) where T : unmanaged
         {
-            for (long i = 0; i < count; i += 32, to += 32, from += 32)
+            for (long i = 0; i < count; i += MaskWidth, to += MaskWidth, from += MaskWidth)
             {
-                uint bits = Bits(mask + i, count - i);
-                if (bits == uint.MaxValue)
-                    // Not by a copy routine: a call from here, with a 256-bit constant in a register, takes 80 ns, because the runtime's
-                    // routine has instructions of the old encoding and the processor has to put the upper halves aside for them.
-                    for (int v = 0; v < sizeof(T); v++)
-                        Vector256.Load((byte*)from + 32 * v).Store((byte*)to + 32 * v);
-                else if (!Avx2.IsSupported || sizeof(T) is not (4 or 8) || count - i < 32)
+                ulong bits = Bits(mask + i, count - i);
+                if (bits == FullMask)
+                    new ReadOnlySpan<T>(from, MaskWidth).CopyTo(new Span<T>(to, MaskWidth));
+                else if (!Avx2.IsSupported || sizeof(T) is not (4 or 8) || count - i < MaskWidth)
                     for (; bits != 0; bits &= bits - 1)
                     {
                         uint at = (uint)BitOperations.TrailingZeroCount(bits);
                         to[at] = from[at];
                     }
                 else if (bits != 0 && sizeof(T) == 4)
-                    for (int g = 0; g < 32; g += 8, bits >>= 8)
-                        Avx2.MaskStore((uint*)(to + g), Lanes4(bits & 0xFF), Vector256.Load((uint*)(from + g)));
+                    for (int g = 0; g < MaskWidth; g += 8, bits >>= 8)
+                        Avx2.MaskStore((uint*)(to + g), Lanes4((uint)bits & 0xFF), Vector256.Load((uint*)(from + g)));
                 else if (bits != 0)
-                    for (int g = 0; g < 32; g += 4, bits >>= 4)
-                        Avx2.MaskStore((ulong*)(to + g), Lanes8(bits & 15), Vector256.Load((ulong*)(from + g)));
+                    for (int g = 0; g < MaskWidth; g += 4, bits >>= 4)
+                        Avx2.MaskStore((ulong*)(to + g), Lanes8((uint)bits & 15), Vector256.Load((ulong*)(from + g)));
             }
         }
 
@@ -380,8 +391,8 @@ namespace NumSharp.Backends.Kernels
         private static long StoreApart<T>(byte* to, long step, T* from, byte* mask, long count, bool packed) where T : unmanaged
         {
             long selected = 0;
-            for (long i = 0; i < count; i += 32, to += 32 * step, from += packed ? 0 : 32)
-                for (uint bits = Bits(mask + i, count - i); bits != 0; bits &= bits - 1, selected++)
+            for (long i = 0; i < count; i += MaskWidth, to += MaskWidth * step, from += packed ? 0 : MaskWidth)
+                for (ulong bits = Bits(mask + i, count - i); bits != 0; bits &= bits - 1, selected++)
                 {
                     uint at = (uint)BitOperations.TrailingZeroCount(bits);
                     *(T*)(to + at * step) = from[packed ? selected : at];
@@ -407,7 +418,7 @@ namespace NumSharp.Backends.Kernels
                 case 2: Fill(to, step, *(ushort*)value, mask, count); return;
                 case 4: Fill(to, step, *(uint*)value, mask, count); return;
                 case 8: Fill(to, step, *(ulong*)value, mask, count); return;
-                default: Fill(to, step, *(Vector128<ulong>*)value, mask, count); return;
+                default: Fill(to, step, Unsafe.ReadUnaligned<UInt128>(value), mask, count); return;
             }
         }
 
@@ -421,27 +432,38 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void Fill<T>(byte* to, long step, T value, byte* mask, long count) where T : unmanaged
         {
-            // A vector of the value: as many copies as 32 bytes hold, whatever the width.
-            T* copies = stackalloc T[32 / sizeof(T)];
-            for (int i = 0; i < 32 / sizeof(T); i++)
-                copies[i] = value;
-            var all = Vector256.Load((byte*)copies);
+            // Broadcast once per row. A 16-byte element already fills a 128-bit lane group.
+            var narrow = sizeof(T) == 16 ? Unsafe.BitCast<T, Vector128<byte>>(value) : Vector128.Create(value).AsByte();
+            var wide = Vector256.Create(narrow, narrow);
             bool adjacent = step == sizeof(T);
-            for (long i = 0; i < count; i += 32, to += 32 * step)
+            for (long i = 0; i < count; i += MaskWidth, to += MaskWidth * step)
             {
-                uint bits = Bits(mask + i, count - i);
-                if (adjacent && bits == uint.MaxValue)
+                ulong bits = Bits(mask + i, count - i);
+                if (bits == 0)
+                    continue;
+                if (adjacent && bits == FullMask && Vector128.IsHardwareAccelerated)
+                {
+                    // MaskWidth elements occupy sizeof(T) registers.
                     for (int v = 0; v < sizeof(T); v++)
-                        all.Store(to + 32 * v);
-                else if (!adjacent || !Avx2.IsSupported || sizeof(T) is not (4 or 8) || count - i < 32)
+                    {
+                        byte* dst = to + v * MaskWidth;
+                        if (Vector512.IsHardwareAccelerated)
+                            Vector512.Create(wide, wide).Store(dst);
+                        else if (Vector256.IsHardwareAccelerated)
+                            wide.Store(dst);
+                        else
+                            narrow.Store(dst);
+                    }
+                }
+                else if (!adjacent || !HasMaskedStore(sizeof(T)) || count - i < MaskWidth)
                     for (; bits != 0; bits &= bits - 1)
                         *(T*)(to + (uint)BitOperations.TrailingZeroCount(bits) * step) = value;
-                else if (bits != 0 && sizeof(T) == 4)
-                    for (int g = 0; g < 32; g += 8, bits >>= 8)
-                        Avx2.MaskStore((uint*)to + g, Lanes4(bits & 0xFF), all.AsUInt32());
-                else if (bits != 0)
-                    for (int g = 0; g < 32; g += 4, bits >>= 4)
-                        Avx2.MaskStore((ulong*)to + g, Lanes8(bits & 15), all.AsUInt64());
+                else if (sizeof(T) == 4)
+                    for (int g = 0; g < MaskWidth; g += 8, bits >>= 8)
+                        Avx2.MaskStore((uint*)to + g, Lanes4((uint)bits & 0xFF), wide.AsUInt32());
+                else
+                    for (int g = 0; g < MaskWidth; g += 4, bits >>= 4)
+                        Avx2.MaskStore((ulong*)to + g, Lanes8((uint)bits & 15), wide.AsUInt64());
             }
         }
 
@@ -461,7 +483,7 @@ namespace NumSharp.Backends.Kernels
         {
             if (step != size || !HasMaskedStore(size))
                 return StoreApart(to, step, values, size, mask, count, packed: true);
-            // Block by block, so that only the block with the last values is written one by one. The blocks are whole groups of 32.
+            // Block by block, so that only the block with the last values is written one by one. Each block holds a whole number of mask groups.
             const long block = 1024;
             long taken = 0;
             for (long i = 0; i < count; i += block)

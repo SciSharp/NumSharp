@@ -79,7 +79,7 @@ paths:
     rank is the element mask itself. `a[mask, 0:1]`, `a[mask, -1:]` and an `(n,)` mask over a strided `(n, 1)` view are
     NumPy's `(k, 1)` selections (`Selection/BooleanMaskingTests.cs` `LeadingMask_*`).
 - `a[mask] = v` with a mask whose bytes lie side by side goes through `SelectedElements.Fill` (one value) and `.Assign` (as many
-  as are selected), 32 mask bytes at a time (`Backends/Kernels/SelectedElements.cs`): a test per element mispredicts at half the
+  as are selected), one mask vector at a time (`Backends/Kernels/SelectedElements.cs`): a test per element mispredicts at half the
   elements of a scattered mask, 5 ns each. An element that is not selected is never written, not even with its own value, and no
   value behind the last one is read. A stepped mask keeps the loop with a test per element. A dense array under a dense mask of
   its own shape skips the iterator, too (`BooleanMaskSetRun`): over ten elements the iterator and the arrays made for the value

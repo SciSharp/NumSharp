@@ -48,6 +48,25 @@ namespace NumSharp.Tests.Selection
                 return expected;
             });
 
+        // NumPy 2.5.4: a = np.arange(68, dtype=dt), x = a[1:66], x[mask] = x[32:33].
+        // The first 32 selected elements precede the source, the last selected one is the tail.
+        [TestMethod]
+        public void ScalarFromAnOffsetViewSurvivesWholeGroupsAndTheTail()
+        {
+            using var mask = np.array(Enumerable.Range(0, 65).Select(i => i < 32 || i == 33 || i >= 63).ToArray());
+            using var source = np.arange(68);
+            foreach (var type in new[] { NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.Int32, NPTypeCode.Int64, NPTypeCode.Complex })
+            {
+                using var a = source.astype(type);
+                using var x = a["1:66"];
+                using var value = x["32:33"];
+                x[mask] = value;
+                using var expected = np.array(Enumerable.Range(0, 68)
+                    .Select(i => i is >= 1 and <= 32 or 34 or 64 or 65 ? 33 : i).ToArray()).astype(type);
+                CollectionAssert.AreEqual(expected.tobytes(), a.tobytes(), type.ToString());
+            }
+        }
+
         /// <summary>One value for each selected element, consumed in order, with none, a few and many values behind the row's own: the row takes
         ///     exactly its own, and says how many.</summary>
         [TestMethod]
@@ -156,8 +175,8 @@ namespace NumSharp.Tests.Selection
         {
             foreach (int size in Sizes)
                 foreach (int step in new[] { size, 2 * size, 3 * size + 1, -size })
-                    // Around the groups of 32, around a block of 1,024, and longer.
-                    foreach (int count in new[] { 1, 7, 31, 32, 33, 64, 100, 1023, 1024, 1025, 1100, 2100 })
+                    // Around each mask width, a block of 1,024, and longer.
+                    foreach (int count in new[] { 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 1023, 1024, 1025, 1100, 2100 })
                         foreach (byte[] mask in Masks(count, count + size))
                         {
                             int span = System.Math.Abs(step) * (count - 1) + size;

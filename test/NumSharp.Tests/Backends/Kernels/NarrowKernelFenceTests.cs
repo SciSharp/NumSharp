@@ -90,8 +90,7 @@ namespace NumSharp.Tests.Backends.Kernels
         public void SelectedElements_FilledAndAssigned()
         {
             NeedsFences();
-            using FencedMemory elements = new(11), masks = new(1), packed = new(11);
-            byte* value = stackalloc byte[16];
+            using FencedMemory elements = new(11), masks = new(1), packed = new(11), scalar = new(1);
             foreach (int size in new[] { 1, 2, 4, 8, 16 })
                 foreach (int count in Enumerable.Range(0, 70).Concat(new[] { 500, 1023, 1024, 1025, 1100, 2600 }))
                     for (int kind = 0; kind < 4; kind++)
@@ -100,7 +99,8 @@ namespace NumSharp.Tests.Backends.Kernels
                         byte* mask = masks.Place(count, atEnd: true), to = elements.Place((long)count * size, atEnd: true);
                         for (int i = 0; i < count; i++)
                             mask[i] = (byte)(kind == 0 ? 1 : kind == 1 ? 0 : draw.Next(kind == 2 ? 2 : 40) == 0 ? 1 : 0);
-                        new System.Random(7).NextBytes(new Span<byte>(value, 16));
+                        byte* value = scalar.Place(size, atEnd: true);
+                        new System.Random(7).NextBytes(new Span<byte>(value, size));
                         int selected = new Span<byte>(mask, count).ToArray().Count(m => m != 0);
                         byte* values = packed.Place((long)selected * size, atEnd: true);
                         new System.Random(count).NextBytes(new Span<byte>(values, selected * size));

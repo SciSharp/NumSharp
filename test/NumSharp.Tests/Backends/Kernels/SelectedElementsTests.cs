@@ -23,8 +23,8 @@ namespace NumSharp.Tests.Backends.Kernels
         /// <summary>The widths of an element.</summary>
         private static readonly int[] Sizes = { 1, 2, 4, 8, 16 };
 
-        /// <summary>The lengths: every one up to a few groups of 32, and a longer one.</summary>
-        private static readonly int[] Lengths = Enumerable.Range(0, 100).Append(500).ToArray();
+        /// <summary>The lengths cover multiple groups and both sides of each vector boundary.</summary>
+        private static readonly int[] Lengths = Enumerable.Range(0, 130).Append(500).ToArray();
 
         /// <summary>Check the platform before any test constructs its first fenced region.</summary>
         /// <exception cref="AssertInconclusiveException">The host cannot reserve the Windows guard pages.</exception>
@@ -102,7 +102,8 @@ namespace NumSharp.Tests.Backends.Kernels
                 long selected = SelectedElements.Count(Put(fence, mask, atEnd), count, out long runs, out long mixed);
                 long expected = mask.LongCount(m => m != 0), begun = mask.Where((m, i) => m != 0 && (i == 0 || mask[i - 1] == 0)).LongCount();
                 // The last group is stored element by element when it is short, so it counts as partly selected.
-                long partly = mask.Chunk(32).LongCount(group => group.Any(m => m != 0) && (group.Length < 32 || group.Any(m => m == 0)));
+                int width = DirectILKernelGenerator.VectorBytes is 0 ? sizeof(ulong) : DirectILKernelGenerator.VectorBytes;
+                long partly = mask.Chunk(width).LongCount(group => group.Any(m => m != 0) && (group.Length < width || group.Any(m => m == 0)));
                 if ((selected, runs, mixed) != (expected, begun, partly))
                     Assert.Fail($"{what}: {selected} in {runs} runs, {mixed} groups mixed, not {expected} in {begun}, {partly} mixed");
             });
