@@ -565,7 +565,7 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     its blocks have the elements that a call of a kernel is worth. Loops inside the loop over 64 elements, which this was before,
         ///     took twice as long as the arithmetic.
         /// </summary>
-        /// <param name="type">The dtype: in float64 the engine computes the functions, so that every expression with one is divided.</param>
+        /// <param name="type">The dtype used for every leaf and result.</param>
         [NDScoped]
         [TestMethod]
         [DataRow(NPTypeCode.Single)]
@@ -575,16 +575,21 @@ namespace NumSharp.Tests.Backends.Iterators
             NDArray Some(int k) => ((np.arange(3000) * (7 + k) % 101) / 51.0 - 1).astype(type);
             var exprs = Formula(new System.Random(5), new NDExpr[] { Some(0), Some(1), Some(2), Some(3) }, 70, 6);
             var loop = (NDExprBlockLoop)new TupleNode(exprs).GetProgram(null).Kernel.Target;
+            var steps = loop.Steps.ToArray();
             using var scope = new AssertionScope();
-            loop.Steps.Length.Should().BeGreaterThan(25);
-            loop.Steps.ToArray().Should().NotContain(step => step.Kernel.Target is NDExprBlockLoop, "a loop inside would lay its blocks out anew for every block");
-            if (type == NPTypeCode.Double || NumSharp.Utilities.NDHypotMath.SimdAvailable)
-                loop.Steps.ToArray().Count(step => step.IsEngine).Should().BeGreaterThan(type == NPTypeCode.Double ? 8 : 0, "np.hypot has a vector loop, and in float64 the engine also computes the other functions");
-            else
-                np.evaluate(exprs).Select(Text).Should().Equal(OneByOne(exprs).Select(Text),
-                    "without a vector hypot loop the float32 fallback must still agree with each expression alone");
+            steps.Should().NotContain(step => step.Kernel.Target is NDExprBlockLoop, "a loop inside would lay its blocks out anew for every block");
+            steps.Count(step => step.Operands[^1] >= 0).Should().Be(exprs.Length, "each expression writes one output");
+            steps.Count(step => step.Operands[^1] < 0).Should().BeGreaterThan(loop.BufferBytes.Length, "the intermediates reuse scratch buffers");
+
+            // Without dedicated math loops, several functions can stay in one element kernel.
+            bool doubleLoops = type == NPTypeCode.Double && Exponentials.Supported(UnaryOp.Exp, type) && Logarithms.Supported(UnaryOp.Log, type);
+            if (doubleLoops || (type == NPTypeCode.Single && DirectILKernelGenerator.CanUseSimd(type)))
+                steps.Length.Should().BeGreaterThan(25);
+            if (doubleLoops || NumSharp.Utilities.NDHypotMath.SimdAvailable)
+                steps.Count(step => step.IsEngine).Should().BeGreaterThan(doubleLoops ? 8 : 0, "the available math loops should run as separate steps");
+
+            np.evaluate(exprs).Select(Text).Should().Equal(OneByOne(exprs).Select(Text), "every plan must preserve the results of separate calls");
             loop.BlockElements.Should().BeInRange(256, 512, "of {0} buffers", loop.BufferBytes.Length);
-            loop.BufferBytes.Length.Should().BeLessThan(loop.Steps.Length, "a buffer is taken again when nothing reads it any more");
 
             // Two expressions with little between them stay in the first-level cache, which holds more of their elements than that.
             var few = (NDExprBlockLoop)new TupleNode(new[] { (NDExpr)Some(0) + 1, (NDExpr)Some(1) * 2 }).GetProgram(null).Kernel.Target;
