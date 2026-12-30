@@ -125,7 +125,7 @@ namespace NumSharp.Backends.Iteration
         /// second gets the first one's kernel.</param>
         /// <returns>The compiled (cached) inner loop over the inputs and then the output.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="inputTypes"/> is null.</exception>
-        /// <exception cref="ArgumentException"><paramref name="inputTypes"/> is empty.</exception>
+        /// <exception cref="ArgumentException"><paramref name="inputTypes"/> is empty or names a non-storage dtype.</exception>
         /// <exception cref="InvalidOperationException">The tree reads an input past the list.</exception>
         public NDInnerLoopFunc Compile(
             NPTypeCode[] inputTypes, NPTypeCode outputType, string? cacheKey)
@@ -133,6 +133,7 @@ namespace NumSharp.Backends.Iteration
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
             if (Holds(NDExprContent.Extension))
                 return ExpandExtensions().Compile(inputTypes, outputType, cacheKey);
+            inputTypes = CheckedInputTypes(inputTypes);
             try
             {
                 return ExpandAndCompile();

@@ -232,6 +232,10 @@ namespace NumSharp.Backends
         {
             if (expr is null) throw new ArgumentNullException(nameof(expr));
             if (operands is null) throw new ArgumentNullException(nameof(operands));
+            // A delegate can run before a mask, initial value or weight is fetched.
+            // Keep the same positional bindings through every stage of this call.
+            if (expr.Holds(NDExprContent.Call))
+                operands = (NDArray[])operands.Clone();
             ThrowIfNoOperands(operands);
 
             var program = expr.GetProgram(operands, out var inputs, out var supply);

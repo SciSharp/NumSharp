@@ -44,7 +44,7 @@ public abstract partial class NDExpr
         /// <param name="g">What its readers give each element, in full.</param>
         /// <param name="axis">The axis, not negative.</param>
         /// <param name="before">The element before each one, as an array.</param>
-        /// <param name="operandOf">The operand behind each input of the step, less the element before.</param>
+        /// <param name="source">The inputs of the step in their original and scan layouts.</param>
         /// <param name="types">The dtypes of the step's inputs.</param>
         /// <returns>What each step hands to the element before it, or null for nothing.</returns>
         /// <remarks>
@@ -62,7 +62,7 @@ public abstract partial class NDExpr
         /// </remarks>
         /// <exception cref="NotSupportedException">A rule takes a step's values whole, or gives a gradient to what its value has read whole, or a
         ///     node on the way has no derivative.</exception>
-        private E OfRuledRecurrence(E y, NDExprRecurrence scan, E g, int axis, E before, Func<int, E> operandOf, NPTypeCode[] types)
+        private E OfRuledRecurrence(E y, NDExprRecurrence scan, E g, int axis, E before, ScanInputs source, NPTypeCode[] types)
         {
             int inputs = scan.StepInputs.Length;
             var arriving = new InputNode(inputs, isCarried: false);
@@ -70,7 +70,7 @@ public abstract partial class NDExpr
             // The element before, the operands that a variable reaches, and what only a rule names.
             var wanted = new List<E> { scan.StepInputs[scan.Carried] };
             for (int i = 0; i < inputs; i++)
-                if (i != scan.Carried && Reaches(operandOf(i)))
+                if (i != scan.Carried && Reaches(source.Original(i)))
                     wanted.Add(scan.StepInputs[i]);
             int own = wanted.Count;
             foreach (var (input, whole) in BesidesTheStep(y, scan))
@@ -81,7 +81,7 @@ public abstract partial class NDExpr
             E back = g, passed = null;
             if (given[0] is { } handedBack)
             {
-                var dependence = DependenceOn(arriving);
+                var dependence = DependenceOn(arriving, TypeOf(y));
                 switch (dependence.Resolve(handedBack))
                 {
                     case Dependence.None:
@@ -96,7 +96,10 @@ public abstract partial class NDExpr
                     default:
                         // The last step first: what arrives at an element is what its readers give it and what the step after it has just
                         // handed back, which in this order is the element before.
-                        passed = E.Flip(E.Scan(InTheOtherOrder(handedBack, dependence, E.Flip(g, axis) + E.Prev), 0.0, scan.Axis), axis);
+                        var reversed = new ReversedStep(y, scan, before, source, ShapeOf(y).NDim - axis);
+                        var gradients = new Dictionary<E, E>(ReferenceEqualityComparer.Instance) { [arriving] = E.Flip(g, axis) + E.Prev };
+                        E body = reversed.Bind(handedBack, gradients, node => dependence[node] == Dependence.None, this);
+                        passed = E.Flip(E.Scan(body, 0.0, scan.Axis), axis);
                         back = g + E.Shift(passed, -1, axis, fill: 0.0);
                         break;
                 }
@@ -105,39 +108,39 @@ public abstract partial class NDExpr
             var context = OverArrays(back);
             for (int i = 1; i < own; i++)
                 if (given[i] is { } share)
-                    Give(y, operandOf(((InputNode)wanted[i]).Index), Bound(share, context));
+                    source.GiveTo(this, ((InputNode)wanted[i]).Index, Bound(share, context));
             for (int i = own; i < given.Length; i++)
                 if (given[i] is { } share)
                     Accumulate(wanted[i], Bound(share, context));
             return passed;
 
-            NDExprBindContext OverArrays(E gradient) => StepsAsArrays(y, scan, before, operandOf, arriving, gradient);
+            NDExprBindContext OverArrays(E gradient) => StepsAsArrays(y, scan, before, source, arriving, gradient);
+        }
 
-            // The step as the body of a scan from the last element to the first. What does not wait for the gradient is an array there, computed
-            // before the loop and turned round.
-            E InTheOtherOrder(E expression, NDExprSharedNodes.PostOrder<Dependence> dependence, E arrives)
+        /// <summary>Writes a step in reverse order. Only the original scan and its inputs are shared by later reverse passes.</summary>
+        private sealed class ReversedStep(E y, NDExprRecurrence scan, E before, ScanInputs source, int behind)
+        {
+            // Compute each independent expression in full before flipping it. For example,
+            // a cumulative sum of the input would have a different value over the reversed input.
+            public E Bind(E expression, Dictionary<E, E> gradients, Func<E, bool> independent, ReversePass pass)
             {
-                var arrays = OverArrays(null);
-                var turned = new Dictionary<E, E>(ReferenceEqualityComparer.Instance);
-                int behind = ShapeOf(y).NDim - axis;   // how many axes there are from the scan's on
-                // Before anything is bound: a shape can ask a class of the caller's, which has to happen on this thread.
+                var arrays = StepsAsArrays(y, scan, before, source);
+                var turned = new Dictionary<E, E>(gradients, ReferenceEqualityComparer.Instance);
                 var pending = new Stack<E>();
                 var met = new HashSet<E>(ReferenceEqualityComparer.Instance);
                 pending.Push(expression);
                 while (pending.TryPop(out var node))
                 {
-                    if (node is ConstNode || ReferenceEquals(node, arriving) || !met.Add(node))
+                    if (node is ConstNode || gradients.ContainsKey(node) || !met.Add(node))
                         continue;
-                    if (dependence[node] == Dependence.None)
+                    if (independent(node))
                     {
                         E there = Bound(node, arrays);
-                        var dims = ShapeOf(there).dimensions;
+                        var dims = pass.ShapeOf(there).dimensions;
                         turned[node] = dims.Length >= behind && dims[^behind] != 1 ? E.Flip(there, dims.Length - behind) : there;
                         continue;
                     }
-
-                    if (node is ReduceNode or WeightedAverageNode or ArrayFunctionNode)
-                        throw new NotSupportedException($"A reverse rule inside NDExpr.Scan gives an array of shape {Shape.PythonTupleRepr(DimsOf(node.OperandAt(0)))}, which does not go into the scan's {Shape.PythonTupleRepr(DimsOf(y))}.");
+                    CheckStepOperation(node);
                     for (int i = 0; i < node.OperandCount; i++)
                         pending.Push(node.OperandAt(i));
                 }
@@ -145,13 +148,55 @@ public abstract partial class NDExpr
                 return Bound(expression, new NDExprBindContext
                 {
                     KeepsLeaves = true,
-                    LeafRewrite = leaf => ReferenceEquals(leaf, arriving) ? arrives : turned.GetValueOrDefault(leaf),
+                    LeafRewrite = leaf => turned.GetValueOrDefault(leaf),
                     NodeInstead = node => turned.GetValueOrDefault(node),
-                    // A rule inside a rule. One that stops the gradient does that in any order. The contribution of any other would have to
-                    // be turned round as well, which only a second derivative would ask for.
-                    NodeRewrite = (node, twin) => turned.ContainsKey(node) || !Derivatives.TryGetValue(node, out var rules) ? null
-                        : new RuledNode(twin, rules.Length == 0 ? rules : [new GradientRule(twin, static (_, _) => throw new NotSupportedException("A second derivative through NDExpr.Scan needs the reverse rule that another rule's result brings along, in a step whose gradient is no multiple of the one that arrives."))]),
+                    NodeRewrite = (node, twin) => turned.ContainsKey(node) || !Derivatives.TryGetValue(node, out var rules)
+                        ? null : WithRules(node, twin, rules, gradients),
                 });
+            }
+
+            // A subclass routes the gradient to its definition, which is now the reversed
+            // expression. Wait for the next derivative before asking it for a contribution.
+            private E WithRules(E node, E twin, GradientRule[] rules, Dictionary<E, E> gradients)
+            {
+                if (rules.Length == 0)
+                    return new RuledNode(twin, rules);
+                if (!node.HasDefinition || !Array.TrueForAll(rules, rule => ReferenceEquals(rule.Input, node.Definition)))
+                    return new RuledNode(twin, [new GradientRule(twin, static (_, _) => throw new NotSupportedException(
+                        "A second derivative through NDExpr.Scan needs a nested reverse rule that targets its definition."))]);
+
+                return new RuledNode(twin, Array.ConvertAll(rules, rule => rule with
+                {
+                    Input = twin,
+                    Contribution = (upstream, output) =>
+                    {
+                        var result = rule.Contribution(upstream, node);
+                        if (result is null || ReferenceEquals(result, upstream))
+                            return result;
+
+                        // The new gradient already runs in this order. Captured expressions
+                        // still refer to the original step. Each caller owns its shape walk.
+                        var known = new Dictionary<E, E>(gradients, ReferenceEqualityComparer.Instance)
+                        {
+                            [node] = output,
+                            [node.Definition] = twin,
+                            [upstream] = upstream,
+                        };
+                        var reads = new NDExprSharedNodes.PostOrder<(bool Gradient, bool Previous)>((part, children) =>
+                        {
+                            if (known.ContainsKey(part))
+                                return (true, false);
+                            // Prev is available as an array here, but the original rule
+                            // only has one previous value. Check before substituting it.
+                            bool previous = part is InputNode { IsCarried: true } || Array.Exists(children, static child => child.Previous);
+                            if (previous)
+                                CheckStepOperation(part);
+                            return (Array.Exists(children, static child => child.Gradient), previous);
+                        });
+                        reads.Resolve(result);
+                        return Bind(result, known, part => !reads[part].Gradient, new ReversePass(y));
+                    },
+                }));
             }
         }
 
@@ -165,11 +210,11 @@ public abstract partial class NDExpr
         /// <param name="y">The scan's node.</param>
         /// <param name="scan">The scan.</param>
         /// <param name="before">The element before each one, as an array.</param>
-        /// <param name="operandOf">The operand behind each input of the step, less the element before.</param>
+        /// <param name="source">The inputs of the step in their original and scan layouts.</param>
         /// <param name="arriving">The input that stands for the gradient, or null when there is none.</param>
         /// <param name="gradient">The gradient to put there.</param>
         /// <returns>The pass.</returns>
-        private static NDExprBindContext StepsAsArrays(E y, NDExprRecurrence scan, E before, Func<int, E> operandOf, InputNode arriving = null, E gradient = null)
+        private static NDExprBindContext StepsAsArrays(E y, NDExprRecurrence scan, E before, ScanInputs source, InputNode arriving = null, E gradient = null)
         {
             // A callback can return an expression with reverse rules of its own. Carry them
             // back to the array graph so a later derivative sees the same edges. Our own nodes in the step have some too.
@@ -191,7 +236,7 @@ public abstract partial class NDExpr
                 if (ReferenceEquals(read, arriving))
                     return gradient;
                 CheckStepInput(read, scan.StepInputs);
-                return read.Index == scan.Carried ? before : operandOf(read.Index);
+                return read.Index == scan.Carried ? before : source.AtStep(read.Index);
             }
         }
 
@@ -224,10 +269,11 @@ public abstract partial class NDExpr
 
         /// <summary>Says of the parts of an expression how they depend on a gradient.</summary>
         /// <param name="arriving">That gradient: the input that stands for it in a step, or the expression that a rule was given.</param>
+        /// <param name="type">The dtype of the arriving gradient, when known.</param>
         /// <returns>The walk, which knows every node it has met.</returns>
         /// <remarks>It has to be right when it says "proportional". Where it does not see that, the result is the same and takes a loop instead
         ///     of a vector.</remarks>
-        private static NDExprSharedNodes.PostOrder<Dependence> DependenceOn(E arriving) => new((node, operands) =>
+        private static NDExprSharedNodes.PostOrder<Dependence> DependenceOn(E arriving, NPTypeCode type = NPTypeCode.Empty) => new((node, operands) =>
         {
             if (ReferenceEquals(node, arriving))
                 return Dependence.Proportional;
@@ -236,19 +282,28 @@ public abstract partial class NDExpr
             return node switch
             {
                 UnaryNode { Op: UnaryOp.Negate or UnaryOp.Positive } => operands[0],
-                CastNode cast when cast.Target.IsFloatingPoint() => operands[0],
+                // A narrowing cast must round the actual incoming value at each step.
+                CastNode cast when cast.Target == type || cast.Target == NPTypeCode.Double
+                    || cast.Target == NPTypeCode.Single && type == NPTypeCode.Half => operands[0],
                 BinaryNode { Op: BinaryOp.Add or BinaryOp.Subtract } => operands[0] == operands[1] ? operands[0] : Dependence.Otherwise,
                 BinaryNode { Op: BinaryOp.Multiply } => operands[0] == Dependence.None ? operands[1] : operands[1] == Dependence.None ? operands[0] : Dependence.Otherwise,
                 BinaryNode { Op: BinaryOp.Divide } => operands[1] == Dependence.None ? operands[0] : Dependence.Otherwise,
                 // One branch may be a 0: the gradient under a mask.
                 WhereNode when operands[0] == Dependence.None && IsMultiple(node, 1, operands) && IsMultiple(node, 2, operands) => Dependence.Proportional,
-                _ when node.HasDefinition => operands[0],
+                // Even a wrapper with an identity forward value can stop or transform
+                // the next derivative. Keep it around the arriving gradient in the loop.
                 _ => Dependence.Otherwise,
             };
 
             static bool IsMultiple(E node, int operand, Dependence[] operands)
                 => operands[operand] == Dependence.Proportional || IsNumber(node.OperandAt(operand), out double value) && value == 0;
         });
+
+        private static void CheckStepOperation(E node)
+        {
+            if (node is ReduceNode or WeightedAverageNode or ArrayFunctionNode)
+                throw new NotSupportedException($"A reverse rule inside NDExpr.Scan belongs to one step: the gradient and what the step computes are one element each there, and {node} takes them whole. Do that with arrays that are there before the loop, or put the rule on the result of the scan.");
+        }
 
         /// <summary>Checks what a rule in a step has returned.</summary>
         /// <param name="contribution">It.</param>
@@ -265,8 +320,7 @@ public abstract partial class NDExpr
                     return input.IsCarried || input.Index == _stepInputs.Length - 1;
                 if (Array.IndexOf(operands, true) < 0)
                     return false;
-                if (node is ReduceNode or WeightedAverageNode or ArrayFunctionNode)
-                    throw new NotSupportedException($"A reverse rule inside NDExpr.Scan belongs to one step: the gradient and what the step computes are one element each there, and {node} takes them whole. Do that with arrays that are there before the loop, or put the rule on the result of the scan.");
+                CheckStepOperation(node);
                 return true;
             });
             _readsTheStep.Resolve(contribution);

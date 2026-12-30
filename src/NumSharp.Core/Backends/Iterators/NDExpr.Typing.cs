@@ -689,6 +689,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="cacheKey">An explicit kernel cache key, or null to derive one from the tree.</param>
         /// <returns>The compiled (cached) fused inner loop.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="inputTypes"/> is null.</exception>
+        /// <exception cref="ArgumentException">An input type is not a storage dtype.</exception>
         /// <exception cref="InvalidOperationException">The tree embeds arrays, or reads an input past the list.</exception>
         public NDInnerLoopFunc CompileNumPy(
             NPTypeCode[] inputTypes, out NPTypeCode resolvedType, string? cacheKey = null)
@@ -696,6 +697,7 @@ namespace NumSharp.Backends.Iteration
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
             if (Holds(NDExprContent.Extension))
                 return ExpandExtensions().CompileNumPy(inputTypes, out resolvedType, cacheKey);
+            inputTypes = CheckedInputTypes(inputTypes);
             try
             {
                 return BindAndCompile(out resolvedType);

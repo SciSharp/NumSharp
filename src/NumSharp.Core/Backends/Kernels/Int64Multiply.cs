@@ -13,7 +13,11 @@ internal static class Int64Multiply
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Vector128<ulong> Low(Vector128<ulong> a, Vector128<ulong> b)
     {
-        var low = Sse2.Multiply(a.AsUInt32(), b.AsUInt32());
+        // On .NET 8 the JIT can fold a widening multiply by a broadcast
+        // 64-bit one to the full other operand. Mask off its high word here,
+        // since the cross products already account for that word.
+        var mask = Vector128.Create((ulong)uint.MaxValue);
+        var low = Sse2.Multiply((a & mask).AsUInt32(), (b & mask).AsUInt32());
         var cross = Sse2.Multiply(Sse2.ShiftRightLogical(a, 32).AsUInt32(), b.AsUInt32())
                   + Sse2.Multiply(a.AsUInt32(), Sse2.ShiftRightLogical(b, 32).AsUInt32());
         return low + Sse2.ShiftLeftLogical(cross, 32);

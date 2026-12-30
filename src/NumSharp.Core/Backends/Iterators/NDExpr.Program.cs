@@ -1370,15 +1370,25 @@ namespace NumSharp.Backends.Iteration
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
             if (inputTypes.Length == 0)
                 throw new ArgumentException("inputTypes must name at least one operand dtype.", nameof(inputTypes));
-            for (int i = 0; i < inputTypes.Length; i++)
-                if (inputTypes[i] == NPTypeCode.Empty)
-                    throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"inputTypes[{i}] is not a storage dtype."), nameof(inputTypes));
+            var types = CheckedInputTypes(inputTypes);
 
-            var types = (NPTypeCode[])inputTypes.Clone();
             var kernels = Kernels;
             var resolved = NDExprStack.WithRoom(() => ProgramFor(types, kernels));
             _resolved = resolved;
             return new CompiledExpression(this, resolved.Program, null, types, resolved.Sources, resolved.OrNull);
+        }
+
+        /// <summary>One signature for validation, cache lookup, type inference and emission.</summary>
+        /// <param name="inputTypes">The caller's positional signature, which they can reuse.</param>
+        /// <returns>A validated copy, including the types of unused operands.</returns>
+        /// <exception cref="ArgumentException">An entry is not a storage dtype.</exception>
+        private static NPTypeCode[] CheckedInputTypes(NPTypeCode[] inputTypes)
+        {
+            var types = (NPTypeCode[])inputTypes.Clone();
+            for (int i = 0; i < types.Length; i++)
+                if (!types[i].IsNumerical() && types[i] != NPTypeCode.String)
+                    throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"inputTypes[{i}] is not a storage dtype."), nameof(inputTypes));
+            return types;
         }
 
         /// <summary>The program of a positional tree for one dtype signature, from the global cache or built now.</summary>
@@ -1603,6 +1613,10 @@ namespace NumSharp.Backends.Iteration
             if (!IsPositional)
                 throw new InvalidOperationException(
                     "this expression was compiled over embedded arrays — evaluate it with Evaluate(out).");
+            // A callback can let a concurrent evaluation reuse this list. Match the
+            // signature against the very same bindings the reduction will read.
+            if (_root.Holds(NDExprContent.Call))
+                operands = (NDArray[])operands.Clone();
             foreach (var op in operands)
                 if (op is null)
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");

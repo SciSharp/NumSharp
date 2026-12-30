@@ -1732,6 +1732,8 @@ CompiledExpression axpy = (NDExpr.Input(0) * NDExpr.Input(1) + NDExpr.Input(2)).
 NDArray y = axpy.Evaluate(new[] { a, x, b }, dtype: np.float32);
 ```
 
+When a graph contains an `NDExpr.Call` delegate, both `np.evaluate` and the compiled handle save the positional array references before invoking it. Reusing the operand list inside the callback leaves the outer evaluation's weights and masks in place. The arrays still share their data, so keep their contents stable and the arrays alive during evaluation.
+
 An expression prints as the NumPy statement it stands for. That is the quickest way to see what was built, and to compare it with NumPy:
 
 ```csharp
@@ -1875,6 +1877,10 @@ Console.WriteLine(dx);                             // [2. 4. 6.]
 
 `loss.Backward(input)` evaluates the derivative immediately. Use `NDExpr.Gradient(loss, input)` to build reusable expressions or `NDExpr.Vjp(output, seed, input)` to supply the incoming gradient for an array result. Differentiation requires embedded arrays of known shape and real floating-point variables. Rebuild the graph when shapes change. An `np.matrix` is refused, because its `*` is the matrix product. Pass `np.asarray(m)`, a view of the same memory.
 
+If a rule returns the incoming gradient unchanged, every broadcast copy still contributes. For example, adding a three-element bias to four rows and summing the result gives the bias a gradient of `[4, 4, 4]`. With zero rows it gets `[0, 0, 0]`.
+
+Without an axis, `Scan`, `CumSum` and `CumProd` read the elements in row-major order. The gradient has the original input shape, even for a scalar or transposed view. With an axis, `Scan` broadcasts `init` against the shape left after removing that axis.
+
 In the body of a `Scan`, the rule of a value that reads `NDExpr.Prev` belongs to one step. This recurrence clips what flows back from each step to the one before:
 
 ```csharp
@@ -1885,6 +1891,8 @@ var dSamples = NDExpr.Sum(NDExpr.Scan(NDExpr.Tanh(clipped), init: 0)).Backward(s
 ```
 
 Such a rule can clip or scale the gradient of its step and cannot reduce it. Around a value that does not read `Prev` the rule gets the gradient of all steps.
+
+To differentiate a scan again, keep the symbolic result of `Gradient` or `Vjp`. A rule that returns `StopGradient(g)` passes the value of `g` to the previous step and blocks later derivatives along that edge. If it returns an `NDExpr` subclass around `g`, the next backward pass calls the subclass's `PropagateGradient`. A nested custom rule on the carried gradient must target its own definition for that pass.
 
 | Graph operation | Contract |
 |---|---|

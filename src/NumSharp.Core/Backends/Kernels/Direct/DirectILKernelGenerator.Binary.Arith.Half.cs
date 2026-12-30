@@ -30,10 +30,9 @@ using System.Runtime.Intrinsics.X86;
 //   add/multiply:    res = nanB ? quiet(b) : nanA ? quiet(a) : fp-result
 //   subtract/divide: res = nanA ? quiet(a) : nanB ? quiet(b) : fp-result
 // with quiet(x) = x | 0x0200 (identity on qNaN, x86 "quieted" on sNaN, sign
-// kept). Non-NaN lanes take the hardware FP result untouched — 0/0 and
-// inf-inf produce the default qNaN 0xfe00, overflow saturates to ±inf through
-// the narrow, subnormals widen exactly; all instruction-level identical to the
-// wheel by construction.
+// kept). Invalid arithmetic on non-NaN inputs (0/0, inf-inf) produces
+// the wheel's 0xfe00 even on CPUs whose default NaN is positive.
+// Overflow narrows to ±inf and subnormals widen exactly.
 // =============================================================================
 
 namespace NumSharp.Backends.Kernels
@@ -542,7 +541,9 @@ namespace NumSharp.Backends.Kernels
                 BinaryOp.Multiply => fa * fb,
                 _ => fa / fb,
             };
-            return SingleToHalfBits(r);
+            // Input NaNs already returned above. Only invalid operations
+            // can yield a NaN here, including on scalar tails.
+            return NarrowSingleToHalfBits(r, preserveNaNPayload: false);
         }
 
         /// <summary>

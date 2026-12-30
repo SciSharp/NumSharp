@@ -16,8 +16,9 @@ explaining too little: a case that fits no rule is printed.
 What stays UNEXPLAINED without being a bug, off the reference host: gen.py records the answers of the NumPy that runs it, and
 NumSharp's kernels follow the win-amd64 wheel on an AVX2 CPU. NumPy on Linux takes glibc's log1p, hypot and float32 functions and, on
 an AVX-512 CPU, other loops: a last digit that a cast to a wider dtype or an fmod blows up, the sign of a zero in fmin, an integer
-1 / 0. Set NPY_DISABLE_CPU_FEATURES="X86_V4 AVX512_ICL AVX512_SPR" for gen.py there, and look at what is left by hand. On every host:
-np.round of a uint64 near 2**64 to tens casts a float64 that the dtype cannot hold (NumPy warns), and the answer is the CPU's.
+1 / 0. Even the sign of a NaN from log1p(x) for x < -1 can reach a finite result through copysign. Set
+NPY_DISABLE_CPU_FEATURES="X86_V4 AVX512_ICL AVX512_SPR" for gen.py there and check the remaining cases on the reference host.
+Old corpora may also include negative-decimal integer rounding past the dtype's range. Regenerate with the pinned NumPy.
 """
 import collections
 import json
