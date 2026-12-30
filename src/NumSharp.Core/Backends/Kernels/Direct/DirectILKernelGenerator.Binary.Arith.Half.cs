@@ -30,8 +30,9 @@ using System.Runtime.Intrinsics.X86;
 //   add/multiply:    res = nanB ? quiet(b) : nanA ? quiet(a) : fp-result
 //   subtract/divide: res = nanA ? quiet(a) : nanB ? quiet(b) : fp-result
 // with quiet(x) = x | 0x0200 (identity on qNaN, x86 "quieted" on sNaN, sign
-// kept). Invalid arithmetic on non-NaN inputs (0/0, inf-inf) produces
-// the wheel's 0xfe00 even on CPUs whose default NaN is positive.
+// kept). For an invalid operation on non-NaN inputs (0/0, inf-inf),
+// NumPy narrows the CPU's float32 result, preserving the generated NaN's
+// sign (0xfe00 on x86 and 0x7e00 on Arm64).
 // Overflow narrows to ±inf and subnormals widen exactly.
 // =============================================================================
 
@@ -541,9 +542,7 @@ namespace NumSharp.Backends.Kernels
                 BinaryOp.Multiply => fa * fb,
                 _ => fa / fb,
             };
-            // Input NaNs already returned above. Only invalid operations
-            // can yield a NaN here, including on scalar tails.
-            return NarrowSingleToHalfBits(r, preserveNaNPayload: false);
+            return SingleToHalfBits(r);
         }
 
         /// <summary>

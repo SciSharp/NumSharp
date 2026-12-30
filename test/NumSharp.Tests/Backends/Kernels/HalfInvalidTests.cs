@@ -7,10 +7,11 @@ namespace NumSharp.Tests.Backends.Kernels;
 public class HalfInvalidTests
 {
     [TestMethod]
-    public void HalfInvalidResultsUseThePinnedNaNWithoutChangingInputNaNs()
+    public void HalfInvalidResultsKeepTheHostSignWithoutChangingInputNaNs()
     {
         // NumPy 2.5.4, float16 arrays viewed as uint16. The last two pairs
         // distinguish an invalid result from two competing operand NaNs.
+        ushort invalid = HostCpu.DefaultNaN16Bits;
         ushort[] left = [0x7c00, 0xfc00, 0x7c00, 0, 0x8000, 0x7c00, 0x7e34, 0xff35];
         ushort[] right = [0xfc00, 0x7c00, 0x7c00, 0x8000, 0, 0, 0xfd55, 0x7e02];
         foreach (int n in new[] { 8, 521 })
@@ -23,10 +24,10 @@ public class HalfInvalidTests
             using var sub = np.subtract(a, b);
             using var mul = np.multiply(a, b);
             using var div = np.divide(a, b);
-            Check(add, [0xfe00, 0xfe00, 0x7c00, 0, 0, 0x7c00, 0xff55, 0x7e02]);
-            Check(sub, [0x7c00, 0xfc00, 0xfe00, 0, 0x8000, 0x7c00, 0x7e34, 0xff35]);
-            Check(mul, [0xfc00, 0xfc00, 0x7c00, 0x8000, 0x8000, 0xfe00, 0xff55, 0x7e02]);
-            Check(div, [0xfe00, 0xfe00, 0xfe00, 0xfe00, 0xfe00, 0x7c00, 0x7e34, 0xff35]);
+            Check(add, [invalid, invalid, 0x7c00, 0, 0, 0x7c00, 0xff55, 0x7e02]);
+            Check(sub, [0x7c00, 0xfc00, invalid, 0, 0x8000, 0x7c00, 0x7e34, 0xff35]);
+            Check(mul, [0xfc00, 0xfc00, 0x7c00, 0x8000, 0x8000, invalid, 0xff55, 0x7e02]);
+            Check(div, [invalid, invalid, invalid, invalid, invalid, 0x7c00, 0x7e34, 0xff35]);
 
             void Check(NDArray result, ushort[] expected)
             {
