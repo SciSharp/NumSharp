@@ -9,7 +9,7 @@ namespace NumSharp
     /// <summary>An array of structured records created by <see cref="np.rec.fromarrays"/>.</summary>
     public sealed partial class NDRecArray : NDArray
     {
-        internal NDRecArray(DType dtype, Shape shape) : base(dtype, shape, fillZeros: true)
+        internal NDRecArray(DType dtype, Shape shape, bool fillZeros = true) : base(dtype, shape, fillZeros)
         {
         }
 

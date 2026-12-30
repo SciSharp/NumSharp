@@ -526,6 +526,12 @@
       "ufunc.minimum.accumulate": {"ids": ["numpy.minimum.accumulate"], "note": "Running minimum over numeric dtypes, layouts, axis arguments, loop casts and output arrays."},
       "busdaycalendar": {"ids": ["numpy.busdaycalendar", "numpy.busdaycalendar.weekmask", "numpy.busdaycalendar.holidays"], "note": "The calendar replay checks both the normalized weekday mask and the sorted, filtered holiday array."},
       "rec.fromarrays": {"ids": ["numpy.rec.fromarrays"], "note": "Structured descriptors and bytes built from columns with different dtypes and layouts."},
+      "rec.array": {"ids": ["numpy.rec.array"], "note": "Record construction dispatch across rows, columns and binary inputs."},
+      "rec.find_duplicate": {"ids": ["numpy.rec.find_duplicate"], "note": "Duplicate values in first-occurrence order."},
+      "rec.format_parser.dtype": {"ids": ["numpy.rec.format_parser.dtype"], "note": "Field naming, offsets, titles and byte order of the parsed descriptor."},
+      "rec.fromfile": {"ids": ["numpy.rec.fromfile"], "note": "Binary records read from paths and positioned streams, including shape inference."},
+      "rec.fromrecords": {"ids": ["numpy.rec.fromrecords"], "note": "Inference and explicitly typed record rows, reshaping and nested dimensions."},
+      "rec.fromstring": {"ids": ["numpy.rec.fromstring"], "note": "Binary record aliasing with writable and read-only buffers."},
       "genfromtxt.records": {"ids": ["numpy.genfromtxt"], "note": "Structured text inference, field options, descriptors, raw storage and masks."}
     }
   },

@@ -123,7 +123,7 @@ OBJECT_SURFACES = (
     ObjectSurface("testing.clear_and_catch_warnings", "Test support", disposition="tooling"),
     # numpy.rec.format_parser's one public attribute, dtype, exists only on an instance (it is set in
     # __init__), so the class needs a sample like finfo does; a scan of the class object misses it.
-    ObjectSurface("rec.format_parser", "Record arrays", disposition="subsystem"),
+    ObjectSurface("rec.format_parser", "Record arrays", "NumSharp.np+rec+format_parser"),
 )
 
 OBJECT_SURFACE_PATHS = tuple("numpy." + surface.path for surface in OBJECT_SURFACES)

@@ -66,10 +66,30 @@ namespace NumSharp.Backends
             NDArray source, DType sourceType, int sourceOffset, bool matchNames, bool zeroMissing)
         {
             bool dimensionsMatch = !matchNames || destination.Shape.dimensions.AsSpan().SequenceEqual(source.Shape.dimensions);
+            if (!matchNames && destinationType.SubarrayLayout is not null && sourceType.SubarrayLayout is null)
+            {
+                Shape target = ExpandedByteLayout(destination, destinationType, destinationOffset, out DType element);
+                Shape original = source.Shape;
+                long[] strides = new long[target.NDim];
+                for (int axis = 0; axis < original.NDim; axis++)
+                    strides[axis] = original.strides[axis] * source.dtypesize;
+                Shape values = new(target.dimensions, strides, original.offset * source.dtypesize + sourceOffset,
+                    original.bufferSize * source.dtypesize);
+                using NDArray targetBytes = ByteAlias(destination, target);
+                using NDArray sourceBytes = ByteAlias(source, values);
+                CopyRecordFields(targetBytes, element, 0, sourceBytes, sourceType, 0, matchNames: false, zeroMissing: false);
+                return;
+            }
             if (matchNames && (destinationType.SubarrayLayout is not null || sourceType.SubarrayLayout is not null) &&
                 (!dimensionsMatch || !HaveSameSubarrayShape(destinationType, sourceType)))
             {
                 AssignExpandedField(destination, destinationType, destinationOffset, source, sourceType, sourceOffset, zeroMissing);
+                return;
+            }
+            if (!matchNames && sourceType.SubarrayLayout is { } sourceCast && destinationType != sourceType &&
+                !HaveSameSubarrayShape(destinationType, sourceType))
+            {
+                CastSubarray(destination, destinationType, destinationOffset, source, sourceCast, sourceOffset);
                 return;
             }
             if (destinationType.SubarrayLayout is { } destinationSubarray &&
@@ -159,6 +179,70 @@ namespace NumSharp.Backends
                 source = other.BaseType;
             }
             return source.SubarrayLayout is null;
+        }
+
+        private static unsafe void CastSubarray(NDArray destination, DType destinationType, int destinationOffset,
+            NDArray source, SubarrayDTypeLayout sourceLayout, int sourceOffset)
+        {
+            SubarrayDTypeLayout target = destinationType.SubarrayLayout;
+            int count = target?.Count ?? 1;
+            DType output = target?.BaseType ?? destinationType;
+            DType input = sourceLayout.BaseType;
+            if (destination.size == 0 || count == 0 || output.itemsize == 0)
+                return;
+
+            ReadOnlySpan<long> targetShape = target is null ? [] : target.Dimensions;
+            ReadOnlySpan<long> sourceShape = sourceLayout.Dimensions;
+            int start = 0;
+            while (start < count)
+            {
+                int first = SubarrayCastOffset(start, targetShape, sourceShape, sourceLayout.Count);
+                int end = start + 1;
+                while (end < count && SubarrayCastOffset(end, targetShape, sourceShape, sourceLayout.Count) ==
+                    (first < 0 ? -1 : first + end - start))
+                    end++;
+
+                int into = destinationOffset + start * output.itemsize;
+                int runLength = end - start;
+                if (first >= 0)
+                {
+                    CopyFieldRun(destination, new FieldRun(output, into, runLength), source,
+                        new FieldRun(input, sourceOffset + first * input.itemsize, runLength), matchNames: false, zeroMissing: false);
+                }
+                else
+                {
+                    int bytes = runLength * output.itemsize;
+                    UnmanagedStorage.RawArrayAssignArray(destination.Storage, source.Storage, null, (pointers, strides, rows, _) =>
+                    {
+                        byte* item = (byte*)pointers[1] + into;
+                        for (long row = 0; row < rows; row++, item += strides[1])
+                            new Span<byte>(item, bytes).Clear();
+                    });
+                }
+                start = end;
+            }
+        }
+
+        private static int SubarrayCastOffset(int index, ReadOnlySpan<long> target, ReadOnlySpan<long> source, int count)
+        {
+            if (count <= 1)
+                return count - 1;
+            int offset = 0;
+            int stride = 1;
+            for (int a = target.Length - 1, b = source.Length - 1; a >= 0 && b >= 0; a--, b--)
+            {
+                int axis = (int)target[a];
+                int coordinate = index % axis;
+                index /= axis;
+                int length = (int)source[b];
+                if (length == 1)
+                    continue;
+                if (coordinate >= length)
+                    return -1;
+                offset += coordinate * stride;
+                stride *= length;
+            }
+            return offset;
         }
 
         private static void AssignExpandedField(NDArray destination, DType destinationType, int destinationOffset,

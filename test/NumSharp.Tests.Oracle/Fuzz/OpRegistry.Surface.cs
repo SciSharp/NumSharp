@@ -727,6 +727,13 @@ namespace NumSharp.Tests.Fuzz
                     using NDRecArray records = np.rec.fromarrays(ops, formats: SurfNullableStr(p, "formats"), names: SurfStr(p, "names"));
                     return PackedRecordText(records);
                 }
+                case "rec.array":
+                case "rec.find_duplicate":
+                case "rec.format_parser.dtype":
+                case "rec.fromfile":
+                case "rec.fromrecords":
+                case "rec.fromstring":
+                    return ApplyRecordConstructor(op, p);
                 case "fromregex":
                 {
                     string text = SurfStr(p, "text");

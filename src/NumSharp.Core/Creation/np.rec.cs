@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using NumSharp.Backends.Strings;
 using NumSharp.IO;
 
 namespace NumSharp
@@ -9,8 +10,57 @@ namespace NumSharp
     {
         /// <summary>NumPy's record-array creation routines.</summary>
         [ModuleName("np.rec")]
-        public static class rec
+        public static partial class rec
         {
+            /// <summary>Returns each duplicated value once, in first-occurrence order.</summary>
+            public static T[] find_duplicate<T>(IReadOnlyList<T> list)
+            {
+                ArgumentNullException.ThrowIfNull(list);
+                if (list.Count == 0)
+                    return [];
+
+                IEqualityComparer<T> comparer = typeof(T) == typeof(object)
+                    ? (IEqualityComparer<T>)(object)NDPyObject.DictionaryKeyComparer.Instance : null;
+                HashSet<T> seen = new(comparer);
+                HashSet<T> repeated = null;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    T value = list[i];
+                    if (!seen.Add(value))
+                    {
+                        repeated ??= new HashSet<T>(comparer);
+                        repeated.Add(value);
+                    }
+                }
+                if (repeated is null)
+                    return [];
+
+                T[] result = new T[repeated.Count];
+                int next = 0;
+                for (int i = 0; next < result.Length; i++)
+                {
+                    T value = list[i];
+                    if (repeated.Remove(value))
+                        result[next++] = value;
+                }
+                return result;
+            }
+
+            /// <summary>Converts field formats, names and titles into a record dtype.</summary>
+            public sealed class format_parser
+            {
+                public format_parser(object formats, object names, IReadOnlyList<string> titles,
+                    bool aligned = false, string byteorder = null)
+                {
+                    if (formats is null)
+                        throw new ValueError("Need formats argument");
+                    dtype = RecordDtype(null, formats, names, titles, aligned, byteorder);
+                }
+
+                /// <summary>The parsed descriptor.</summary>
+                public DType dtype { get; }
+            }
+
             /// <summary>Create a structured record array by copying the supplied columns into its fields.</summary>
             public static NDRecArray fromarrays(IReadOnlyList<object> arrayList, DType dtype = null, Shape? shape = null,
                 object formats = null, object names = null, IReadOnlyList<string> titles = null,
@@ -92,16 +142,22 @@ namespace NumSharp
                     null => Array.Empty<string>(),
                     string text => text.Length == 0 ? Array.Empty<string>() : text.Split(','),
                     IReadOnlyList<string> list => list,
-                    _ => throw new TypeError("names must be a comma-separated string or a list of field names"),
+                    _ when NDPyObject.PyEq(names, 0) => Array.Empty<string>(),
+                    _ => throw new NameError($"illegal input names {NDPyObject.Repr(names)}"),
                 };
-                HashSet<string> declared = new(members.Length, StringComparer.Ordinal);
+                string[] declared = new string[members.Length];
                 for (int i = 0; i < members.Length; i++)
                 {
                     string name = i < supplied.Count ? supplied[i].Trim() : DefaultName(i);
-                    if (!declared.Add(name))
-                        throw new ValueError($"Duplicate field names: ['{name}']");
+                    declared[i] = name;
                     string title = titles is not null && i < titles.Count ? titles[i]?.Trim() : null;
                     members[i] = new DTypeField(name, members[i].DType, members[i].Offset, title);
+                }
+                string[] repeated = find_duplicate(declared);
+                if (repeated.Length != 0)
+                {
+                    List<object> duplicateNames = new(repeated);
+                    throw new ValueError($"Duplicate field names: {PyLiteral.Repr(duplicateNames)}");
                 }
                 DType result = np.dtype(members);
                 if (byteorder is null)

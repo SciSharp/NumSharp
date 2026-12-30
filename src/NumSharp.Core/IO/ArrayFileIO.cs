@@ -258,7 +258,7 @@ namespace NumSharp.IO
         /// <param name="dst">The destination.</param>
         /// <param name="count">The byte count.</param>
         /// <returns>The bytes read.</returns>
-        private static unsafe long ReadInto(Stream s, byte* dst, long count)
+        internal static unsafe long ReadInto(Stream s, byte* dst, long count)
         {
             long off = 0;
             while (off < count)

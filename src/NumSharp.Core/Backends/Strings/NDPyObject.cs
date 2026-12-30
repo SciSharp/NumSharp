@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
@@ -469,6 +470,37 @@ namespace NumSharp.Backends.Strings
         /// <returns>The component.</returns>
         private static Part FloatPart(double d)
             => double.IsFinite(d) && Math.Floor(d) == d ? new Part(true, new BigInteger(d), d) : new Part(false, null, d);
+
+        // Python dictionaries compare keys after hashing. The object-array lookup hash cannot be used here:
+        // it deliberately groups all numbers in one bucket for comparisons that may coerce scalar dtypes.
+        internal sealed class DictionaryKeyComparer : IEqualityComparer<object>
+        {
+            internal static readonly DictionaryKeyComparer Instance = new();
+
+            bool IEqualityComparer<object>.Equals(object x, object y) => PyEq(x, y);
+
+            public int GetHashCode(object value)
+            {
+                if (IsNumber(value))
+                {
+                    (Part real, double imaginary) = ToComplexParts(value);
+                    if (double.IsNaN(real.Float) || double.IsNaN(imaginary))
+                        return RuntimeHelpers.GetHashCode(value);
+                    int hash = real.IsInteger ? real.Integer.GetHashCode() : real.Float.GetHashCode();
+                    return imaginary == 0 ? hash : HashCode.Combine(hash, imaginary);
+                }
+                if (value is ITuple tuple)
+                {
+                    HashCode hash = new();
+                    for (int i = 0; i < tuple.Length; i++)
+                        hash.Add(GetHashCode(tuple[i]));
+                    return hash.ToHashCode();
+                }
+                if (value is NDArray or IDictionary || value is IList and not byte[])
+                    throw new TypeError($"unhashable type: '{TypeName(value)}'");
+                return Hash(value);
+            }
+        }
 
         /// <summary>
         ///     Python's numeric <c>==</c>: equal real components (exactly, for integral values) and equal imaginary parts —
