@@ -26,6 +26,8 @@ namespace NumSharp.Tests.Fuzz
                 };
                 return MaskedRecordState(np.ma.fromflex(np.zeros(3, dtype)));
             }
+            if (source == "record-mask-cast")
+                return FlexRecordMaskCastCase(parameters);
             if (source is "packed-nested" or "packed-subarray")
                 return PackedNestedFlexCase(source);
             if (source.StartsWith("packed-", StringComparison.Ordinal))
@@ -100,6 +102,56 @@ namespace NumSharp.Tests.Fuzz
                 default:
                     throw new InvalidOperationException($"Unknown masked record protocol: {member}.");
             }
+        }
+
+        private static string FlexRecordMaskCastCase(IReadOnlyDictionary<string, JsonElement> parameters)
+        {
+            DType data = parameters["data_kind"].GetString() switch
+            {
+                "one" => np.dtype([new DTypeField("x", DType.Int32)]),
+                "two" => np.dtype([new DTypeField("x", DType.Int32), new DTypeField("y", DType.Int32)]),
+                "empty-data" => np.dtype(Array.Empty<DTypeField>()),
+                "nested" => np.dtype([new DTypeField("x", DType.Int32),
+                    new DTypeField("nested", np.dtype([new DTypeField("a", DType.Int32)]))]),
+                "nested-only" => np.dtype([new DTypeField("nested", np.dtype(
+                    [new DTypeField("a", DType.Int32), new DTypeField("b", DType.Int32)]))]),
+                "subarray" => np.dtype([new DTypeField("x", np.dtype(DType.Int32, [2L]))]),
+                "subarray-and-bool" => np.dtype([new DTypeField("x", np.dtype(DType.Int32, [2L])),
+                    new DTypeField("y", DType.Boolean)]),
+                "nested-subarray" => np.dtype([new DTypeField("x", np.dtype(np.dtype(
+                    [new DTypeField("a", DType.Int32), new DTypeField("b", DType.Int32)]), [2L]))]),
+                _ => DType.Int32,
+            };
+            int count = parameters["mask_fields"].GetInt32();
+            string maskKind = parameters.TryGetValue("mask_kind", out JsonElement maskKindValue)
+                ? maskKindValue.GetString()
+                : null;
+            DTypeField[] fields = new DTypeField[count];
+            for (int i = 0; i < count; i++)
+                fields[i] = new DTypeField($"m{i}", DType.Boolean);
+            if (maskKind == "subarray-record")
+                fields[0] = new DTypeField("m0", np.dtype(np.dtype([new DTypeField("l", np.dtype(">f4"))]), [1L]));
+            else if (maskKind == "record")
+                fields[0] = new DTypeField("m0", np.dtype([new DTypeField("l", np.dtype(">f4")),
+                    new DTypeField("r", np.dtype("S3"))]));
+            DType dtype = np.dtype([new DTypeField("tag", DType.Byte), new DTypeField("_data", data),
+                new DTypeField("_mask", np.dtype(fields))]);
+            JsonElement dims = parameters["dims"];
+            long[] shape = new long[dims.GetArrayLength()];
+            for (int i = 0; i < shape.Length; i++)
+                shape[i] = dims[i].GetInt64();
+            NDArray records = np.zeros(new Shape(shape, copy: false), dtype);
+            if (count != 0 && records.size != 0)
+            {
+                if (maskKind is not null)
+                    records["_mask"]["m0"]["l"].fill(2f);
+                else
+                    records["_mask"][$"m{count - 1}"].SetAtIndex(true, 0);
+            }
+            NDArray input = parameters["record_scalar"].GetBoolean() ? records[0] : records;
+            NDMaskedArray result = np.ma.fromflex(input);
+            return $"{MaskedRecordState(result)}:{NDPyObject.Repr(np.shares_memory(result._data, records))}:" +
+                NDPyObject.Repr(np.shares_memory(result._mask, records));
         }
 
         private static string PackedFlexFieldCase(string source, IReadOnlyDictionary<string, JsonElement> parameters)

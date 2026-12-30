@@ -26,26 +26,15 @@ namespace NumSharp
                 {
                     if (!shape.HasValue)
                         throw new ValueError("Must define a shape if obj is None");
-                    using NDArray allocated = ndarray(shape.Value, AsRecordDType(descriptor), strides: strides);
-                    return RecordArrayOver(allocated.Storage);
+                    using NDArray allocated = ndarray(shape.Value, NDRecArray.AsRecordDType(descriptor), strides: strides);
+                    return NDRecArray.WrapStorage(allocated.Storage);
                 }
                 if (obj is byte[] or ReadOnlyMemory<byte>)
                     return fromstring(obj, descriptor, shape, offset);
                 if (obj is Stream)
                     return fromfile(obj, descriptor, shape, offset);
                 if (obj is NDArray source)
-                {
-                    ObjectDisposedException.ThrowIf(source.IsDisposed, source);
-                    NDArray typed = descriptor is null || source.dtype == descriptor ? source : source.view(descriptor);
-                    if (!copy && typed is NDRecArray records)
-                        return records;
-                    if (copy)
-                        typed = typed.copy();
-                    UnmanagedStorage storage = source is NDRecArray && copy ? typed.Storage : typed.Storage.Alias();
-                    bool plainVoid = typed.dtype.Meta is VoidDTypeMeta && typed.dtype.RecordLayout is null &&
-                        (source is not NDRecArray recordsSource || recordsSource.IsPlainVoidView);
-                    return RecordArrayOver(storage, plainVoid);
-                }
+                    return NDRecArray.FromArray(source, descriptor, copy);
                 if (TryRecordSequence(obj, out int count))
                 {
                     if (count == 0)
@@ -73,19 +62,19 @@ namespace NumSharp
                     object[] columns = RecordColumns(recList);
                     return fromarrays(columns, shape: shape, names: names, titles: titles, aligned: aligned, byteorder: byteorder);
                 }
-                DType descriptor = AsRecordDType(dtype ?? RecordDtype(null, formats, names, titles, aligned, byteorder));
+                DType descriptor = NDRecArray.AsRecordDType(dtype ?? RecordDtype(null, formats, names, titles, aligned, byteorder));
                 if (recList is NDArray source)
                 {
                     ObjectDisposedException.ThrowIf(source.IsDisposed, source);
                     if (descriptor.RecordLayout is null && descriptor.itemsize == 0)
-                        descriptor = AsRecordDType(source.dtype);
+                        descriptor = NDRecArray.AsRecordDType(source.dtype);
                     if (source.dtype.RecordLayout is { Ordered.Length: not 1 } && descriptor.RecordLayout is null)
                         throw new TypeError("a bytes-like object is required, not 'tuple'");
                     ValidateRecordCast(source.dtype, descriptor);
                     NDArray cast = new(descriptor, NDIter.CopyAsShape(source.Shape, 'K'), fillZeros: true);
                     RecordFieldTransfer.CopyRecordFields(cast, descriptor, 0, source, source.dtype, 0,
                         matchNames: false, zeroMissing: false);
-                    return RecordArrayOver((shape.HasValue ? cast.reshape(shape.Value) : cast).Storage.Alias());
+                    return NDRecArray.WrapStorage((shape.HasValue ? cast.reshape(shape.Value) : cast).Storage.Alias());
                 }
 
                 // Tuples are scalar record values. A list instead expresses dimensions,
@@ -124,7 +113,7 @@ namespace NumSharp
                 }
                 if (shape.HasValue && !array.Shape.dimensions.AsSpan().SequenceEqual(shape.Value.dimensions))
                     array = array.reshape(shape.Value);
-                return RecordArrayOver(array.Storage.Alias());
+                return NDRecArray.WrapStorage(array.Storage.Alias());
             }
 
             private static void ValidateRecordCast(DType input, DType output)
@@ -162,7 +151,7 @@ namespace NumSharp
                     for (int i = 0; i < fields; i++)
                     {
                         NDArray view = source[Slice.Ellipsis, i];
-                        columns[i] = DiscoverArrayColumn(view);
+                        columns[i] = NDRecArray.DiscoverArrayColumn(view);
                     }
                     return columns;
                 }
@@ -199,34 +188,6 @@ namespace NumSharp
                     }
                 }
                 return result;
-            }
-
-            private static NDArray DiscoverArrayColumn(NDArray column)
-            {
-                // The NumPy path round-trips through Python objects and rediscovers
-                // their types. For homogeneous numeric columns this is one typed cast.
-                if (column.size == 0 || column.typecode is NPTypeCode.Void or NPTypeCode.String ||
-                    column.dtype.Meta is DatetimeDTypeMeta)
-                    return NDArray.asanyarray(column.tolist(), null, 'K');
-                DType discovered = column.typecode switch
-                {
-                    NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16 or NPTypeCode.UInt16 or
-                        NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 => DType.Int64,
-                    NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal => DType.Double,
-                    NPTypeCode.Complex64 or NPTypeCode.Complex => DType.Complex,
-                    NPTypeCode.UInt64 => InferUnsignedColumnType(column),
-                    _ => column.dtype,
-                };
-                return column.dtype == discovered ? column : column.astype(discovered);
-            }
-
-            private static DType InferUnsignedColumnType(NDArray column)
-            {
-                using NDArray maximum = np.max(column);
-                if (maximum.GetAtIndex<ulong>(0) <= long.MaxValue)
-                    return DType.Int64;
-                using NDArray minimum = np.min(column);
-                return minimum.GetAtIndex<ulong>(0) > long.MaxValue ? DType.UInt64 : DType.Double;
             }
 
             private static void DiscoverRecordDimensions(object value, List<long> dims, int depth)
@@ -311,12 +272,6 @@ namespace NumSharp
                 public object this[int index] => RecordSequenceItem(values, index);
             }
 
-            private static NDRecArray RecordArrayOver(UnmanagedStorage storage, bool plainVoid = false)
-            {
-                NDRecArray array = new(storage) { IsPlainVoidView = plainVoid };
-                array.MarkExplicitZeroDimArray();
-                return array;
-            }
         }
     }
 }

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using NumSharp.Backends.Strings;
 using NumSharp.IO;
 
 namespace NumSharp
@@ -13,38 +12,7 @@ namespace NumSharp
         public static partial class rec
         {
             /// <summary>Returns each duplicated value once, in first-occurrence order.</summary>
-            public static T[] find_duplicate<T>(IReadOnlyList<T> list)
-            {
-                ArgumentNullException.ThrowIfNull(list);
-                if (list.Count == 0)
-                    return [];
-
-                IEqualityComparer<T> comparer = typeof(T) == typeof(object)
-                    ? (IEqualityComparer<T>)(object)NDPyObject.DictionaryKeyComparer.Instance : null;
-                HashSet<T> seen = new(comparer);
-                HashSet<T> repeated = null;
-                for (int i = 0; i < list.Count; i++)
-                {
-                    T value = list[i];
-                    if (!seen.Add(value))
-                    {
-                        repeated ??= new HashSet<T>(comparer);
-                        repeated.Add(value);
-                    }
-                }
-                if (repeated is null)
-                    return [];
-
-                T[] result = new T[repeated.Count];
-                int next = 0;
-                for (int i = 0; next < result.Length; i++)
-                {
-                    T value = list[i];
-                    if (repeated.Remove(value))
-                        result[next++] = value;
-                }
-                return result;
-            }
+            public static T[] find_duplicate<T>(IReadOnlyList<T> list) => NDRecArray.FindDuplicates(list);
 
             /// <summary>Converts field formats, names and titles into a record dtype.</summary>
             public sealed class format_parser
@@ -137,14 +105,7 @@ namespace NumSharp
                     members = ParsedFormats(alignedDtype);
                 }
 
-                IReadOnlyList<string> supplied = names switch
-                {
-                    null => Array.Empty<string>(),
-                    string text => text.Length == 0 ? Array.Empty<string>() : text.Split(','),
-                    IReadOnlyList<string> list => list,
-                    _ when NDPyObject.PyEq(names, 0) => Array.Empty<string>(),
-                    _ => throw new NameError($"illegal input names {NDPyObject.Repr(names)}"),
-                };
+                IReadOnlyList<string> supplied = NDRecArray.ParseFieldNames(names);
                 string[] declared = new string[members.Length];
                 for (int i = 0; i < members.Length; i++)
                 {

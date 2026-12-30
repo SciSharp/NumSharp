@@ -25,7 +25,7 @@ namespace NumSharp
                         ? "a bytes-like object is required, not 'NoneType'" : "object of type 'NoneType' has no len()");
                 Shape dimensions = shape ?? InferRecordBufferShape(datastring, descriptor.itemsize, offset);
                 using NDArray array = ndarray(dimensions, descriptor, datastring, offset);
-                return RecordArrayOver(array.Storage);
+                return NDRecArray.WrapStorage(array.Storage);
             }
 
             /// <summary>
@@ -136,14 +136,7 @@ namespace NumSharp
                 if (descriptor.hasobject)
                     throw new ValueError(
                         $"Cannot create record array for dtype {descriptor}. Arrays containing references are not supported.");
-                return AsRecordDType(descriptor);
-            }
-
-            private static DType AsRecordDType(DType descriptor)
-            {
-                if (descriptor.Meta is VStringDTypeMeta)
-                    throw new ValueError("invalid itemsize in generic type tuple");
-                return descriptor.typecode == NPTypeCode.Void ? descriptor : DTypeRegistry.Void.Descr(descriptor.itemsize);
+                return NDRecArray.AsRecordDType(descriptor);
             }
 
             private static void RequireBinaryRecordDType(DType dtype, object formats, string method)

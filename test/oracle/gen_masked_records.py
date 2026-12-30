@@ -59,12 +59,43 @@ def packed_nested_case(source):
             array_text(packed) + ':' + array_text(leaf.copy('K')))
 
 
+def record_mask_cast_case(p):
+    data = {
+        'primitive': 'i4',
+        'one': [('x', 'i4')],
+        'two': [('x', 'i4'), ('y', 'i4')],
+        'empty-data': [],
+        'nested': [('x', 'i4'), ('nested', [('a', 'i4')])],
+        'nested-only': [('nested', [('a', 'i4'), ('b', 'i4')])],
+        'subarray': [('x', 'i4', (2,))],
+        'subarray-and-bool': [('x', 'i4', (2,)), ('y', '?')],
+        'nested-subarray': [('x', [('a', 'i4'), ('b', 'i4')], (2,))],
+    }[p['data_kind']]
+    fields = [(f'm{i}', '?') for i in range(p['mask_fields'])]
+    mask_kind = p.get('mask_kind')
+    if mask_kind == 'subarray-record':
+        fields = [('m0', [('l', '>f4')], (1,))]
+    elif mask_kind == 'record':
+        fields = [('m0', [('l', '>f4'), ('r', 'S3')])]
+    records = np.zeros(p['dims'], dtype=[('tag', 'u1'), ('_data', data), ('_mask', fields)])
+    if records.size and fields:
+        if mask_kind:
+            records['_mask']['m0']['l'] = 2
+        else:
+            records['_mask'][fields[-1][0]].flat[0] = True
+    rebuilt = np.ma.fromflex(records[0] if p.get('record_scalar') else records)
+    return (value_text(rebuilt) + ':' + str(np.shares_memory(rebuilt.data, records))
+            + ':' + str(np.shares_memory(rebuilt.mask, records)))
+
+
 def run(member, p):
     section, name = member.split('.', 1)
     source = p['source']
     if source in ('not-structured', 'no-data', 'no-mask'):
         dtype = {'not-structured': 'i4', 'no-data': [('_mask', '?')], 'no-mask': [('_data', 'i4')]}[source]
         return value_text(np.ma.fromflex(np.zeros(3, dtype=dtype)))
+    if source == 'record-mask-cast':
+        return record_mask_cast_case(p)
     if source in ('packed-nested', 'packed-subarray'):
         return packed_nested_case(source)
     if source.startswith('packed-'):
@@ -168,6 +199,16 @@ def generate():
     case('ma.fromflex', 'fromflex-padded-int32', 'vector', mutate=True, padded=True)
     for source in ('not-structured', 'no-data', 'no-mask'):
         case('ma.fromflex', 'fromflex-' + source, source)
+    for kind in ('primitive', 'one', 'two', 'empty-data', 'nested', 'nested-only', 'subarray',
+                 'subarray-and-bool', 'nested-subarray'):
+        for fields in (0, 1, 2, 3):
+            for dims in ((3,), (3, 1), (2, 2), (0,), (2, 0), (), (1,)):
+                case('ma.fromflex', f'mask-cast-{kind}-{fields}-{dims}', 'record-mask-cast', data_kind=kind,
+                     mask_fields=fields, dims=dims, record_scalar=dims == (1,))
+    case('ma.fromflex', 'mask-cast-named-destination', 'record-mask-cast', data_kind='nested-only',
+         mask_fields=1, dims=(3,), record_scalar=False, mask_kind='subarray-record')
+    case('ma.fromflex', 'mask-cast-record-scalar-into-subarray', 'record-mask-cast', data_kind='nested-subarray',
+         mask_fields=1, dims=(1,), record_scalar=True, mask_kind='record')
     for source in ('record', 'transposed', 'empty', 'vector'):
         case('ma.flatten_structured_array', f'flatten-{source}', source)
         case('ma.flatten_structured_array', f'flatten-masked-{source}', source, masked=True)

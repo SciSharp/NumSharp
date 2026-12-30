@@ -404,6 +404,61 @@ namespace NumSharp.Tests.Fuzz
         }
 
         [TestMethod, TestCategory("FuzzMatrix")]
+        [DataRow(2, 2, "010101010000000001010000")]
+        [DataRow(1, 3, "010101010101000000000000010101010101")]
+        [DataRow(3, 2, "010101010000000001010000")]
+        public void FromFlexCastsNamedFieldsInsideSubarrayRuns(int inputCount, int outputCount, string expected)
+        {
+            using NDScope scope = NDScope.Open();
+            DType inputValue = np.dtype([new DTypeField("x", np.dtype(">f4"))]);
+            DType outputValue = np.dtype([new DTypeField("x", DType.Int32), new DTypeField("y", DType.Int32)]);
+            DType input = np.dtype([new DTypeField("l", np.dtype(inputValue, [1L]))]);
+            DType output = np.dtype([new DTypeField("l", outputValue)]);
+            DType data = np.dtype([new DTypeField("a", np.dtype(output, [(long)outputCount]))]);
+            DType mask = np.dtype([new DTypeField("m", np.dtype(input, [(long)inputCount]))]);
+            DType layout = np.dtype([new DTypeField("_data", data), new DTypeField("_mask", mask)]);
+            NDArray records = np.zeros(3, layout);
+            NDArray values = records["_mask"]["m"]["l"]["x"];
+            values[0].fill(2f);
+            values[2, 0].fill(3f);
+            NDMaskedArray masked = np.ma.fromflex(records);
+            Assert.AreEqual(expected, Convert.ToHexString(masked.mask.tobytes()));
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void FromFlexReshapesAnEmptyMaskAroundTheZeroExtent()
+        {
+            using NDScope scope = NDScope.Open();
+            DType layout = np.dtype([new DTypeField("_data", np.dtype(DType.Int32, [2L])),
+                new DTypeField("_mask", DType.Boolean)]);
+            NDMaskedArray masked = np.ma.fromflex(np.zeros(new Shape(2, 0), layout));
+            CollectionAssert.AreEqual(new long[] { 2, 0, 2 }, masked.mask.shape);
+            // NumPy 2.5.4's mask reshape does not multiply the leading stride by the zero extent.
+            CollectionAssert.AreEqual(new long[] { 2, 2, 1 }, masked.mask.strides);
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void ZeroWidthRecordFieldRetainsReadOnlyByteGeometry()
+        {
+            using NDScope scope = NDScope.Open();
+            DType empty = np.dtype(Array.Empty<DTypeField>());
+            DType layout = np.dtype([new DTypeField("value", DType.Int32), new DTypeField("empty", empty)]);
+            NDArray records = np.zeros(4, layout);
+            records.flags.writeable = false;
+            NDArray field = records["::-1"]["empty"];
+            // NumPy 2.5.4 retains the negative record stride even though each field occupies zero bytes.
+            Assert.AreEqual(empty, field.dtype);
+            CollectionAssert.AreEqual(new long[] { 4 }, field.shape);
+            CollectionAssert.AreEqual(new long[] { -4 }, field.strides);
+            Assert.IsFalse(field.flags.owndata);
+            Assert.IsFalse(field.flags.writeable);
+            Assert.IsTrue(np.shares_memory(field, records));
+            CollectionAssert.AreEqual(new long[] { 0 }, field.copy().strides);
+            records.Dispose();
+            Assert.AreEqual(0, field.tobytes().Length);
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
         public void NumericGetFieldPreservesEmptyViewStrides()
         {
             using NDScope scope = NDScope.Open();

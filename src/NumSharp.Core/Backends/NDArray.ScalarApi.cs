@@ -1,5 +1,7 @@
 using System;
+using System.Numerics;
 using NumSharp.Backends;
+using NumSharp.Utilities;
 
 namespace NumSharp
 {
@@ -19,7 +21,27 @@ namespace NumSharp
     // ---------------------------------------------------------------------------------------------------------------------
     public partial class NDArray
     {
-        private protected bool IsStructuredScalar { get; set; }
+        internal bool IsStructuredScalar { get; private protected set; }
+
+        internal BigInteger IntFromElement()
+        {
+            EnsureElementConvertible(this, NPTypeCode.Int64);
+            if (typecode == NPTypeCode.String)
+            {
+                object value = Storage.GetAtIndex(0);
+                if (value is string text)
+                    return PythonInt.Parse(text, 10);
+                if (value is byte[] bytes)
+                    return PythonInt.ParseBytes(bytes, 10);
+            }
+            return PythonIntOf(this);
+        }
+
+        internal double FloatFromElement()
+        {
+            EnsureElementConvertible(this, NPTypeCode.Double);
+            return Converts.ChangeType<double>(ScalarValue(this, NPTypeCode.Double));
+        }
 
         /// <summary>
         ///     True when this array stands for a NumPy SCALAR (<c>numpy.generic</c>): a 0-d array that was not built as an

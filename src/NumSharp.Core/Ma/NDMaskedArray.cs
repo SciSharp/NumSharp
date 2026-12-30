@@ -3166,6 +3166,9 @@ namespace NumSharp
                 return flag ? np.ones(DimsOf(d), np.@bool) : np.zeros(DimsOf(d), np.@bool);
             }
             var raw = AsData(mask);
+            if (raw.dtype.RecordLayout is not null)
+                return FitConvertedRecordMask(ConvertRecordToBooleanMask(raw), d, out sameShape);
+
             // The size test needs no element, so it runs before a text mask's truth values are read.
             sameShape = CheckMaskFitsData(raw, d);
             // `np.array(mask, copy=False, dtype=bool)` of a boolean ndarray is that array: adopted, not copied. (A C# bool[]
@@ -3186,7 +3189,7 @@ namespace NumSharp
             if (sameShape)
                 return converted;
             // np.resize repeats the one element over the data; np.reshape lays a same-size mask out in the data's shape.
-            return raw.size == 1 ? np.resize(converted, DimsOf(d)) : np.reshape(converted, DimsOf(d));
+            return ReshapeConvertedMask(converted, d);
         }
 
         /// <summary>

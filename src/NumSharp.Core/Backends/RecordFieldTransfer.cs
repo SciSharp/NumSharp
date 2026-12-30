@@ -22,7 +22,7 @@ namespace NumSharp.Backends
         }
 
         private static void CopyFieldRun(NDArray destination, FieldRun into, NDArray source, FieldRun from,
-            bool matchNames, bool zeroMissing)
+            bool matchNames, bool zeroMissing, bool namedFieldsFirst = false)
         {
             if (from.Count == 0)
                 return;
@@ -35,7 +35,7 @@ namespace NumSharp.Backends
             }
             for (int i = 0; i < from.Count; i++)
                 CopyRecordFields(destination, into.DType, into.Offset + i * into.DType.itemsize,
-                    source, from.DType, from.Offset + i * from.DType.itemsize, matchNames, zeroMissing);
+                    source, from.DType, from.Offset + i * from.DType.itemsize, matchNames, zeroMissing, namedFieldsFirst);
         }
 
         internal static bool CanCastField(DType source, DType destination, NPY_CASTING rule)
@@ -63,22 +63,31 @@ namespace NumSharp.Backends
         }
 
         internal static void CopyRecordFields(NDArray destination, DType destinationType, int destinationOffset,
-            NDArray source, DType sourceType, int sourceOffset, bool matchNames, bool zeroMissing)
+            NDArray source, DType sourceType, int sourceOffset, bool matchNames, bool zeroMissing,
+            bool namedFieldsFirst = false)
         {
+            // The void cast resolves named fields before subarray geometry. Field assignment can instead target
+            // the expanded subarray directly, so callers choose this only for a cast with a validated descriptor.
+            if (namedFieldsFirst && destinationType.RecordLayout is { } record && sourceType.SubarrayLayout is not null)
+            {
+                foreach (StructuredDTypeLayout.Field field in record.Ordered)
+                    CopyRecordFields(destination, field.DType, destinationOffset + field.Offset, source, sourceType,
+                        sourceOffset, matchNames, zeroMissing, namedFieldsFirst);
+                return;
+            }
+            if (namedFieldsFirst && sourceType.RecordLayout is { } input && destinationType.SubarrayLayout is not null)
+            {
+                StructuredDTypeLayout.Field field = input.Ordered[0];
+                CopyRecordFields(destination, destinationType, destinationOffset, source, field.DType,
+                    sourceOffset + field.Offset, matchNames, zeroMissing, namedFieldsFirst);
+                return;
+            }
+
             bool dimensionsMatch = !matchNames || destination.Shape.dimensions.AsSpan().SequenceEqual(source.Shape.dimensions);
             if (!matchNames && destinationType.SubarrayLayout is not null && sourceType.SubarrayLayout is null)
             {
-                Shape target = ExpandedByteLayout(destination, destinationType, destinationOffset, out DType element);
-                Shape original = source.Shape;
-                int sourceUnit = source.Storage.StrideUnit;
-                long[] strides = new long[target.NDim];
-                for (int axis = 0; axis < original.NDim; axis++)
-                    strides[axis] = original.strides[axis] * sourceUnit;
-                Shape values = new(target.dimensions, strides, original.offset * sourceUnit + sourceOffset,
-                    original.bufferSize * sourceUnit);
-                using NDArray targetBytes = ByteAlias(destination, target);
-                using NDArray sourceBytes = ByteAlias(source, values);
-                CopyRecordFields(targetBytes, element, 0, sourceBytes, sourceType, 0, matchNames: false, zeroMissing: false);
+                BroadcastIntoSubarrayField(destination, destinationType, destinationOffset, source, sourceType,
+                    sourceOffset, namedFieldsFirst);
                 return;
             }
             if (matchNames && (destinationType.SubarrayLayout is not null || sourceType.SubarrayLayout is not null) &&
@@ -90,7 +99,7 @@ namespace NumSharp.Backends
             if (!matchNames && sourceType.SubarrayLayout is { } sourceCast && destinationType != sourceType &&
                 !HaveSameSubarrayShape(destinationType, sourceType))
             {
-                CastSubarray(destination, destinationType, destinationOffset, source, sourceCast, sourceOffset);
+                CastSubarray(destination, destinationType, destinationOffset, source, sourceCast, sourceOffset, namedFieldsFirst);
                 return;
             }
             if (destinationType.SubarrayLayout is { } destinationSubarray &&
@@ -99,7 +108,8 @@ namespace NumSharp.Backends
                 if (!destinationSubarray.Dimensions.SequenceEqual(sourceSubarray.Dimensions))
                     throw new ValueError("could not broadcast subarray field into the requested shape");
                 CopyFieldRun(destination, new FieldRun(destinationSubarray.BaseType, destinationOffset, destinationSubarray.Count),
-                    source, new FieldRun(sourceSubarray.BaseType, sourceOffset, sourceSubarray.Count), matchNames, zeroMissing);
+                    source, new FieldRun(sourceSubarray.BaseType, sourceOffset, sourceSubarray.Count), matchNames, zeroMissing,
+                    namedFieldsFirst);
                 return;
             }
             if (destinationType.RecordLayout is not { } destinationLayout)
@@ -111,7 +121,7 @@ namespace NumSharp.Backends
                             $"{destinationType.ToString(true)} according to the rule 'unsafe'");
                     StructuredDTypeLayout.Field only = sourceRecord.Ordered[0];
                     CopyRecordFields(destination, destinationType, destinationOffset,
-                        source, only.DType, sourceOffset + only.Offset, matchNames, zeroMissing);
+                        source, only.DType, sourceOffset + only.Offset, matchNames, zeroMissing, namedFieldsFirst);
                     return;
                 }
                 if (!dimensionsMatch)
@@ -128,7 +138,7 @@ namespace NumSharp.Backends
                     throw new TypeError("argument of type 'NoneType' is not a container or iterable");
                 foreach (StructuredDTypeLayout.Field field in destinationLayout.Ordered)
                     CopyRecordFields(destination, field.DType, destinationOffset + field.Offset, source, sourceType, sourceOffset,
-                        matchNames: false, zeroMissing: false);
+                        matchNames: false, zeroMissing: false, namedFieldsFirst: namedFieldsFirst);
                 return;
             }
             if (sourceType == destinationType && dimensionsMatch)
@@ -166,8 +176,25 @@ namespace NumSharp.Backends
                     }
                 }
                 CopyRecordFields(destination, field.DType, destinationOffset + field.Offset,
-                    source, original.DType, sourceOffset + original.Offset, matchNames, zeroMissing);
+                    source, original.DType, sourceOffset + original.Offset, matchNames, zeroMissing, namedFieldsFirst);
             }
+        }
+
+        internal static void BroadcastIntoSubarrayField(NDArray destination, DType destinationType, int destinationOffset,
+            NDArray source, DType sourceType, int sourceOffset, bool namedFieldsFirst)
+        {
+            Shape target = ExpandedByteLayout(destination, destinationType, destinationOffset, out DType element);
+            Shape original = source.Shape;
+            int sourceUnit = source.Storage.StrideUnit;
+            long[] strides = new long[target.NDim];
+            for (int axis = 0; axis < original.NDim; axis++)
+                strides[axis] = original.strides[axis] * sourceUnit;
+            Shape values = new(target.dimensions, strides, original.offset * sourceUnit + sourceOffset,
+                original.bufferSize * sourceUnit);
+            using NDArray targetBytes = ByteAlias(destination, target);
+            using NDArray sourceBytes = ByteAlias(source, values);
+            CopyRecordFields(targetBytes, element, 0, sourceBytes, sourceType, 0, matchNames: false, zeroMissing: false,
+                namedFieldsFirst: namedFieldsFirst);
         }
 
         private static bool HaveSameSubarrayShape(DType destination, DType source)
@@ -183,7 +210,7 @@ namespace NumSharp.Backends
         }
 
         private static unsafe void CastSubarray(NDArray destination, DType destinationType, int destinationOffset,
-            NDArray source, SubarrayDTypeLayout sourceLayout, int sourceOffset)
+            NDArray source, SubarrayDTypeLayout sourceLayout, int sourceOffset, bool namedFieldsFirst)
         {
             SubarrayDTypeLayout target = destinationType.SubarrayLayout;
             int count = target?.Count ?? 1;
@@ -208,7 +235,8 @@ namespace NumSharp.Backends
                 if (first >= 0)
                 {
                     CopyFieldRun(destination, new FieldRun(output, into, runLength), source,
-                        new FieldRun(input, sourceOffset + first * input.itemsize, runLength), matchNames: false, zeroMissing: false);
+                        new FieldRun(input, sourceOffset + first * input.itemsize, runLength), matchNames: false, zeroMissing: false,
+                        namedFieldsFirst: namedFieldsFirst);
                 }
                 else
                 {
@@ -341,7 +369,7 @@ namespace NumSharp.Backends
             DType type = target.dtype;
             if (CellsArePacked(type))
             {
-                np.copyto(target, source, casting: "unsafe");
+                UnmanagedStorage.Copyto(target, source, NPY_CASTING.NPY_UNSAFE_CASTING);
                 return;
             }
             NumSharpException.ThrowIfNotWriteable(target.Shape);

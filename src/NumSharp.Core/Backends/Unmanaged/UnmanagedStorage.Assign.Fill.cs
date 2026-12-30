@@ -57,7 +57,7 @@ namespace NumSharp.Backends
             }
             if (self.dtype.Meta is VoidDTypeMeta)
             {
-                using NDArray item = np.zeros(Shape.Scalar, self.dtype);
+                using NDArray item = new(self.dtype, Shape.NewScalar(), fillZeros: true);
                 if (value is NDArray input)
                 {
                     if (input.ndim != 0)

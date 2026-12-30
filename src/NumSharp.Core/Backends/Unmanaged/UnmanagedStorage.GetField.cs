@@ -161,7 +161,7 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError">NumPy's three <c>PyArray_GetField</c> texts, in its order: <c>new type is larger
         ///     than original type</c>, <c>offset is negative</c>, <c>new type plus offset is larger than original
         ///     type</c>.</exception>
-        /// <exception cref="NotSupportedException">The field is a zero-width string or void descriptor.</exception>
+        /// <exception cref="NotSupportedException">The field is a zero-width string descriptor.</exception>
         /// <remarks>
         ///     The element start may fall inside a field item (<c>int32 → S2</c> at offset 1): as in
         ///     <see cref="GetFieldAlias{T}"/>, the remainder is absorbed into the wrap pointer. Every byte stride being a
@@ -192,8 +192,6 @@ namespace NumSharp.Backends
             }
             bool stringField = descr.Meta is StringDTypeMeta;
             bool voidField = descr.Meta is VoidDTypeMeta;
-            if (voidField && newSize == 0)
-                throw new NotSupportedException("getfield cannot represent a zero-width void field with byte strides.");
             if (stringField && newSize == 0)
                 throw new NotSupportedException(
                     $"getfield with the unsized string dtype {descr.ToString(true)}: NumPy builds a zero-width (itemsize 0) " +
@@ -216,18 +214,19 @@ namespace NumSharp.Backends
             }
 
             int unit = UsesByteStrides ? 1 : oldSize;
-            bool byteLayout = !voidField && !descr.isnative;
+            bool byteLayout = newSize == 0 || (!voidField && !descr.isnative);
             for (int axis = 0; axis < outerRank; axis++)
             {
                 long stride = _shape.strides[axis] * unit;
                 newStrides[axis] = stride;
-                byteLayout |= stride % newSize != 0;
+                if (!byteLayout)
+                    byteLayout = stride % newSize != 0;
             }
 
             long byteStart = _shape.offset * unit + offset;
             if (byteLayout)
             {
-                long bytes = _buffer.BytesLength;
+                long bytes = _buffer?.BytesLength ?? 0;
                 Shape bytesShape = new(dims, newStrides, emptyField ? 0 : byteStart, bytes);
                 return ByteStrideView(descr, bytesShape);
             }

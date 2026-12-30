@@ -156,7 +156,7 @@ namespace NumSharp.Backends
         private unsafe UnmanagedStorage ByteStrideView(DType dtype, Shape shape)
         {
             int width = dtype.itemsize;
-            if (shape.size != 0)
+            if (shape.size != 0 && width != 0)
             {
                 AllocationGuard.CheckDimensions(shape.dimensions, width);
                 Shape.ExactByteExtent(width, shape.dimensions, shape.strides, out Int128 low, out Int128 high);

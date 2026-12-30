@@ -34,10 +34,6 @@
     "numpy.genfromtxt": {
       "status": "partial",
       "notes": "Reads homogeneous and structured results with named columns, heterogeneous inference, missing values, fills, column converters and masks. Structured fields require a supported fixed-width dtype."
-    },
-    "numpy.ma.fromflex": {
-      "status": "partial",
-      "notes": "Shares packed and byte-swapped data fields and Boolean masks. Converts fixed-width text masks into independent Boolean storage. Structured masks with descriptors that require NumPy's per-item fallback are still partial."
     }
   },
   "stray_allowlist": {}

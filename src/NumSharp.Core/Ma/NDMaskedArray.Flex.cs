@@ -115,16 +115,22 @@ namespace NumSharp
             {
                 sameShape = CheckMaskFitsData(raw, data);
                 if (!sameShape)
-                    return raw.size == 1 ? np.resize(raw, DimsOf(data)) : raw.reshape(data.Shape.dimensions);
+                    return ReshapeConvertedMask(raw, data);
                 return copy ? raw.copy() : raw;
             }
+            if (raw.dtype.RecordLayout is not null && !CanCastMaskLayout(raw.dtype, descriptor))
+                return FitConvertedRecordMask(ConvertRecordMaskItems(raw, descriptor), data, out sameShape);
 
             // A primitive mask broadcasts its element to every field of that record.
             sameShape = CheckMaskFitsData(raw, data);
             NDArray shaped = sameShape ? raw : raw.size == 1 ? np.broadcast_to(raw.reshape(Shape.Scalar), DimsOf(data))
                 : raw.reshape(data.Shape.dimensions);
             NDArray converted = np.zeros(DimsOf(data), descriptor);
-            NDRecordMask.CopyMaskFields(converted, descriptor, 0, shaped, shaped.dtype, 0);
+            if (shaped.dtype.RecordLayout is null)
+                NDRecordMask.CopyMaskFields(converted, descriptor, 0, shaped, shaped.dtype, 0);
+            else
+                RecordFieldTransfer.CopyRecordFields(converted, descriptor, 0, shaped, shaped.dtype, 0,
+                    matchNames: false, zeroMissing: false, namedFieldsFirst: true);
             return converted;
         }
 

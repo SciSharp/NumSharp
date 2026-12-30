@@ -190,26 +190,6 @@ namespace NumSharp
             }
         }
 
-        internal BigInteger IntFromElement()
-        {
-            EnsureElementConvertible(this, NPTypeCode.Int64);
-            if (typecode == NPTypeCode.String)
-            {
-                object value = Storage.GetAtIndex(0);
-                if (value is string text)
-                    return PythonInt.Parse(text, 10);
-                if (value is byte[] bytes)
-                    return PythonInt.ParseBytes(bytes, 10);
-            }
-            return PythonIntOf(this);
-        }
-
-        internal double FloatFromElement()
-        {
-            EnsureElementConvertible(this, NPTypeCode.Double);
-            return Converts.ChangeType<double>(ScalarValue(this, NPTypeCode.Double));
-        }
-
         /// <summary>
         ///     CPython's <c>int(float)</c>: NaN and the infinities refuse, every finite value truncates toward zero into an
         ///     exact integer (a double past 2^53 IS an integer, so nothing is lost).
