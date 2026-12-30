@@ -19,14 +19,14 @@ namespace NumSharp.Backends
                 };
             }
             if (operation is UnaryOp.Positive or UnaryOp.BitwiseNot or UnaryOp.LogicalNot or
-                UnaryOp.IsNan or UnaryOp.IsFinite or UnaryOp.IsInf or UnaryOp.SignBit or UnaryOp.Negate or UnaryOp.Abs)
+                UnaryOp.IsNan or UnaryOp.IsFinite or UnaryOp.IsInf or UnaryOp.SignBit or UnaryOp.Negate or UnaryOp.Abs or UnaryOp.Conjugate)
                 return null;
             return input.typecode switch
             {
                 NPTypeCode.Half => IndexedRealUnary<Half>(target, operation),
                 NPTypeCode.Single => IndexedRealUnary<float>(target, operation),
                 NPTypeCode.Double => IndexedRealUnary<double>(target, operation),
-                NPTypeCode.Complex64 => p => IndexedComplexUnary(*(Complex64*)p[0], *(Complex64*)p[1], operation),
+                NPTypeCode.Complex64 => p => IndexedComplexUnary(*(Complex64*)p[0], *(Complex64*)p[1], operation, single: true),
                 NPTypeCode.Complex => p => IndexedComplexUnary(*(Complex*)p[0], *(Complex*)p[1], operation),
                 _ => null,
             };
@@ -86,16 +86,42 @@ namespace NumSharp.Backends
                 return FloatingPointStatus.Invalid;
             if (typeof(T) != typeof(Half) && (operation is UnaryOp.Sin or UnaryOp.Tan) && T.IsSubnormal(input))
                 return FloatingPointStatus.Underflow;
+            if (operation == UnaryOp.Spacing)
+            {
+                if (T.IsNaN(input) || typeof(T) == typeof(Half) && T.IsInfinity(input))
+                    return FloatingPointStatus.Invalid;
+                if (T.IsInfinity(output))
+                    return FloatingPointStatus.Overflow;
+                // The single- and double-precision nextafter step signals underflow when it stays subnormal.
+                if (typeof(T) != typeof(Half) && T.Abs(input) < T.BitDecrement(NormalBoundary<T>.Min))
+                    return FloatingPointStatus.Underflow;
+                return FloatingPointStatus.None;
+            }
+            if (T.IsFinite(input))
+            {
+                if (T.IsInfinity(output) && operation is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Deg2Rad or UnaryOp.Rad2Deg)
+                    return FloatingPointStatus.Overflow;
+                if (input != T.Zero)
+                {
+                    if (operation is UnaryOp.Deg2Rad or UnaryOp.Rad2Deg && T.Abs(output) < NormalBoundary<T>.Min)
+                        return FloatingPointStatus.Underflow;
+                    if (operation == UnaryOp.Asinh && typeof(T) != typeof(Half) && input * input < NormalBoundary<T>.Min)
+                        return FloatingPointStatus.Underflow;
+                }
+            }
             return Unary(input, operation);
         }
 
-        private static FloatingPointStatus IndexedComplexUnary(Complex input, Complex output, UnaryOp operation)
+        private static FloatingPointStatus IndexedComplexUnary(Complex input, Complex output, UnaryOp operation, bool single = false)
         {
             double real = input.Real, imaginary = input.Imaginary;
             bool zero = real == 0 && imaginary == 0;
             bool realInf = double.IsInfinity(real), imaginaryInf = double.IsInfinity(imaginary);
             bool realNaN = double.IsNaN(real), imaginaryNaN = double.IsNaN(imaginary);
             bool mixedInfNaN = realInf && imaginaryNaN || imaginaryInf && realNaN;
+            if (operation == UnaryOp.Tanh && OperatingSystem.IsWindows() &&
+                double.IsFinite(real) && double.IsFinite(imaginary) && Math.Abs(real) >= (single ? 11 : 22))
+                return IndexedTanhTailStatus(real, imaginary, output.Imaginary, single);
             switch (operation)
             {
                 case UnaryOp.Reciprocal when zero || realInf && imaginaryInf || mixedInfNaN:
@@ -103,18 +129,36 @@ namespace NumSharp.Backends
                 case UnaryOp.ATan or UnaryOp.ASin or UnaryOp.Sqrt when realInf && imaginaryNaN:
                 case UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.ACos when realNaN && imaginaryInf:
                 case UnaryOp.Sin or UnaryOp.Cos when realInf:
+                case UnaryOp.Sinh or UnaryOp.Cosh when imaginaryInf && !realNaN:
+                case UnaryOp.Asinh or UnaryOp.Acosh when OperatingSystem.IsWindows() && (realNaN || imaginaryNaN && !realInf):
+                case UnaryOp.Atanh when OperatingSystem.IsWindows() && (realNaN || imaginaryNaN && !realInf && real != 0):
                 case UnaryOp.Exp or UnaryOp.Exp2 when imaginaryInf && !double.IsNegativeInfinity(real) && !realNaN:
                 case UnaryOp.Expm1 when imaginaryInf || double.IsPositiveInfinity(real) && imaginary == 0:
                     return FloatingPointStatus.Invalid;
                 case UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 when zero:
                 case UnaryOp.Log1p when real == -1 && imaginary == 0:
                 case UnaryOp.ATan when real == 0 && Math.Abs(imaginary) == 1:
+                case UnaryOp.Atanh when Math.Abs(real) == 1 && imaginary == 0:
                     return FloatingPointStatus.Divide;
             }
             if (double.IsFinite(real) && double.IsFinite(imaginary) &&
                 (double.IsInfinity(output.Real) || double.IsInfinity(output.Imaginary)))
                 return FloatingPointStatus.Overflow;
             return FloatingPointStatus.None;
+        }
+
+        private static FloatingPointStatus IndexedTanhTailStatus(double real, double imaginary, double result, bool single)
+        {
+            if (result == 0)
+            {
+                bool overflow = single
+                    ? float.IsInfinity(Utilities.NDComplexMath.TanhDenominator(MathF.Sinh((float)real), MathF.Tan((float)imaginary)))
+                    : double.IsInfinity(Utilities.NDComplexMath.TanhDenominator(Math.Sinh(real), Math.Tan(imaginary)));
+                if (overflow)
+                    return FloatingPointStatus.Overflow;
+            }
+            double normal = single ? NormalBoundary<float>.Min : NormalBoundary<double>.Min;
+            return imaginary != 0 && Math.Abs(result) < normal ? FloatingPointStatus.Underflow : FloatingPointStatus.None;
         }
     }
 }

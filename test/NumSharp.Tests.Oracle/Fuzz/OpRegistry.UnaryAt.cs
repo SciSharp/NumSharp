@@ -38,6 +38,21 @@ namespace NumSharp.Tests.Fuzz
                 "ufunc.ceil.at" => np.ufunc.ceil.at,
                 "ufunc.trunc.at" => np.ufunc.trunc.at,
                 "ufunc.rint.at" => np.ufunc.rint.at,
+                "ufunc.arccosh.at" => np.ufunc.arccosh.at,
+                "ufunc.arcsinh.at" => np.ufunc.arcsinh.at,
+                "ufunc.arctanh.at" => np.ufunc.arctanh.at,
+                "ufunc.bitwise_count.at" => np.ufunc.bitwise_count.at,
+                "ufunc.conjugate.at" => np.ufunc.conjugate.at,
+                "ufunc.cosh.at" => np.ufunc.cosh.at,
+                "ufunc.deg2rad.at" => np.ufunc.deg2rad.at,
+                "ufunc.degrees.at" => np.ufunc.degrees.at,
+                "ufunc.fabs.at" => np.ufunc.fabs.at,
+                "ufunc.isnat.at" => np.ufunc.isnat.at,
+                "ufunc.rad2deg.at" => np.ufunc.rad2deg.at,
+                "ufunc.radians.at" => np.ufunc.radians.at,
+                "ufunc.sinh.at" => np.ufunc.sinh.at,
+                "ufunc.spacing.at" => np.ufunc.spacing.at,
+                "ufunc.tanh.at" => np.ufunc.tanh.at,
                 _ => throw new NotSupportedException($"op '{op}' is not registered in OpRegistry")
             };
             NDArray target = operands[0];

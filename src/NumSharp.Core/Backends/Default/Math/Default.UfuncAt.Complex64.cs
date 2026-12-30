@@ -126,12 +126,62 @@ namespace NumSharp.Backends
         {
             if (!float.IsFinite(z.Real) || !(MathF.Abs(z.Imaginary) < 11f))
                 return (Complex64)NDComplexMath.Tan(z);
-            float tangent = MathF.Tan(z.Real);
+            Complex64 rotated = IndexedComplex64TanhFinite(-z.Imaginary, z.Real);
+            return new Complex64(rotated.Imaginary, -rotated.Real);
+        }
+
+        private static Complex64 IndexedComplex64Hyperbolic(Complex64 z, bool cosine)
+        {
+            float x = z.Real, y = z.Imaginary;
+            float absolute = MathF.Abs(x);
+            bool windows = OperatingSystem.IsWindows();
+            if (!float.IsFinite(absolute) || !float.IsFinite(y) || !windows && absolute >= 88.72284f)
+                return (Complex64)(cosine ? NDComplexMath.Cosh(z) : NDComplexMath.Sinh(z));
+            if (y == 0f && (!windows || absolute < 9f))
+                return cosine ? new Complex64(MathF.Cosh(x), x * y) : new Complex64(MathF.Sinh(x), y);
+
+            float cosh, sinh;
+            if (absolute < 9f)
+            {
+                cosh = MathF.Cosh(x);
+                sinh = MathF.Sinh(x);
+            }
+            else
+            {
+                cosh = MathF.Exp(absolute) * 0.5f;
+                sinh = MathF.CopySign(cosh, x);
+            }
+            if (y == 0f)
+                return cosine ? new Complex64(cosh, x * y) : new Complex64(sinh, y);
+            return cosine ? new Complex64(cosh * MathF.Cos(y), sinh * MathF.Sin(y))
+                : new Complex64(sinh * MathF.Cos(y), cosh * MathF.Sin(y));
+        }
+
+        private static Complex64 IndexedComplex64Tanh(Complex64 z)
+        {
+            float x = z.Real, y = z.Imaginary;
+            if (!float.IsFinite(x) || !float.IsFinite(y))
+                return (Complex64)NDComplexMath.Tanh(z);
+            if (MathF.Abs(x) < 11f)
+                return IndexedComplex64TanhFinite(x, y);
+
+            if (OperatingSystem.IsWindows())
+            {
+                float tangent = MathF.Tan(y);
+                return new Complex64(MathF.CopySign(1f, x), tangent / NDComplexMath.TanhDenominator(MathF.Sinh(x), tangent));
+            }
+            float exp = MathF.Exp(-MathF.Abs(x));
+            return new Complex64(MathF.CopySign(1f, x), 4f * MathF.Sin(y) * MathF.Cos(y) * exp * exp);
+        }
+
+        private static Complex64 IndexedComplex64TanhFinite(float x, float y)
+        {
+            float tangent = MathF.Tan(y);
             float beta = 1f + tangent * tangent;
-            float s = MathF.Sinh(-z.Imaginary);
+            float s = MathF.Sinh(x);
             float rho = MathF.Sqrt(1f + s * s);
             float denominator = 1f + beta * s * s;
-            return new Complex64(tangent / denominator, -(beta * rho * s / denominator));
+            return new Complex64(beta * rho * s / denominator, tangent / denominator);
         }
     }
 }

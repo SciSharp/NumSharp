@@ -128,10 +128,10 @@ namespace NumSharp
                 a.TensorEngine.UpdateAt(a, indices, b, operation, logical);
             }
 
-            private static void ApplyAt(NDArray a, object indices, UnaryOp operation)
+            private static void ApplyAt(NDArray a, object indices, UnaryOp operation, string name = null)
             {
                 ArgumentNullException.ThrowIfNull(a);
-                a.TensorEngine.UpdateAt(a, indices, operation);
+                a.TensorEngine.UpdateAt(a, indices, operation, name);
             }
         }
     }

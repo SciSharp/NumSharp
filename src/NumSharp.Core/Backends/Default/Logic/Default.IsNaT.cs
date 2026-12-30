@@ -11,7 +11,7 @@ namespace NumSharp.Backends
                 ThrowIfNotGeneralDType(dtype);
             Backends.Strings.NDStringUfuncs.ThrowIfOutWhereInvalid(@out, where);
             if (x.dtype.Meta is not DatetimeDTypeMeta)
-                throw new TypeError("ufunc 'isnat' is only defined for np.datetime64 and np.timedelta64.");
+                throw IsNaTOnlyTemporal();
 
             using NDArray counts = x.view(DType.Int64);
             using NDArray sentinel = NDArray.Scalar(long.MinValue);
@@ -19,5 +19,8 @@ namespace NumSharp.Backends
             NDArray result = counts.TensorEngine.Compare(counts, sentinel, dtype: null, temporalOutput ?? @out, where);
             return @out ?? result;
         }
+
+        private static TypeError IsNaTOnlyTemporal()
+            => new("ufunc 'isnat' is only defined for np.datetime64 and np.timedelta64.");
     }
 }

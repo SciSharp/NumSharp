@@ -19,6 +19,11 @@ namespace NumSharp.Tests.Fuzz
                 ("ufunc.sin.at", NPTypeCode.Complex) => 32,
                 ("ufunc.tan.at", NPTypeCode.Complex64) or ("ufunc.cos.at", NPTypeCode.Complex) => 4,
                 ("ufunc.cos.at" or "ufunc.tan.at" or "ufunc.arcsin.at" or "ufunc.arccos.at" or "ufunc.arctan.at", _) => 2,
+                ("ufunc.arcsinh.at" or "ufunc.tanh.at", NPTypeCode.Complex64) => 3,
+                ("ufunc.arcsinh.at", NPTypeCode.Complex) => 2,
+                ("ufunc.sinh.at", NPTypeCode.Complex64) => 6,
+                ("ufunc.arccosh.at" or "ufunc.arctanh.at" or "ufunc.cosh.at" or "ufunc.sinh.at" or
+                    "ufunc.tanh.at", _) => 1,
                 _ => 0,
             };
             if (bound == 0)

@@ -128,6 +128,14 @@ paths:
   classification recognizes NaT, and StringDType isnan writes the result through the StringDType boolean cast.
   The unary-at oracle checks exact layout, dtypes, errors and bits, with per-operation finite-component ULP bounds
   for complex sin, cos, tan and their inverses to account for sequential libm rounding.
+- The indexed unary loops also cover hyperbolic functions and their inverses, angle-unit conversions,
+  `conjugate`, `fabs`, `bitwise_count`, `isnat` and `spacing`. `bitwise_count` writes a uint8 loop result,
+  `isnat` recognizes the temporal sentinel, and `conjugate` preserves the signed imaginary zero.
+  The oracle bounds finite complex hyperbolic differences by operation and dtype. It compares zero signs and non-finite
+  components exactly. Exceptional host libm inputs can differ in floating-point status, including underflow during
+  the intermediate steps of a complex inverse hyperbolic function.
+  Windows `sinh` and `cosh` retain the complex loop's overflow before halving the exponential.
+  The large-real `tanh` loop retains the native-width denominator so its signed-zero and overflow boundary depends on phase.
 - The new indexed loops report status under a configured floating-point policy for real subtract, multiply, divide,
   remainder and square, and for integer remainder and timedelta divide/remainder. The trivial real indexed loop
   reports the ufunc's name. Other reporting routes use `at`. Complex indexed loops currently do not report those

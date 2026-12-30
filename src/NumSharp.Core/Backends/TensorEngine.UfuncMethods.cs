@@ -61,7 +61,7 @@ namespace NumSharp
         internal virtual void UpdateAt(NDArray a, object indices, object b, BinaryOp operation, bool logical)
             => throw new NotSupportedException("This tensor engine does not implement this indexed binary operation.");
 
-        internal virtual void UpdateAt(NDArray a, object indices, UnaryOp operation)
+        internal virtual void UpdateAt(NDArray a, object indices, UnaryOp operation, string name = null)
             => throw new NotSupportedException("This tensor engine does not implement this indexed unary operation.");
 
         internal virtual void UpdateAt(NDArray a, object indices, object b, ComparisonOp operation)

@@ -410,6 +410,12 @@ namespace NumSharp.Utilities
             return new Complex((beta * rho * s) / denom, t / denom);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float TanhDenominator(float sinh, float tangent) => 1f + (1f + tangent * tangent) * sinh * sinh;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double TanhDenominator(double sinh, double tangent) => 1 + (1 + tangent * tangent) * sinh * sinh;
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static Complex TanhSpecial(double x, double y)
         {

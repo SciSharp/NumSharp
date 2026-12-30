@@ -11,6 +11,7 @@ from gen_surface_oracle import CASES, CORPUS, emit, kinds_of, operand, write_jso
 OPS = """
 positive sign reciprocal invert logical_not sqrt cbrt exp exp2 expm1 log log2 log10 log1p
 sin cos tan arcsin arccos arctan isfinite isinf isnan signbit floor ceil trunc rint
+arccosh arcsinh arctanh bitwise_count conjugate cosh deg2rad degrees fabs isnat rad2deg radians sinh spacing tanh
 """.split()
 DTYPES = ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f2", "f4", "f8", "F", "D"]
 
@@ -81,6 +82,7 @@ def generate():
         ("reciprocal", complex(np.inf, np.nan)), ("sign", complex(np.nan, np.inf)),
         ("sqrt", complex(np.inf, np.nan)), ("log2", complex(np.nan, np.inf)),
         ("exp", complex(-1, np.inf)), ("expm1", complex(np.inf, 0)),
+        ("cosh", complex(0, np.inf)), ("sinh", complex(0, np.inf)), ("arctanh", complex(1, 0)),
     ]
     for dtype in ("F", "D"):
         for name, value in complex_status:
@@ -88,6 +90,23 @@ def generate():
                 f"{dtype}:complex-status", [0], lambda _: [0], errstate="raise")
 
     run(np.cos, operand(np.array([3 + 4j], "F"), "c")[1], "F:cosine-single-visit", [0], lambda _: [0])
+    for dtype in ("M8[ms]", "m8[2D]"):
+        temporal = np.array([np.iinfo(np.int64).min, -2, 0, 1], dtype="i8").view(dtype)
+        for layout, view in kinds_of(temporal, ["c", "reversed", "strided_offset"]):
+            run(np.isnat, view, f"{dtype}:{layout}", [0, 0, -1], lambda _: [0, 0, -1])
+
+    exceptional = [
+        ("sinh", "f8", [1000, 1], "overflow"), ("cosh", "f4", [100, 0], "overflow"),
+        ("arcsinh", "f8", [1e-310, 1], "underflow"), ("arccosh", "f8", [0, 1], "invalid"),
+        ("arctanh", "f8", [1, 0.5], "divide"), ("arctanh", "f8", [-2, 0.5], "invalid"),
+        ("degrees", "f8", [np.finfo(np.float64).max, 0], "overflow"),
+        ("radians", "f2", [np.finfo(np.float16).tiny, 1], "underflow"),
+        ("spacing", "f8", [-0.0, 1], "underflow"), ("spacing", "f4", [np.finfo(np.float32).max, 1], "overflow"),
+        ("spacing", "f2", [np.inf, 1], "invalid"),
+    ]
+    for name, dtype, values, status in exceptional:
+        run(getattr(np, name), operand(np.array(values, dtype), "c")[1],
+            f"{dtype}:{status}", [0, 1], lambda _: [0, 1], errstate="raise")
 
 
 if __name__ == "__main__":

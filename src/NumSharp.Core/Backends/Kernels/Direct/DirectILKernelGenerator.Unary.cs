@@ -170,7 +170,7 @@ namespace NumSharp.Backends.Kernels
             {
                 // NumPy loops.c.src: real conjugation copies every bit, including signalling NaNs.
                 // Resolve the element width once when caching the delegate. Bool → int8 is a cast.
-                if (key.Op == UnaryOp.Conjugate && key.IsSameType && key.InputType != NPTypeCode.Complex)
+                if (key.Op == UnaryOp.Conjugate && key.IsSameType && key.InputType is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
                 {
                     int size = GetTypeSize(key.InputType);
                     return (src, dst, _, _, _, n) => Buffer.MemoryCopy(src, dst, n * size, n * size);

@@ -1548,8 +1548,8 @@ namespace NumSharp.Tests.Fuzz
             ["tail.jsonl"] = 1872,
             ["unary.jsonl"] = 5969,
             ["unary_extra.jsonl"] = 6052,
-            ["unary_dtype_resolution.jsonl"] = 1715,
-            ["unary_at.jsonl"] = 1800,
+            ["unary_dtype_resolution.jsonl"] = 2484,
+            ["unary_at.jsonl"] = 2768,
             ["where.jsonl"] = 75,
             ["windows.jsonl"] = 200,
             // The array-object oracle (gen_viewflags_oracle.py, 2026-10-07): the returned object, its flags and its

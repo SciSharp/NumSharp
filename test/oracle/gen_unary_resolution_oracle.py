@@ -15,8 +15,10 @@ OPERATORS = (
     "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos", "tan", "arcsin",
     "arccos", "arctan", "isfinite", "isinf", "isnan", "signbit", "floor", "ceil",
     "trunc", "rint", "negative", "absolute", "square", "modf", "frexp",
+    "arccosh", "arcsinh", "arctanh", "bitwise_count", "conjugate", "cosh", "deg2rad", "degrees",
+    "fabs", "isnat", "rad2deg", "radians", "sinh", "spacing", "tanh",
 )
-PREDICATES = ("logical_not", "isfinite", "isinf", "isnan", "signbit")
+PREDICATES = ("logical_not", "isfinite", "isinf", "isnan", "signbit", "isnat")
 WEAK = {"#int": int, "#float": float, "#complex": complex}
 NATIVE = ("?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f2", "f4", "f8", "g", "c8", "c16", "G")
 
@@ -65,6 +67,10 @@ def generate():
         yield case("output-casting", "f4", out=("i2",) + (None,) * (operator.nout - 1))
 
         explicit = "f->fi" if name == "frexp" else "f->ff" if name == "modf" else "f->?" if name in PREDICATES else "f->f"
+        if name == "bitwise_count":
+            explicit = "i->B"
+        elif name == "isnat":
+            explicit = "m->?"
         yield case("explicit-loop", "f8", signature=explicit)
         yield case("explicit-input-cast", "f8", signature=explicit, casting="safe")
         yield case("explicit-weak-literal", "#int", signature=explicit, casting="no")
@@ -74,6 +80,8 @@ def generate():
 
         more = (None,) * (operator.nout - 1)
         first_output = "?" if name in PREDICATES else "f4"
+        if name == "bitwise_count":
+            first_output = "u1"
         yield case("output-only-widen", "i1", signature=(None, first_output, *more))
         yield case("output-only-narrow", "f8", signature=(None, first_output, *more))
         yield case("output-only-fixed-text", "U4", signature=(None, first_output, *more))
@@ -100,9 +108,12 @@ def generate():
             yield case("legacy-timedelta-output", "m8[2D]", signature=(None, "f4"))
         if name == "negative":
             yield case("legacy-temporal-bool", "?", signature="m->m")
-        if name in ("isfinite", "isinf", "isnan"):
+        if name in ("isfinite", "isinf", "isnan", "isnat"):
             yield case("fixed-temporal-classifier", "#int", signature="M->?", casting="no")
             yield case("fixed-temporal-classifier-text", "U4", signature="M->?", casting="unsafe")
+        if name == "isnat":
+            yield case("variable-text-signature-input", "M8[ms]", signature=("T", None), casting="unsafe")
+            yield case("variable-text-signature-output", "m8[2D]", signature=(None, "T"), casting="unsafe")
 
 
 if __name__ == "__main__":

@@ -282,6 +282,12 @@ class ObjectSurfaceTests(unittest.TestCase):
         ):
             targets[f"numpy.{name}.at"] = f"NumSharp.np.ufunc.{name}.at"
         for name in (
+            "arccosh", "arcsinh", "arctanh", "bitwise_count", "conjugate", "cosh", "deg2rad", "degrees",
+            "fabs", "isnat", "rad2deg", "radians", "sinh", "spacing", "tanh",
+        ):
+            for method in ("at", "resolve_dtypes"):
+                targets[f"numpy.{name}.{method}"] = f"NumSharp.np.ufunc.{name}.{method}"
+        for name in (
             "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder",
             "fmod", "maximum", "minimum", "fmax", "fmin", "equal", "not_equal", "less", "less_equal",
             "greater", "greater_equal", "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or",

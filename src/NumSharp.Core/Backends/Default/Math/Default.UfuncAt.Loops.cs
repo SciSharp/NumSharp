@@ -38,11 +38,11 @@ namespace NumSharp.Backends
                 : NDArray.asanyarray(value, null, 'K');
 
         [NDScoped]
-        internal override unsafe void UpdateAt(NDArray a, object indices, UnaryOp operation)
+        internal override unsafe void UpdateAt(NDArray a, object indices, UnaryOp operation, string name = null)
         {
             ValidateAtArray(a);
             (DType input, DType output, NDInnerLoopFunc kernel) = operation is UnaryOp.Negate or UnaryOp.Abs or UnaryOp.Square
-                ? ResolveIndexedUnary(a, operation) : ResolveIndexedUnaryMethods(a.dtype, operation);
+                ? ResolveIndexedUnary(a, operation) : ResolveIndexedUnaryMethods(a.dtype, operation, name ?? UfuncName(operation));
             NDArray.PreparedIndex prepared = NDArray.PrepareUfuncAtIndex(a.Shape, indices);
             bool copy = ValidateAtSelection(a, null, prepared);
             NDArray target = copy ? a.copy('A') : a;

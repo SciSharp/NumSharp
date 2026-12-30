@@ -56,6 +56,38 @@ namespace NumSharp.Tests
         }
 
         [TestMethod]
+        public void ComplexHyperbolicThresholdsMatchTheWindowsOracle()
+        {
+            if (!OperatingSystem.IsWindows())
+                Assert.Inconclusive("NumPy's Windows complex scalar loops determine these thresholds.");
+
+            using NDArray values = np.array(new[] { new Complex64(89, 0), new Complex64(89, 0.25f) });
+            using (np.errstate(all: "raise"))
+            {
+                FloatingPointError error = Assert.ThrowsExactly<FloatingPointError>(() => np.ufunc.sinh.at(values, Slice.All));
+                Assert.AreEqual("overflow encountered in at", error.Message);
+            }
+            Assert.AreEqual(new Complex64(float.PositiveInfinity, 0), values.GetAtIndex<Complex64>(0));
+            Assert.AreEqual(new Complex64(float.PositiveInfinity, float.PositiveInfinity), values.GetAtIndex<Complex64>(1));
+
+            using NDArray tail = np.array(new[] { new Complex64(45, 0.25f), new Complex64(45, -1) });
+            using (np.errstate(all: "raise"))
+            {
+                FloatingPointError error = Assert.ThrowsExactly<FloatingPointError>(() => np.ufunc.tanh.at(tail, Slice.All));
+                Assert.AreEqual("overflow encountered in at", error.Message);
+            }
+            Assert.AreEqual(new Complex64(1, 7.8568423e-40f), tail.GetAtIndex<Complex64>(0));
+            Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(tail.GetAtIndex<Complex64>(1).Imaginary));
+
+            using NDArray invalid = np.array(new[] { new Complex64(0, float.NaN) });
+            using (np.errstate(all: "raise"))
+            {
+                FloatingPointError error = Assert.ThrowsExactly<FloatingPointError>(() => np.ufunc.arcsinh.at(invalid, 0));
+                Assert.AreEqual("invalid value encountered in at", error.Message);
+            }
+        }
+
+        [TestMethod]
         public void ReportsStatusAfterWritingTheWholeSelection()
         {
             using NDArray data = np.array(new[] { -1.0, 16.0 });

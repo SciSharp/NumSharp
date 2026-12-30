@@ -13,15 +13,15 @@ namespace NumSharp.Backends
         private static readonly ConcurrentDictionary<UnaryKernelKey, NDInnerLoopFunc> s_indexedUnaryKernels = new();
 
         private static unsafe (DType Input, DType Output, NDInnerLoopFunc Kernel) ResolveIndexedUnaryMethods(
-            DType descriptor, UnaryOp operation)
+            DType descriptor, UnaryOp operation, string name)
         {
-            string name = UfuncName(operation);
             UnaryUfuncLoop loop = DefaultUnaryLoop(name, descriptor);
             DType input = loop.Input;
             DType output = loop.Output;
             if (input is null)
                 throw operation is UnaryOp.Positive or UnaryOp.Sign || descriptor.Meta is VStringDTypeMeta
-                    ? new UFuncNoLoopError(name, 1, descriptor.Meta, null) : IndexedSafeLoopError(name);
+                    ? new UFuncNoLoopError(name, 1, descriptor.Meta, null)
+                    : name == "isnat" ? IsNaTOnlyTemporal() : IndexedSafeLoopError(name);
             NPTypeCode source = input.typecode;
             NDInnerLoopFunc kernel = operation switch
             {
@@ -51,6 +51,18 @@ namespace NumSharp.Backends
                     *(Complex64*)p[1] = IndexedComplex64SinCos(*(Complex64*)p[0], cosine: true),
                 UnaryOp.Tan when source == NPTypeCode.Complex64 => static (p, _, _, _) =>
                     *(Complex64*)p[1] = IndexedComplex64Tan(*(Complex64*)p[0]),
+                UnaryOp.Cosh when source == NPTypeCode.Complex64 => static (p, _, _, _) =>
+                    *(Complex64*)p[1] = IndexedComplex64Hyperbolic(*(Complex64*)p[0], cosine: true),
+                UnaryOp.Sinh when source == NPTypeCode.Complex64 => static (p, _, _, _) =>
+                    *(Complex64*)p[1] = IndexedComplex64Hyperbolic(*(Complex64*)p[0], cosine: false),
+                UnaryOp.Tanh when source == NPTypeCode.Complex64 => static (p, _, _, _) =>
+                    *(Complex64*)p[1] = IndexedComplex64Tanh(*(Complex64*)p[0]),
+                UnaryOp.Cosh when source == NPTypeCode.Complex => static (p, _, _, _) =>
+                    *(Complex*)p[1] = IndexedComplexHyperbolic(*(Complex*)p[0], cosine: true),
+                UnaryOp.Sinh when source == NPTypeCode.Complex => static (p, _, _, _) =>
+                    *(Complex*)p[1] = IndexedComplexHyperbolic(*(Complex*)p[0], cosine: false),
+                UnaryOp.Tanh when source == NPTypeCode.Complex => static (p, _, _, _) =>
+                    *(Complex*)p[1] = IndexedComplexTanh(*(Complex*)p[0]),
                 UnaryOp.Sign when source == NPTypeCode.Complex64 => static (p, _, _, _) =>
                     *(Complex64*)p[1] = IndexedComplex64Sign(*(Complex64*)p[0]),
                 UnaryOp.LogicalNot when source == NPTypeCode.Complex64 => static (p, _, _, _) =>
@@ -70,6 +82,33 @@ namespace NumSharp.Backends
                     }),
             };
             return (input, output, kernel);
+        }
+
+        private static Complex IndexedComplexHyperbolic(Complex value, bool cosine)
+        {
+            double x = value.Real, y = value.Imaginary;
+            if (!(OperatingSystem.IsWindows() && double.IsFinite(x) && double.IsFinite(y) && Math.Abs(x) >= 22))
+                return cosine ? NDComplexMath.Cosh(value) : NDComplexMath.Sinh(value);
+
+            // The Windows scalar complex loop overflows exp before halving it.
+            double cosh = Math.Exp(Math.Abs(x)) * 0.5;
+            double sinh = Math.CopySign(cosh, x);
+            if (y == 0)
+                return cosine ? new Complex(cosh, x * y) : new Complex(sinh, y);
+            return cosine ? new Complex(cosh * Math.Cos(y), sinh * Math.Sin(y))
+                : new Complex(sinh * Math.Cos(y), cosh * Math.Sin(y));
+        }
+
+        private static Complex IndexedComplexTanh(Complex value)
+        {
+            double x = value.Real, y = value.Imaginary;
+            if (!(OperatingSystem.IsWindows() && double.IsFinite(x) && double.IsFinite(y) && Math.Abs(x) >= 22))
+                return NDComplexMath.Tanh(value);
+
+            // The real part has already rounded to unity. Keep the original loop's denominator
+            // overflow boundary, which varies with the phase.
+            double tangent = Math.Tan(y);
+            return new Complex(Math.CopySign(1, x), tangent / NDComplexMath.TanhDenominator(Math.Sinh(x), tangent));
         }
 
         private static unsafe NDInnerLoopFunc CopyIndexedUnary(int size)

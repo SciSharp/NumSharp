@@ -41,6 +41,8 @@ namespace NumSharp.Backends
                 throw BooleanNegativeError();
             if (UsesUnaryClassError(name) || input.Meta is VStringDTypeMeta)
                 throw UnaryClassError(name, input.Meta, default, name is "modf" or "frexp" ? 2 : 1);
+            if (name == "isnat")
+                throw IsNaTOnlyTemporal();
             throw NDStringUfuncs.NotSupportedForInputTypes(name);
         }
 
@@ -49,7 +51,7 @@ namespace NumSharp.Backends
             DTypeMeta type = input.Meta;
             if (HasUnaryLoop(name, type))
                 return BuildUnaryLoop(name, type.ensure_canonical(input));
-            if (type == DTypeRegistry.Bool && name is "square" or "reciprocal")
+            if (type == DTypeRegistry.Bool && name is "square" or "reciprocal" or "conjugate" or "bitwise_count")
                 return BuildUnaryLoop(name, PromoteBooleanArithmeticLoop(type.TypeCode));
             if (type.Kind is 'b' or 'i' or 'u' && UsesUnaryFloatPromotion(name))
                 return BuildUnaryLoop(name, PromoteUnaryFloatInput(type.TypeCode));
@@ -61,6 +63,25 @@ namespace NumSharp.Backends
             DType input = operand.Descriptor;
             DTypeMeta effectiveInput = signature.Input ?? operand.Meta;
             UnaryUfuncLoop natural = DefaultUnaryLoop(name, input);
+            if (name == "isnat")
+            {
+                if (signature.Input is VStringDTypeMeta || signature.Output is VStringDTypeMeta)
+                    throw UnaryClassError(name, effectiveInput, signature, outputs);
+                // NumPy's legacy isnat resolver inspects the original operand and elides the signature.
+                if (natural.Input is not null)
+                    return natural;
+                if (operand.Weak is not null && signature.Input is DatetimeDTypeMeta fixedType &&
+                    (signature.Output is null || signature.Output == DTypeRegistry.Bool))
+                    return BuildUnaryLoop(name, fixedType.default_descr());
+                if (input.Meta is VStringDTypeMeta)
+                {
+                    if (signature.Input is DatetimeDTypeMeta temporal)
+                        throw new TypeError($"cannot cast dtype {input.ToString(true)} to {temporal}.");
+                    if (signature.Input is null)
+                        throw UnaryClassError(name, effectiveInput, signature, outputs);
+                }
+                throw IsNaTOnlyTemporal();
+            }
             if (signature.Matches(natural))
                 return natural;
             bool legacy = effectiveInput is not VStringDTypeMeta && signature.Output is not VStringDTypeMeta &&
@@ -120,7 +141,7 @@ namespace NumSharp.Backends
             }
             if (signature.Output is null && signature.SecondOutput is null &&
                 (signature.Input?.Kind is 'b' or 'i' or 'u' && UsesUnaryFloatPromotion(name) ||
-                 signature.Input == DTypeRegistry.Bool && name is "reciprocal" or "square"))
+                 signature.Input == DTypeRegistry.Bool && name is "reciprocal" or "square" or "conjugate" or "bitwise_count"))
                 throw UnaryClassError(name, effectiveInput, signature, outputs);
             if (name == "absolute" && signature.Input is null && signature.Output?.Kind == 'c' && input.kind != 'c')
                 throw UnaryClassError(name, effectiveInput, signature, outputs);
@@ -171,15 +192,19 @@ namespace NumSharp.Backends
         {
             "positive" or "negative" or "sign" => type.Kind is 'i' or 'u' or 'f' or 'c' or 'm',
             "absolute" => type.Kind is 'b' or 'i' or 'u' or 'f' or 'c' or 'm',
-            "reciprocal" or "square" => type.Kind is 'i' or 'u' or 'f' or 'c',
+            "reciprocal" or "square" or "conjugate" => type.Kind is 'i' or 'u' or 'f' or 'c',
+            "bitwise_count" => type.Kind is 'i' or 'u',
             "invert" => type.Kind is 'b' or 'i' or 'u',
             "logical_not" => type.Kind is 'b' or 'i' or 'u' or 'f' or 'c',
             "isfinite" or "isinf" => type.Kind is 'b' or 'i' or 'u' or 'f' or 'c' or 'm' or 'M',
             "isnan" => type.Kind is 'b' or 'i' or 'u' or 'f' or 'c' or 'm' or 'M' || type is VStringDTypeMeta,
+            "isnat" => type is DatetimeDTypeMeta,
             "floor" or "ceil" or "trunc" => type.Kind is 'b' or 'i' or 'u' or 'f',
-            "cbrt" or "signbit" or "modf" or "frexp" => type.Kind == 'f',
+            "cbrt" or "signbit" or "modf" or "frexp" or "deg2rad" or "degrees" or "rad2deg" or "radians" or
+                "fabs" or "spacing" => type.Kind == 'f',
             "sqrt" or "exp" or "exp2" or "expm1" or "log" or "log2" or "log10" or "log1p" or
-                "sin" or "cos" or "tan" or "arcsin" or "arccos" or "arctan" or "rint" => type.Kind is 'f' or 'c',
+                "sin" or "cos" or "tan" or "arcsin" or "arccos" or "arctan" or "rint" or "arccosh" or "arcsinh" or
+                "arctanh" or "cosh" or "sinh" or "tanh" => type.Kind is 'f' or 'c',
             _ => false,
         };
 
@@ -187,7 +212,9 @@ namespace NumSharp.Backends
 
         private static bool UsesUnaryFloatPromotion(string name)
             => name is "sqrt" or "cbrt" or "exp" or "exp2" or "expm1" or "log" or "log2" or "log10" or "log1p" or
-                "sin" or "cos" or "tan" or "arcsin" or "arccos" or "arctan" or "signbit" or "rint" or "modf" or "frexp";
+                "sin" or "cos" or "tan" or "arcsin" or "arccos" or "arctan" or "signbit" or "rint" or "modf" or "frexp" or
+                "arccosh" or "arcsinh" or "arctanh" or "cosh" or "sinh" or "tanh" or "deg2rad" or "degrees" or "rad2deg" or
+                "radians" or "fabs" or "spacing";
 
         private static bool UsesUnaryClassError(string name) => name is "positive" or "sign" or "negative" or "absolute";
 
@@ -195,7 +222,8 @@ namespace NumSharp.Backends
         {
             DType output = name switch
             {
-                "logical_not" or "signbit" or "isfinite" or "isinf" or "isnan" => DType.Boolean,
+                "logical_not" or "signbit" or "isfinite" or "isinf" or "isnan" or "isnat" => DType.Boolean,
+                "bitwise_count" => DType.Byte,
                 "sign" when input.kind == 'm' => DType.Double,
                 "absolute" when input.Meta == DTypeRegistry.CLongDouble => DTypeRegistry.LongDouble.default_descr(),
                 "absolute" when input.Meta == DTypeRegistry.Complex64 => DType.Single,
