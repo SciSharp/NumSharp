@@ -253,8 +253,9 @@ NumPy's array_like ends (`NDArray`, a C# number converts); `logspace` takes scal
   `0 * (stop - start) + start`: NaN for an infinite or NaN end, +0.0 for a start of -0.0; a step that underflows to zero
   takes gh-5437's `(i / div) * delta + start`; `y[-1] = stop` for two or more samples). Integer dtypes are FLOORED, a text
   dtype is formatted by `astype` (`dtype='U5'` → `['0.0', '0.25', ...]`), and the result is NumPy's float64 view
-  (OWNDATA false) wherever NumPy's in-place ramp is one. float64 and float32 samples come from `LinspaceInVectors`, eight at a
-  time with NumPy's two roundings (never a fused multiply-add), while both ends are finite and the step is not zero.
+  (OWNDATA false) wherever NumPy's in-place ramp is one. float64 and float32 samples come from `RangeFill.Linspace` in pairs of
+  runtime-width double vectors with NumPy's two roundings. The scalar loop handles the exact endpoint, the remaining
+  samples, nonfinite starts or steps, and zero steps.
 - `axis` changes no value for scalar ends (the output is always 1-D) but is validated like NumPy's trailing
   `moveaxis(y, 0, axis)`: only 0 and -1 are in range, else
   `AxisError("destination: axis {a} is out of bounds for array of dimension 1")`, reporting the original axis.

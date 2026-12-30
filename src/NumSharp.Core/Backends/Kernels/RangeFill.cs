@@ -118,6 +118,51 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = start + T.CreateChecked(i) * delta;
         }
 
+        // Cache the lane numbers so the loop can keep its running index in a register.
+        private static readonly Vector<double> FirstIndices = CreateFirstIndices();
+
+        private static Vector<double> CreateFirstIndices()
+        {
+            Span<double> lanes = stackalloc double[Vector<double>.Count];
+            for (int j = 0; j < lanes.Length; j++)
+                lanes[j] = j;
+            return new Vector<double>(lanes);
+        }
+
+        // NumPy builds the ramp in float64, rounds the product before adding start,
+        // then casts to the output dtype. Advance the exact indices, never the samples.
+        // The caller handles exceptional steps, the tail and the exact endpoint.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static long Linspace<T>(T* dst, long count, double start, double step) where T : unmanaged
+        {
+            int width = Vector<double>.Count;
+            int block = 2 * width;
+            if (!Vector.IsHardwareAccelerated || count < block || count > 1L << 53 ||
+                !double.IsFinite(start) || !double.IsFinite(step) || step == 0 ||
+                (typeof(T) != typeof(double) && typeof(T) != typeof(float)))
+                return 0;
+
+            var index = FirstIndices;
+            var offset = new Vector<double>(width);
+            var advance = new Vector<double>(block);
+            var scale = new Vector<double>(step);
+            var origin = new Vector<double>(start);
+            long i = 0;
+            for (; i <= count - block; i += block, index += advance)
+            {
+                var first = index * scale + origin;
+                var second = (index + offset) * scale + origin;
+                if (typeof(T) == typeof(float))
+                    Vector.Narrow(first, second).Store((float*)dst + i);
+                else
+                {
+                    first.Store((double*)dst + i);
+                    second.Store((double*)dst + i + width);
+                }
+            }
+            return i;
+        }
+
         // Zero-based arange and np.fft bins. Avoid adding a zero
         // offset here, since that would erase a negative zero at DC.
         internal static void ScaledIndices(double* dst, long first, long n, double scale)

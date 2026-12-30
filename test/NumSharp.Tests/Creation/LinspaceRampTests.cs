@@ -1,4 +1,5 @@
 using System;
+using System.Security.Cryptography;
 using NumSharp.Backends;
 
 namespace NumSharp.Tests.Creation
@@ -10,6 +11,26 @@ namespace NumSharp.Tests.Creation
     [TestClass]
     public class LinspaceRampTests
     {
+        // NumPy 2.5.4, in the loop order below:
+        // h.update(np.linspace(start, stop, n, endpoint=end, dtype=dt).tobytes())
+        [TestMethod]
+        [DataRow(NPTypeCode.Single, "E6AC5675E81622C04819E8014362B6764D4CAC80A1356EDB087DE4E69FBE7B74")]
+        [DataRow(NPTypeCode.Double, "CFF6F4FE6EA046C4CFAA7F3087CB73D254AE699180A370D99A39C7F92D5006DD")]
+        public void RampBytesAcrossVectorBoundaries(NPTypeCode type, string expected)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var bounds = new[] { (-1.3, 8.47), (1.0, -0.0), (9.0, -19.37), (0.0, double.Epsilon), (1e-313, 6e-313) };
+            foreach (int n in new[] { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 129 })
+                foreach (bool end in new[] { false, true })
+                    foreach (var (start, stop) in bounds)
+                    {
+                        using var samples = np.linspace(start, stop, n, end, type);
+                        Assert.AreEqual(type, samples.typecode);
+                        hash.AppendData(samples.tobytes());
+                    }
+            Assert.AreEqual(expected, Convert.ToHexString(hash.GetHashAndReset()));
+        }
+
         /// <summary>Every length around the vector loop's step, with ends whose samples need both roundings, as float64 and as float32.</summary>
         [TestMethod]
         public void EveryLength_IsNumPysTwoRoundings()
