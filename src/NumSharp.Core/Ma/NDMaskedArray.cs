@@ -1968,6 +1968,12 @@ namespace NumSharp
                 // Scalar-reducing index (x[0] on 1-D, x[i,j] on 2-D): return the value or the masked singleton.
                 if (subData.ndim == 0)
                 {
+                    if (subData.dtype.RecordLayout is not null)
+                    {
+                        if (subData.IsNumPyScalar)
+                            return MaskedArrayModule.Yield(scope, new NDMVoid(subData, subMask, _hardmask));
+                        return MaskedArrayModule.Yield(scope, new NDMaskedArray(subData, subMask).UpdateFrom(this));
+                    }
                     if (subMask is not null && np.any(subMask))
                         return np.ma.NDMasked;
                     return subData.GetAtIndex(0);
@@ -2122,7 +2128,7 @@ namespace NumSharp
                 // DIMENSIONS only, never _data.Shape: a strided/offset _data view carries strides + a
                 // larger bufferSize, and np.zeros(that Shape) builds a strided zeros over the base buffer
                 // whose materialized tail is garbage (see MaskedArrayModule.DimsOf). Size the mask by dims.
-                _mask = MaskedArrayModule.Own(np.zeros(new Shape(_data.Shape.dimensions, copy: false), np.@bool));
+                _mask = MaskedArrayModule.Own(np.zeros(new Shape(_data.Shape.dimensions, copy: false), NDRecordMask.MaskRecordType(dtype)));
         }
 
         /// <summary>Sets <c>x.flat[indices] = values</c> (mask-aware) — NumPy's <c>MaskedArray.put</c>, the instance form of
@@ -2918,7 +2924,8 @@ namespace NumSharp
             var m = (a as NDMaskedArray)?._mask;
             if (m is not null)
                 return m;
-            return np.zeros(DimsOf(AsData(a)), np.@bool);
+            NDArray data = AsData(a);
+            return np.zeros(DimsOf(data), NDRecordMask.MaskRecordType(data.dtype));
         }
 
         /// <summary>
@@ -3083,7 +3090,9 @@ namespace NumSharp
             if (mask is null || ReferenceEquals(mask, nomask))
             {
                 // Case 1, no mask in input: keep the data's mask, or erase it (nomask with shrink, a full False array without).
-                m = keep_mask ? existing : (shrink ? null : np.zeros(DimsOf(d), np.@bool));
+                m = keep_mask ? existing : (shrink ? null : np.zeros(DimsOf(d), NDRecordMask.MaskRecordType(d.dtype)));
+                if (m is null && d.dtype.RecordLayout is not null)
+                    m = np.zeros(DimsOf(d), NDRecordMask.MaskRecordType(d.dtype));
                 if (keep_mask && data is not Array)
                     shared = !copyMask;
             }
@@ -3092,7 +3101,13 @@ namespace NumSharp
                 // Case 2, a mask in input: OR it with the data's own mask (keep_mask), or let it replace that mask.
                 NDArray given = MaskArgument(mask, d, copyMask, out bool sameShape);
                 bool merge = existing is not null && keep_mask;
-                m = merge ? np.logical_or(given, existing) : given;
+                if (merge && given.dtype.RecordLayout is not null)
+                {
+                    m = given.copy();
+                    NDRecordMask.OrPackedMask(m, existing);
+                }
+                else
+                    m = merge ? np.logical_or(given, existing) : given;
                 shared = !merge && sameShape && !copyMask;
             }
             // NumPy 2.5.4's `__new__`: a given fill_value is checked (and may raise); an inherited one
@@ -3132,6 +3147,8 @@ namespace NumSharp
         /// <c>x</c> (probed on 2.4.2). A converted, resized or reshaped mask is a new array.</remarks>
         private static NDArray MaskArgument(object mask, NDArray d, bool copy, out bool sameShape)
         {
+            if (d.dtype.RecordLayout is not null)
+                return RecordMaskArgument(mask, d, copy, out sameShape);
             // `mask is True` / `mask is False`: a full mask of that value, whatever the data's shape.
             if (mask is bool flag)
             {
@@ -3415,6 +3432,8 @@ namespace NumSharp
         /// </remarks>
         internal static NDArray DefaultFill(DType ndtype)
         {
+            if (ndtype.RecordLayout is not null)
+                return NDRecordMask.AppendDefaultFill(ndtype);
             if (ndtype.DatetimeMetadata.HasValue)
             {
                 object temporalFill = np.ma.default_fill_value(ndtype);
@@ -3487,6 +3506,8 @@ namespace NumSharp
         {
             if (fill_value is null)
                 return null;
+            if (ndtype.RecordLayout is not null)
+                return StructuredFillValue(fill_value, ndtype);
             bool textData = ndtype.typecode == NPTypeCode.String;
             switch (fill_value)
             {
@@ -4313,7 +4334,8 @@ namespace NumSharp
         /// <returns>A new all-False boolean <see cref="NDArray"/>.</returns>
         /// <exception cref="ValueError"><paramref name="newshape"/> has a negative dimension (<c>negative dimensions are not
         ///     allowed</c>).</exception>
-        public NDArray make_mask_none(Shape newshape, DType dtype = null) => np.zeros(newshape, np.@bool);
+        public NDArray make_mask_none(Shape newshape, DType dtype = null)
+            => np.zeros(newshape, dtype is null ? DType.Boolean : NDRecordMask.MaskRecordType(dtype));
 
         /// <summary>
         ///     Combines two masks with logical-OR (NumPy's <c>mask_or</c>): a <see cref="nomask"/> / <c>false</c> operand

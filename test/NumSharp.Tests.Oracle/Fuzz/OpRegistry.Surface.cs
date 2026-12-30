@@ -746,6 +746,10 @@ namespace NumSharp.Tests.Fuzz
                     return ApplyRecordProtocol(op, p);
                 case "masked_container":
                     return ApplyMaskedContainer(p);
+                case "masked_records":
+                    return ApplyMaskedRecords(p);
+                case "mrecords":
+                    return ApplyMRecords(p);
                 case "fromregex":
                 {
                     string text = SurfStr(p, "text");

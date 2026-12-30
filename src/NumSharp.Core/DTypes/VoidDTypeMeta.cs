@@ -128,7 +128,14 @@ namespace NumSharp
                 : NDArray.ForOverwrite(storageDType, shape);
             if (direct)
                 target.Storage.SetLaneDescr(element);
-            target.__setitem__(Slice.Ellipsis, value);
+            if (storageDType.RecordLayout is not null && (NDArray.IsStoreScalar(value) || value is ITuple))
+            {
+                using NDArray packed = np.zeros(Shape.Scalar, storageDType);
+                storageDType.Meta.setitem(storageDType, value, packed.Storage.Address, packed.Storage.InternalArray);
+                RecordFieldTransfer.AssignRecordSelection(target, packed);
+            }
+            else
+                target.__setitem__(Slice.Ellipsis, value);
             if (!direct && shape.size != 0 && element.itemsize != 0)
                 element.Meta.copyswapn(element, item, element.itemsize, target.Storage.Address, element.itemsize, shape.size, swap);
         }

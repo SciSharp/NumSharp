@@ -893,6 +893,11 @@ namespace NumSharp.Tests.Fuzz
                 return "random_api:" + member.GetString();
             if (c.Op == "array_operator" && c.Params.TryGetValue("member", out System.Text.Json.JsonElement slot))
                 return "array_operator:" + slot.GetString();
+            if (c.Op == "masked_container" && c.Params.TryGetValue("member", out System.Text.Json.JsonElement maskedMember))
+                return "ma.MaskedArray." + maskedMember.GetString();
+            if (c.Op is "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation" &&
+                c.Params.TryGetValue("api", out System.Text.Json.JsonElement api))
+                return api.GetString();
             return null;
         }
 

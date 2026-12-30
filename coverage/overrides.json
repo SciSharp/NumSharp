@@ -34,6 +34,10 @@
     "numpy.genfromtxt": {
       "status": "partial",
       "notes": "Reads homogeneous and structured results with named columns, heterogeneous inference, missing values, fills, column converters and masks. Structured fields require a supported fixed-width dtype."
+    },
+    "numpy.ma.fromflex": {
+      "status": "partial",
+      "notes": "Shares the data and mask fields when their byte strides are representable as whole elements. Packed multi-element fields with fractional element strides and non-native numeric field aliases are unsupported."
     }
   },
   "stray_allowlist": {}

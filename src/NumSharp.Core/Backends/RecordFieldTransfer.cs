@@ -285,6 +285,92 @@ namespace NumSharp.Backends
             return new NDArray(bytes.Storage.Alias(shape));
         }
 
+        /// <summary>Moves whole records in MapIter order without materializing a byte-level index grid.</summary>
+        [NDAnchored]
+        internal static unsafe void CopyIndexedRecords(NDArray array, NDArray sequence, NDArray.PreparedIndex index, bool scatter)
+        {
+            int width = array.dtypesize;
+            if (width == 0 || sequence.size == 0)
+                return;
+            int rank = sequence.ndim;
+            Span<long> scratch = stackalloc long[rank * 4];
+            NDAtIndex iterator = new(array.Shape, sequence.Shape, index,
+                scratch[..rank], scratch.Slice(rank, rank), scratch.Slice(rank * 2, rank), scratch[(rank * 3)..]);
+            byte* indexed = array.Storage.Address;
+            byte* values = sequence.Storage.Address;
+            long capacity = array.Shape.bufferSize;
+            DType dtype = array.dtype;
+            bool copyPadding = !scatter || CellsArePacked(dtype);
+            while (iterator.MoveNext(out long offset, out long sequenceOffset))
+            {
+                if ((ulong)offset >= (ulong)capacity)
+                    throw new IndexError("record index points outside the array buffer");
+                byte* element = indexed + offset * width;
+                byte* ordered = values + sequenceOffset * width;
+                if (scatter && !copyPadding)
+                    CopyRecordPayload(dtype, element, ordered);
+                else if (scatter)
+                    Buffer.MemoryCopy(ordered, element, width, width);
+                else
+                    Buffer.MemoryCopy(element, ordered, width, width);
+            }
+        }
+
+        private static bool CellsArePacked(DType type)
+        {
+            if (type.SubarrayLayout is { } subarray)
+                return CellsArePacked(subarray.BaseType);
+            if (type.RecordLayout is not { } layout)
+                return true;
+            int end = 0;
+            foreach (StructuredDTypeLayout.Field field in layout.Ordered)
+            {
+                if (field.Offset != end || !CellsArePacked(field.DType))
+                    return false;
+                end += field.DType.itemsize;
+            }
+            return end == type.itemsize;
+        }
+
+        /// <summary>Writes a basic selection while preserving the padding in its existing records.</summary>
+        [NDAnchored]
+        internal static unsafe void AssignRecordSelection(NDArray target, NDArray source)
+        {
+            DType type = target.dtype;
+            if (CellsArePacked(type))
+            {
+                np.copyto(target, source, casting: "unsafe");
+                return;
+            }
+            NumSharpException.ThrowIfNotWriteable(target.Shape);
+            Shape.AssignmentBroadcastStrides(target.Shape.dimensions, source.Shape.dimensions, source.Shape.strides,
+                "input array", stripLeadingUnitAxes: true);
+            UnmanagedStorage.RawArrayAssignArray(target.Storage, source.Storage, null, (pointers, strides, count, _) =>
+            {
+                byte* from = (byte*)pointers[0];
+                byte* into = (byte*)pointers[1];
+                for (long i = 0; i < count; i++, from += strides[0], into += strides[1])
+                    CopyRecordPayload(type, into, from);
+            });
+        }
+
+        private static unsafe void CopyRecordPayload(DType type, byte* into, byte* from)
+        {
+            if (type.RecordLayout is { } layout)
+            {
+                foreach (StructuredDTypeLayout.Field field in layout.Ordered)
+                    CopyRecordPayload(field.DType, into + field.Offset, from + field.Offset);
+            }
+            else if (type.SubarrayLayout is { } subarray && !CellsArePacked(subarray.BaseType))
+            {
+                DType element = subarray.BaseType;
+                for (int i = 0; i < subarray.Count; i++, into += element.itemsize, from += element.itemsize)
+                    CopyRecordPayload(element, into, from);
+            }
+            else if (type.itemsize != 0)
+                Buffer.MemoryCopy(from, into, type.itemsize, type.itemsize);
+        }
+
         private static void ValidateZeroFill(DType dtype)
         {
             while (dtype.SubarrayLayout is { } subarray)

@@ -254,11 +254,15 @@ namespace NumSharp.Tests.Fuzz
                 {
                     if (!string.IsNullOrEmpty(c.Op))
                         ops.Add(c.Op);
-                    if (c.Op != "array_operator")
+                    string key = c.Op switch
+                    {
+                        "array_operator" => "member=\"",
+                        "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation" => "api=\"",
+                        _ => null,
+                    };
+                    if (key is null)
                         continue;
 
-                    // This dispatcher replays the exact named slot for six different owners.
-                    const string key = "member=\"";
                     string parameters = c.ParamSignature;
                     int start = parameters.IndexOf(key, StringComparison.Ordinal);
                     if (start >= 0)

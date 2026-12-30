@@ -117,7 +117,7 @@ OBJECT_SURFACES = (
     # had no object surface before generator 1.13.0, found by auditing the catalog against NumPy's
     # documentation index and public-module list.
     ObjectSurface("busdaycalendar", "Date & time", "NumSharp.NDBusinessDayCalendar"),
-    ObjectSurface("ma.mrecords.MaskedRecords", "Masked record arrays", disposition="subsystem"),
+    ObjectSurface("ma.mrecords.MaskedRecords", "Masked record arrays", "NumSharp.NDMaskedRecords"),
     ObjectSurface("lib.Arrayterator", "Array iterators", disposition="tooling"),
     ObjectSurface("lib.user_array.container", "Array subclass helpers", disposition="tooling"),
     ObjectSurface("testing.clear_and_catch_warnings", "Test support", disposition="tooling"),
@@ -1452,6 +1452,7 @@ def scalar_type_rows(
 #: Without the entry the class-name match finds no NumSharp type named StringDType and credits nothing.
 CLASS_MEMBER_OWNERS: dict[str, str] = {
     "numpy.dtypes.StringDType": "NumSharp.DType",
+    "numpy.ma.mvoid": "NumSharp.NDMVoid",
 }
 
 

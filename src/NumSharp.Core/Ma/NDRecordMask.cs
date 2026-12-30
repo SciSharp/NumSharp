@@ -45,6 +45,7 @@ namespace NumSharp
 
         internal static void CopyMaskFields(NDArray result, DType resultType, int offset, NDArray mask, DType maskType, int maskOffset)
         {
+            NumSharpException.ThrowIfNotWriteable(result.Shape);
             if (!result.Shape.dimensions.AsSpan().SequenceEqual(mask.Shape.dimensions))
                 Shape.AssignmentBroadcastStrides(result.Shape.dimensions, mask.Shape.dimensions, mask.Shape.strides,
                     "input array", stripLeadingUnitAxes: true);
@@ -265,8 +266,8 @@ namespace NumSharp
         internal static NDArray FillMaskedRecords(NDMaskedArray array, object fillValue)
         {
             Shape.BroadcastTo(array._mask.Shape, array.Shape);
-            NDArray fill = fillValue is not null ? TypedRecordFill(array.dtype, fillValue) :
-                array._fill_value is { ndim: 0 } existing && existing.dtype == array.dtype ? existing :
+            NDArray fill = fillValue is not null ? MaskedArrayModule.StructuredFillValue(fillValue, array.dtype) :
+                array._fill_value is { } existing && existing.dtype == array.dtype ? existing :
                 AppendDefaultFill(array.dtype);
             NDArray result = array._data.copy();
             FillRecordFromMask(result, result.dtype, 0, array._mask, array._mask.dtype, 0, fill, 0);
@@ -297,13 +298,16 @@ namespace NumSharp
                 return;
             }
 
-            if (result.size == 0 || type.itemsize == 0)
-                return;
             if (type.SubarrayLayout is not null && maskType.SubarrayLayout is not null)
             {
                 FillMaskedSubarray(result, type, offset, mask, maskType, maskOffset, fill, fillOffset);
                 return;
             }
+            if (fill.ndim != 0)
+                Shape.AssignmentBroadcastStrides(result.Shape.dimensions, fill.Shape.dimensions, fill.Shape.strides, "input array",
+                    stripLeadingUnitAxes: true);
+            if (result.size == 0 || type.itemsize == 0)
+                return;
             if (maskType != DType.Boolean)
                 throw new TypeError("structured mask fields must be boolean");
             using NDArray where = maskType == mask.dtype && maskOffset == 0
@@ -315,11 +319,36 @@ namespace NumSharp
             GC.KeepAlive(fill);
         }
 
+        [NDAnchored]
         private static unsafe void FillMaskedSubarray(NDArray result, DType type, int offset, NDArray mask, DType maskType,
             int maskOffset, NDArray fill, int fillOffset)
         {
             if (!MaskMatchesItem(type, maskType))
                 throw new TypeError("structured subarray mask fields must have the data field's shape");
+            if (fill.ndim != 0)
+            {
+                Shape dimensions = new(result.Shape.dimensions, copy: false);
+                Shape fillShape;
+                try
+                {
+                    fillShape = AssignmentLayout(fill.Shape, dimensions);
+                }
+                catch (ValueError error)
+                {
+                    Shape expandedInput = new(SubarrayDTypeLayout.ExpandDimensions(fill.Shape.dimensions, type, out _), copy: false);
+                    Shape expandedOutput = new(SubarrayDTypeLayout.ExpandDimensions(dimensions.dimensions, type, out _), copy: false);
+                    throw new ValueError($"could not broadcast input array from shape {expandedInput.ToPythonTuple()} into shape {expandedOutput.ToPythonTuple()}", error);
+                }
+                Shape maskShape = Shape.BroadcastTo(mask.Shape, dimensions);
+                for (long row = 0; row < result.size; row++)
+                {
+                    byte* output = result.Storage.Address + result.Shape.TransformOffsetChecked(row) * result.dtypesize + offset;
+                    byte* flags = mask.Storage.Address + maskShape.TransformOffsetChecked(row) * mask.dtypesize + maskOffset;
+                    byte* seed = fill.Storage.Address + fillShape.TransformOffsetChecked(row) * fill.dtypesize + fillOffset;
+                    FillMaskedItem(type, output, maskType, flags, seed);
+                }
+                return;
+            }
             UnmanagedStorage.RawArrayAssignArray(result.Storage, mask.Storage, null, (pointers, strides, count, seed) =>
             {
                 byte* flags = (byte*)pointers[0] + maskOffset;
@@ -331,9 +360,13 @@ namespace NumSharp
                     output += strides[1];
                 }
             }, fill.Storage.Address + fillOffset);
-            GC.KeepAlive(result);
-            GC.KeepAlive(mask);
-            GC.KeepAlive(fill);
+        }
+
+        private static Shape AssignmentLayout(Shape source, Shape destination)
+        {
+            long[] strides = Shape.AssignmentBroadcastStrides(destination.dimensions, source.dimensions, source.strides,
+                "input array", stripLeadingUnitAxes: true);
+            return new Shape(destination.dimensions, strides, source.offset, source.bufferSize);
         }
 
         private static bool MaskMatchesItem(DType type, DType maskType)

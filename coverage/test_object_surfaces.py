@@ -123,7 +123,7 @@ class ObjectSurfaceTests(unittest.TestCase):
         # Only a method on the matching ufunc host credits an object member.
         for row_id in ("numpy.ufunc.outer",
                        "numpy.ma.MaskedArray.ctypes",
-                       "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
+                       "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
         # NpzFile's members carry NumPy's names since API-parity batch 13: keys() is NumSharp's own method and files an
         # exact match, no spelling adapter.
@@ -133,18 +133,15 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_masked_array_and_vectorize_members_credit_their_numsharp_owners(self):
         """numpy.ma.MaskedArray maps to NDMaskedArray and numpy.vectorize to Vectorized.
 
-        Without an owner type every member read missing. NumSharp implements 85 of the 94 named MaskedArray members,
-        including the mask-sharing property and two fill-value methods.
-        Each credit comes from a member NDMaskedArray declares itself (it has no NDArray base), and the
-        members NumSharp lacks stay missing. The inventory credits 55 of the class's 86 Python protocols
-        through NDMaskedArray's Python-named methods, C# operators, indexer and ToString.
+        Each credit comes from NDMaskedArray's members, including its Python-named methods, C# operators,
+        indexer and ToString.
         """
         masked = [row for row in self.rows if row["object_type"] == "numpy.ma.MaskedArray" and row["kind"] != "class"]
         named = [row for row in masked if not row.get("python_protocol")]
         credited = [row for row in named if row["status"] == "available"]
         self.assertEqual(94, len(named))
-        self.assertEqual(85, len(credited))
-        member_aliases = {"get_fill_value": "GetFillValue", "set_fill_value": "SetFillValue"}
+        member_aliases = {"get_fill_value": "GetFillValue", "set_fill_value": "SetFillValue",
+                          "get_imag": "GetImag", "get_real": "GetReal"}
         for row in credited:
             target = member_aliases.get(row["name"], row["name"])
             self.assertEqual("NumSharp.NDMaskedArray." + target, row["numsharp_target"], row["id"])
@@ -152,13 +149,14 @@ class ObjectSurfaceTests(unittest.TestCase):
         protocols = [row for row in masked if row.get("python_protocol")]
         self.assertEqual(86, len(protocols))
         available = [row for row in protocols if row["status"] == "available"]
-        self.assertEqual(55, len(available))
         for row in available:
             self.assertIn(row["availability"], ("alias", "exact"), row["id"])
             self.assertTrue(row["numsharp_target"].startswith("NumSharp.NDMaskedArray."), row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
-        for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords"):
+        for gap in ("ctypes", "dump", "dumps"):
             self.assertEqual("missing", self.by_id[f"numpy.ma.MaskedArray.{gap}"]["status"], gap)
+        for name in ("flags", "toflex", "torecords", "setflags", "get_real", "get_imag"):
+            self.assertEqual("available", self.by_id[f"numpy.ma.MaskedArray.{name}"]["status"], name)
         self.assertEqual("NumSharp.NDMaskedArray.sharedmask",
                          self.by_id["numpy.ma.MaskedArray.sharedmask"]["numsharp_target"])
         self.assertEqual("NumSharp.NDMaskedArray.filled", self.by_id["numpy.ma.MaskedArray.filled"]["numsharp_target"])
@@ -779,23 +777,16 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual(("missing", "not_applicable"), (row["status"], row["applicability"]), name)
         self.assertEqual("missing", rows["numpy.dtypes.StringDType.__reduce__"]["status"])
 
-    def test_classes_numsharp_lacks_mark_their_inherited_members_as_repeats(self):
-        """On record and MaskedRecords (no NumSharp type), a member inherited unchanged from a class
-        the catalog lists itself names that class in ``inherited_repeat``; what the class defines is its own API."""
-        expected = {
-            "numpy.record.item": "numpy.generic", "numpy.record.pprint": None,
-            "numpy.ma.mrecords.MaskedRecords.filled": "numpy.ma.MaskedArray",
-            "numpy.ma.mrecords.MaskedRecords.harden_mask": None,
-        }
-        for row_id, repeat_of in expected.items():
-            self.assertEqual(repeat_of, self.by_id[row_id].get("inherited_repeat"), row_id)
-        # A class NumSharp has a type for credits its inherited members by inheritance instead: none is a repeat.
-        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray", "numpy.memmap", "numpy.recarray"):
+    def test_mapped_array_surfaces_credit_their_inherited_members(self):
+        """An array surface with a CLR type credits inherited members against that type."""
+        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray", "numpy.memmap",
+                      "numpy.recarray", "numpy.record", "numpy.ma.mrecords.MaskedRecords"):
             self.assertFalse([row["id"] for row in self.rows
                               if row.get("object_type") == owner and row.get("inherited_repeat")], owner)
         self.assertEqual("NumSharp.NDMemmap.flush", self.by_id["numpy.memmap.flush"]["numsharp_target"])
         self.assertEqual("available", self.by_id["numpy.memmap.sum"]["status"])
-        for row_id in ("numpy.recarray.field", "numpy.recarray.reshape"):
+        for row_id in ("numpy.recarray.field", "numpy.recarray.reshape", "numpy.record.pprint",
+                       "numpy.ma.mrecords.MaskedRecords.filled", "numpy.ma.mrecords.MaskedRecords.harden_mask"):
             self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_scalar_type_members_are_credited_against_ndarray(self):

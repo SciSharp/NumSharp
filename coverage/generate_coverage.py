@@ -845,6 +845,7 @@ def submodule_public_names(module: Any, path: str, surface: str) -> list[str]:
 def extended_surface_rows(
     np: Any, inventory: dict[str, Any], seen_ids: set[str],
     members_by_surface: dict[str, list[dict[str, Any]]] | None = None,
+    support_overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Catalog every public member of the NumPy submodules the headline scope excludes.
 
@@ -873,6 +874,7 @@ def extended_surface_rows(
         its ``exportedTypes`` list the ported types).
     :param seen_ids: the running set of emitted row ids; mutated to keep ids globally unique.
     :param members_by_surface: facade members by surface from member_maps; computed when None.
+    :param support_overrides: documented support limits keyed by NumPy ID.
     :returns: the list of extended catalog rows (may be empty if a NumPy build ships none of them).
     :raises SystemExit: when a listed submodule is absent from the pinned NumPy, so a renamed or
         removed module fails the run instead of silently dropping its family.
@@ -929,14 +931,20 @@ def extended_surface_rows(
             if member["name"].lower() == name.lower() and member["name"] != name})
         if twins:
             note += " Case-insensitive near-miss (NOT counted — NumPy parity is case-sensitive): " + ", ".join(twins)
+        support = "declared" if credited else "missing"
+        status = "available" if credited else "missing"
+        if (override := (support_overrides or {}).get(row_id)):
+            support = status = override["status"]
+            if override.get("notes"):
+                note += " " + override["notes"]
         rows.append({
             "id": row_id, "origin": "numpy", "surface": surface, "name": name, "kind": kind,
             "numpy_signature": numpy_signature(obj, name),
             "documentation_url": documentation_url(surface, name, kind), "in_default_scope": False,
             "extended": True, "disposition": disposition,
             "category": category, "availability": "exact" if matched else "type" if type_target else "missing",
-            "support": "declared" if credited else "missing",
-            "status": "available" if credited else "missing",
+            "support": support,
+            "status": status,
             "numsharp_target": target,
             "numsharp_signatures": signatures,
             "numsharp_obsolete": obsolete,
@@ -1194,10 +1202,9 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
         rows.append(row)
 
     unknown_aliases = set(aliases) - seen_ids
-    unknown_support = set(support_overrides) - seen_ids
     unknown_strays = set(stray_allowlist) - seen_ids
-    if unknown_aliases or unknown_support or unknown_strays:
-        unknown = ", ".join(sorted(unknown_aliases | unknown_support | unknown_strays))
+    if unknown_aliases or unknown_strays:
+        unknown = ", ".join(sorted(unknown_aliases | unknown_strays))
         raise SystemExit(f"Overrides reference NumPy exports that were not discovered: {unknown}")
 
     # Stray-host gate: an in-scope NumPy export left "missing" whose name nevertheless exists on an
@@ -1254,7 +1261,10 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
                 "notes": "NumSharp-only public API with no matching export on the compared NumPy surface.",
             })
 
-    rows.extend(extended_surface_rows(np, inventory, seen_ids, surfaces))
+    rows.extend(extended_surface_rows(np, inventory, seen_ids, surfaces, support_overrides))
+    unknown_support = set(support_overrides) - seen_ids
+    if unknown_support:
+        raise SystemExit("Overrides reference NumPy exports that were not discovered: " + ", ".join(sorted(unknown_support)))
     rows.extend(object_surface_rows(
         np, inventory, seen_ids, root=ROOT, source_base_url=NUMSHARP_SOURCE_BASE_URL,
         signature=numpy_signature, documentation_url=documentation_url,

@@ -596,6 +596,8 @@ namespace NumSharp.Tests.Fuzz
                     if (OracleSurfaceCoverageTests.MaAliases.TryGetValue(m.Name, out var maTarget) && Has(maTarget))
                         return "corpus: ma alias";
                     return null;
+                case "np.ma.mrecords":
+                    return Has("ma.mrecords." + m.Name) ? "corpus: masked records" : null;
                 case "np.rec":
                     return Has("rec." + m.Name) ? "corpus: rec" : null;
                 case "np.lib.recfunctions":
@@ -652,7 +654,16 @@ namespace NumSharp.Tests.Fuzz
                     // The matrix tier keys every member as matrix.<name> (gen_matrix_oracle.py).
                     return Has("matrix." + m.Name) ? "corpus: matrix" : null;
                 case "NDMaskedArray":
-                    return Has("array_operator:ma.MaskedArray." + m.Name) ? "corpus: masked operators" : null;
+                    if (Has("array_operator:ma.MaskedArray." + m.Name))
+                        return "corpus: masked operators";
+                    return Has("ma.MaskedArray." + (m.Name switch
+                    {
+                        "GetImag" => "get_imag",
+                        "GetReal" => "get_real",
+                        _ => m.Name,
+                    })) ? "corpus: masked array" : null;
+                case "NDMemmap":
+                    return Has("memmap." + (m.Name == "Item" ? "item" : m.Name)) ? "corpus: memmap" : null;
                 case "NDCharArray":
                     return Has("array_operator:char.chararray." + m.Name) ? "corpus: chararray operators" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
