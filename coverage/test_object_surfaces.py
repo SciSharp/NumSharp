@@ -296,7 +296,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             "positive", "sign", "reciprocal", "invert", "logical_not", "sqrt", "cbrt", "exp", "exp2", "expm1",
             "log", "log2", "log10", "log1p", "sin", "cos", "tan", "arcsin", "arccos", "arctan",
             "isfinite", "isinf", "isnan", "signbit", "floor", "ceil", "trunc", "rint", "negative",
-            "absolute", "square", "modf", "frexp",
+            "absolute", "square", "modf", "frexp", "matmul", "matvec", "vecdot", "vecmat",
         ):
             targets[f"numpy.{name}.resolve_dtypes"] = f"NumSharp.np.ufunc.{name}.resolve_dtypes"
         new_binary_at = (

@@ -54,6 +54,8 @@ namespace NumSharp.Backends
         internal static BinaryUfuncLoop ResolveBinaryUfuncDTypes(string name, UfuncDTypeOperand left, UfuncDTypeOperand right,
             DType output, DType secondOutput, BinaryUfuncSignature signature, NPY_CASTING casting, bool reduction, int outputs)
         {
+            if (name is "matmul" or "matvec" or "vecdot" or "vecmat")
+                return ResolveProductUfuncDTypes(name, left, right, output, signature, casting, reduction);
             DType firstInput = left.Descriptor ?? right.Descriptor;
             bool logical = IsLogicalUfunc(name);
             bool comparison = IsComparisonUfunc(name);
