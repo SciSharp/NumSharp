@@ -18,9 +18,11 @@ MASKED_EXISTING = tuple(f"__{name}__" for name in (
 ))
 
 
-def encode(value):
+def encode(value, *, ignore_nan_sign=False):
     array = np.asarray(value)
     shape = ",".join(map(str, array.shape))
+    if ignore_nan_sign:
+        array = np.copysign(array, np.where(np.isnan(array), 1.0, array))
     return f"{type(value).__name__}:{array.dtype.name}:{shape}:{array.tobytes().hex()}"
 
 
@@ -71,20 +73,22 @@ def record(owner, method, label, first, other=None, *, literal=None, layout="c",
     surface.emit("array_operators", "array_operator", label, descs, params, "text", run)
 
 
-def masked_result(value):
+def masked_result(value, *, ignore_nan_sign=False):
     if isinstance(value, tuple):
-        return "\n".join(masked_result(item) for item in value)
+        return "\n".join(masked_result(item, ignore_nan_sign=ignore_nan_sign) for item in value)
     if value is NotImplemented:
         return "NotImplemented"
     if not isinstance(value, np.ma.MaskedArray):
-        return encode(value)
+        return encode(value, ignore_nan_sign=ignore_nan_sign)
     mask = value._mask
     encoded_mask = "nomask" if mask is np.ma.nomask else encode(mask)
-    return f"{type(value).__name__}:{int(value._sharedmask)}:{int(value.hardmask)}:{encode(value._data)}:{encoded_mask}"
+    data = encode(value._data, ignore_nan_sign=ignore_nan_sign)
+    return f"{type(value).__name__}:{int(value._sharedmask)}:{int(value.hardmask)}:{data}:{encoded_mask}"
 
 
 def record_masked(method, label, first, second=None, *, left_mask=None, right_mask=None,
-                  literal=None, hard=False, readonly=False, observe_failure=False, dtype=None, same=False):
+                  literal=None, hard=False, readonly=False, observe_failure=False, dtype=None, same=False,
+                  ignore_nan_sign=False):
     params = {"member": f"ma.MaskedArray.{method}", "owner": "ma.MaskedArray", "slot": method}
     if left_mask is not None:
         params["left_mask"] = left_mask
@@ -102,6 +106,8 @@ def record_masked(method, label, first, second=None, *, left_mask=None, right_ma
         params["masked_dtype"] = dtype
     if same:
         params["same"] = True
+    if ignore_nan_sign:
+        params["ignore_nan_sign"] = True
 
     def run(arrays):
         def mask(values, arr):
@@ -128,8 +134,10 @@ def record_masked(method, label, first, second=None, *, left_mask=None, right_ma
         except (ValueError, TypeError) as error:
             if not observe_failure:
                 raise
-            return f"{type(error).__name__}:{error}\n{masked_result(left)}"
-        value = f"{'self' if result is left else 'new'}\n{masked_result(result)}\n{masked_result(left)}"
+            return f"{type(error).__name__}:{error}\n{masked_result(left, ignore_nan_sign=ignore_nan_sign)}"
+        output = masked_result(result, ignore_nan_sign=ignore_nan_sign)
+        receiver = masked_result(left, ignore_nan_sign=ignore_nan_sign)
+        value = f"{'self' if result is left else 'new'}\n{output}\n{receiver}"
         if same:
             outputs = result if isinstance(result, tuple) else (result,)
             sharing = [str(int(np.shares_memory(output._mask, left._mask))) for output in outputs]
@@ -241,7 +249,9 @@ def generate_masked():
     a = np.array([5, 4, 3, 2], dtype="f8")
     b = np.array([2, 0, 0, 2], dtype="f8")
     for method in ("__ifloordiv__", "__itruediv__", "__imod__"):
-        record_masked(method, "masked:zero-domain", a, b, left_mask=lm, right_mask=rm)
+        # NumPy's platform fmod generates opposite quiet-NaN signs on Windows and Linux.
+        record_masked(method, "masked:zero-domain", a, b, left_mask=lm, right_mask=rm,
+                      ignore_nan_sign=method == "__imod__")
     record_masked("__itruediv__", "masked:integer-cast-updates-mask", a.astype("i4"), b.astype("i4"),
                   left_mask=lm, right_mask=rm, observe_failure=True)
     record_masked("__iadd__", "masked:readonly-updates-mask", a, b,

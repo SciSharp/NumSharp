@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace NumSharp.Tests.Fuzz
@@ -67,7 +68,7 @@ namespace NumSharp.Tests.Fuzz
                 _ => throw new InvalidOperationException("Unknown array operator in the corpus.")
             };
 
-        private static string EncodeOperatorArray(NDArray array, bool forceArray = false)
+        private static string EncodeOperatorArray(NDArray array, bool forceArray = false, bool ignoreNaNSign = false)
         {
             string type = array switch
             {
@@ -79,7 +80,14 @@ namespace NumSharp.Tests.Fuzz
                 _ => "ndarray"
             };
             string shape = string.Join(",", array.Shape.dimensions);
-            string bytes = Convert.ToHexString(array.tobytes()).ToLowerInvariant();
+            byte[] data = array.tobytes();
+            if (ignoreNaNSign && array.typecode == NPTypeCode.Double)
+            {
+                foreach (ref long bits in MemoryMarshal.Cast<byte, long>(data.AsSpan()))
+                    if (double.IsNaN(BitConverter.Int64BitsToDouble(bits)))
+                        bits &= long.MaxValue;
+            }
+            string bytes = Convert.ToHexString(data).ToLowerInvariant();
             string dtype = array is NDRecArray && array.dtype.RecordLayout is not null
                 ? array.dtype.itemsize == 0 ? "record" : FormattableString.Invariant($"record{array.dtype.itemsize * 8}")
                 : array.dtype.name;

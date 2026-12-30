@@ -21,6 +21,7 @@ namespace NumSharp.Tests.Fuzz
                 left.harden_mask();
             NDArray rightMask = operands.Length == 2 ? ReadArrayOperatorMask(parameters, "right_mask", operands[1]) : null;
             bool same = parameters.ContainsKey("same");
+            bool ignoreNaNSign = parameters.ContainsKey("ignore_nan_sign");
             NDArray otherData = operands.Length != 2 ? null : CoerceMaskedOperatorData(operands[1], dtype, strict);
             object right = same ? left : rightMask is not null ? new NDMaskedArray(otherData, rightMask, fill_value: null)
                 : otherData is not null ? otherData : ReadNumericProtocolLiteral(parameters["literal"]);
@@ -83,7 +84,7 @@ namespace NumSharp.Tests.Fuzz
                     "__ge__" => left >= right,
                     _ => throw new InvalidOperationException("Unknown masked-array operator in the corpus.")
                 };
-                string value = $"{(ReferenceEquals(left, result) ? "self" : "new")}\n{EncodeMaskedOperatorResult(result)}\n{EncodeMaskedOperatorResult(left)}";
+                string value = $"{(ReferenceEquals(left, result) ? "self" : "new")}\n{EncodeMaskedOperatorResult(result, ignoreNaNSign)}\n{EncodeMaskedOperatorResult(left, ignoreNaNSign)}";
                 if (same)
                 {
                     string sharing = result is ValueTuple<NDMaskedArray, NDMaskedArray> pair
@@ -96,7 +97,7 @@ namespace NumSharp.Tests.Fuzz
             catch (Exception e) when (parameters.ContainsKey("observe_failure") && e is (ValueError or TypeError))
             {
                 string type = e is UFuncTypeError ? nameof(UFuncTypeError) : e.GetType().Name;
-                return $"{type}:{e.Message}\n{EncodeMaskedOperatorResult(left)}";
+                return $"{type}:{e.Message}\n{EncodeMaskedOperatorResult(left, ignoreNaNSign)}";
             }
             finally
             {
@@ -129,18 +130,19 @@ namespace NumSharp.Tests.Fuzz
             return np.array(mask).reshape(source.Shape.dimensions);
         }
 
-        private static string EncodeMaskedOperatorResult(object result)
+        private static string EncodeMaskedOperatorResult(object result, bool ignoreNaNSign)
         {
             if (result is null)
                 return "NotImplemented";
             if (result is ValueTuple<NDMaskedArray, NDMaskedArray> pair)
-                return $"{EncodeMaskedOperatorResult(pair.Item1)}\n{EncodeMaskedOperatorResult(pair.Item2)}";
+                return $"{EncodeMaskedOperatorResult(pair.Item1, ignoreNaNSign)}\n{EncodeMaskedOperatorResult(pair.Item2, ignoreNaNSign)}";
             if (result is NDArray scalar)
-                return EncodeOperatorArray(scalar);
+                return EncodeOperatorArray(scalar, ignoreNaNSign: ignoreNaNSign);
             NDMaskedArray array = (NDMaskedArray)result;
             string name = array is NDMaskedConstant ? nameof(NDMaskedConstant)[2..] : nameof(NDMaskedArray)[2..];
             string mask = array._mask is null ? "nomask" : EncodeOperatorArray(array._mask, forceArray: true);
-            return $"{name}:{(array.sharedmask ? 1 : 0)}:{(array.hardmask ? 1 : 0)}:{EncodeOperatorArray(array._data, forceArray: true)}:{mask}";
+            string data = EncodeOperatorArray(array._data, forceArray: true, ignoreNaNSign: ignoreNaNSign);
+            return $"{name}:{(array.sharedmask ? 1 : 0)}:{(array.hardmask ? 1 : 0)}:{data}:{mask}";
         }
     }
 }
