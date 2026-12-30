@@ -1552,6 +1552,7 @@ namespace NumSharp.Tests.Fuzz
             ["product_dtype_resolution.jsonl"] = 2404,
             ["ldexp_protocol.jsonl"] = 1031,
             ["text_ufunc_resolution.jsonl"] = 2900,
+            ["numeric_protocols.jsonl"] = 1718,
             ["unary_at.jsonl"] = 2768,
             ["where.jsonl"] = 75,
             ["windows.jsonl"] = 200,
@@ -1652,6 +1653,7 @@ namespace NumSharp.Tests.Fuzz
                     ?? throw new InvalidOperationException("Missing Linux math references.");
             }
 
+            Dictionary<string, NumericProtocolExpected> numericProtocols = ReadNumericProtocolReferences(file);
             foreach (var c in cases)
             {
                 if (libm != null && c.Op is "sqrt" or "logaddexp" or "logaddexp2" &&
@@ -1659,6 +1661,12 @@ namespace NumSharp.Tests.Fuzz
                     c.Expected.Buffer = expectedBytes;
                 if (ctan != null && c.Op == "tan" && c.Operands[0].Dtype == "complex128")
                     c.Expected.Buffer = ctan[c.Id];
+                if (numericProtocols is not null && numericProtocols.TryGetValue(c.Id, out NumericProtocolExpected expected))
+                {
+                    c.Error = expected.Error;
+                    c.Expected.Value = expected.Value;
+                    c.Expects_Throw = expected.Error is not null;
+                }
                 ReplayOne(c, failures, documented);
             }
 

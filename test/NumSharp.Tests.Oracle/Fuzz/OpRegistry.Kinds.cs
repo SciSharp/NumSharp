@@ -623,6 +623,16 @@ namespace NumSharp.Tests.Fuzz
                 return PolyClassText(op, p, ops);
             switch (op)
             {
+                case "ndarray.__abs__":
+                case "ndarray.__floordiv__":
+                case "ndarray.__rfloordiv__":
+                case "ndarray.__divmod__":
+                case "ndarray.__rdivmod__":
+                case "ndarray.__pow__":
+                case "ndarray.__rpow__":
+                case "ndarray.__index__":
+                case "ndarray.__round__":
+                    return ApplyNumericProtocol(op["ndarray.".Length..], p, ops);
                 // np.nditer's state contract between construction and close (OpRegistry.Nditer.cs).
                 case "nditer_protocol": return NditerProtocolFromCorpus(p, ops);
                 case "array_str": return np.array_str(ops[0]);

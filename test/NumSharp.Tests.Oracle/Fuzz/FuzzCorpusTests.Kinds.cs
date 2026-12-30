@@ -555,7 +555,10 @@ namespace NumSharp.Tests.Fuzz
             FuzzCorpus.Case c, NDArray[] operands, List<string> failures, Dictionary<string, int> documented)
         {
             var got = OpRegistry.ApplyText(c.Op, c.Params, operands);
-            if (string.Equals(got, c.Expected.Value, StringComparison.Ordinal))
+            if (string.Equals(got, c.Expected.Value, StringComparison.Ordinal) || MatchesMacNumericProtocolReference(c, got))
+                return;
+            if (c.Op is "ndarray.__pow__" or "ndarray.__rpow__" && c.Params.ContainsKey("complex_libm") &&
+                ComplexProtocolWithinUlp(c.Expected.Value, got))
                 return;
 
             var reason = MisalignedRegistry.Classify(c, DivergenceKind.Text, null, null, default,

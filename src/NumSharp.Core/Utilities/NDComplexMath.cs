@@ -780,6 +780,8 @@ namespace NumSharp.Utilities
             return new Complex64(MathF.Log(large) + 0.5f * NDLog1pExpm1Math.Log1pF(ratio * ratio), angle);
         }
 
+        internal static Complex64 Square64(Complex64 value) => Multiply64(value, value, crossProductFirst: false);
+
         private static Complex64 PowerProduct64(Complex64 a, Complex64 b)
             => new(a.Real * b.Real - a.Imaginary * b.Imaginary,
                 a.Real * b.Imaginary + a.Imaginary * b.Real);

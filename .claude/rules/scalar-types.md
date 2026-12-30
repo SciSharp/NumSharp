@@ -99,3 +99,12 @@ NumPy's scalar-type hierarchy over NumSharp's descriptors (the descriptors thems
   the alias's role in NumSharp's signatures: `NDArray` → `typeof(NDArray<>)` (`NumSharp.Generic`; `npt.NDArray[np.float64]`
   is `NDArray<double>`), `ArrayLike` → `typeof(NDArray)` (every array_like parameter), `DTypeLike` → `typeof(DType)` (every
   dtype parameter); `NBitBase` is a nested `[Obsolete]` abstract class (deprecated in NumPy 2.3, NumPy's warning text).
+
+## Numeric protocols
+
+`NDArray` exposes direct NumPy slots for absolute value, floor division, divmod, power, integer indexing and scalar
+rounding. The reflected binary methods reverse the calculation without changing which scalar slot owns the decision to
+defer. A null result represents `NotImplemented`. `__index__` and the integer-returning `__round__` forms return
+`BigInteger` so all `uint64` values are representable. An explicit zero-dimensional array is eligible for integer
+indexing and uses the ndarray power dispatch. A NumPy floating scalar uses its own power loop and reports errors under
+the scalar operation name.

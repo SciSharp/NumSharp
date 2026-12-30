@@ -979,6 +979,10 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.ufunc.maximum.reduce", "maximum in an explicit loop dtype", f => np.ufunc.maximum.reduce(f.M, dtype: np.float32));
             E(l, "np.ufunc.minimum.reduce", "minimum with keepdims", f => np.ufunc.minimum.reduce(f.M, keepdims: true));
             E(l, "np.ufunc.add.accumulate", "row sum", f => np.ufunc.add.accumulate(f.M, 1));
+            T(l, "np.ufunc.ldexp.accumulate", "mixed mantissa and exponent dtypes cannot form an accumulate loop",
+                f => np.ufunc.ldexp.accumulate(f.M));
+            T(l, "np.ufunc.ldexp.reduceat", "mixed mantissa and exponent dtypes cannot form a reduceat loop",
+                f => np.ufunc.ldexp.reduceat(f.M, new[] { 0 }));
             E(l, "np.ufunc.multiply.accumulate", "column product", f => np.ufunc.multiply.accumulate(f.M));
             E(l, "np.ufunc.multiply.reduceat", "indexed row products", f => np.ufunc.multiply.reduceat(f.M, new[] { 0, 2 }, 1));
             E(l, "np.ufunc.maximum.reduceat", "indexed row maxima", f => np.ufunc.maximum.reduceat(f.M, new[] { 0, 2 }, 1));

@@ -41,7 +41,7 @@ namespace NumSharp.Backends
             // request selects no loop, and NumPy reports that after the out and mask checks above but before any input
             // cast, out cast or shape check (probed 2.4.2: floor_divide(f8, f8, dtype=bool), (c16, c16, dtype=complex),
             // (f8 (2,), f8 (3,), dtype=bool) are all the no-loop TypeError; parity QA-53).
-            if (typeCode is NPTypeCode.Boolean or NPTypeCode.Complex)
+            if (typeCode is NPTypeCode.Boolean or NPTypeCode.Complex or NPTypeCode.Complex64)
                 throw new IncorrectTypeException(
                     "No loop matching the specified signature and casting was found for ufunc floor_divide");
 
@@ -49,7 +49,8 @@ namespace NumSharp.Backends
             // no loop: NumPy raises the generic ufunc TypeError (NOT the kernel's NotSupportedException)
             // and validates the LOOP, not the data — so a zero-size complex operand is rejected too
             // (probed 2.4.2). Same guard shape as np.fabs; resolves the oracle K4/K5 excuses.
-            if (typeCode is null && (lhs.GetTypeCode == NPTypeCode.Complex || rhs.GetTypeCode == NPTypeCode.Complex))
+            if (typeCode is null && (lhs.GetTypeCode is NPTypeCode.Complex or NPTypeCode.Complex64 ||
+                rhs.GetTypeCode is NPTypeCode.Complex or NPTypeCode.Complex64))
                 throw new TypeError(
                     "ufunc 'floor_divide' not supported for the input types, and the inputs " +
                     "could not be safely coerced to any supported types according to the casting rule ''safe''");

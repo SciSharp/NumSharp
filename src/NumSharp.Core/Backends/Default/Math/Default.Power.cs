@@ -132,9 +132,9 @@ namespace NumSharp.Backends
             //     lhs's shape (a (1,1) exponent would make a (3,) base a (1,3) result), AND
             //   - the trivially-substituted op produces the same result dtype the
             //     general Power path would.
-            // float16 and complex128 never take them: NumPy's HALF_power is powf on every element (a signalling NaN
+            // float16 and complex never take them: NumPy's HALF_power is powf on every element (a signalling NaN
             // ** 1 is quieted, ** 0 is NaN), and every complex power goes through npy_cpow.
-            if (rhs.size == 1 && rhs.ndim <= lhs.ndim && loop != NPTypeCode.Half && loop != NPTypeCode.Complex)
+            if (rhs.size == 1 && rhs.ndim <= lhs.ndim && loop is not (NPTypeCode.Half or NPTypeCode.Complex64 or NPTypeCode.Complex))
             {
                 var fast = TryScalarExponentFastPath(lhs, rhs);
                 if (fast is not null)

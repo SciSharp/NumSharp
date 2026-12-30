@@ -50,9 +50,9 @@ namespace NumSharp.Backends
                 NPTypeCode.Single => IndexedCheckReal<float>(operation, null, castsToInteger, target, additional: true),
                 NPTypeCode.Double => IndexedCheckReal<double>(operation, null, castsToInteger, target, additional: true),
                 NPTypeCode.Complex64 when operation is BinaryOp.Power or BinaryOp.FloatPower =>
-                    static p => IndexedComplexPowerStatus((Complex)(*(Complex64*)p[0]), (Complex)(*(Complex64*)p[1]), (Complex)(*(Complex64*)p[2])),
+                    static p => ComplexPowerStatus(*(Complex64*)p[0], *(Complex64*)p[1], *(Complex64*)p[2], single: true),
                 NPTypeCode.Complex when operation is BinaryOp.Power or BinaryOp.FloatPower =>
-                    static p => IndexedComplexPowerStatus(*(Complex*)p[0], *(Complex*)p[1], *(Complex*)p[2]),
+                    static p => ComplexPowerStatus(*(Complex*)p[0], *(Complex*)p[1], *(Complex*)p[2]),
                 _ => null
             };
         }
@@ -113,12 +113,34 @@ namespace NumSharp.Backends
             return FloatingPointStatus.None;
         }
 
-        private static FloatingPointStatus IndexedComplexPowerStatus(Complex a, Complex b, Complex result)
+        private static FloatingPointStatus ComplexPowerStatus(Complex a, Complex b, Complex result, bool single = false)
         {
             if (a == Complex.Zero && b != Complex.Zero && !(b.Real > 0))
                 return FloatingPointStatus.Invalid;
-            return Complex.IsFinite(a) && Complex.IsFinite(b) && Complex.IsInfinity(result)
-                ? FloatingPointStatus.Overflow : FloatingPointStatus.None;
+            bool invalid = Complex.IsNaN(result) && !Complex.IsNaN(a) && !Complex.IsNaN(b);
+            if (Complex.IsFinite(a) && Complex.IsFinite(b) && a != Complex.Zero)
+            {
+                if (invalid)
+                    return FloatingPointStatus.Overflow | FloatingPointStatus.Invalid;
+                if (Complex.IsInfinity(result))
+                    return FloatingPointStatus.Overflow;
+                if (result == Complex.Zero && b != Complex.One)
+                {
+                    if (b.Imaginary == 0 && b.Real is < 0 and > -100 && b.Real == Math.Truncate(b.Real))
+                    {
+                        Complex power = single
+                            ? Utilities.NDComplexMath.Power64((Complex64)a, new Complex64((float)-b.Real, 0))
+                            : DirectILKernelGenerator.ComplexPowNumPy(a, new Complex(-b.Real, 0));
+                        double max = Math.Max(Math.Abs(power.Real), Math.Abs(power.Imaginary));
+                        double min = Math.Min(Math.Abs(power.Real), Math.Abs(power.Imaginary));
+                        double denominator = max + min * (min / max);
+                        if (double.IsInfinity(max) || denominator > (single ? float.MaxValue : double.MaxValue))
+                            return FloatingPointStatus.Overflow;
+                    }
+                    return FloatingPointStatus.Underflow;
+                }
+            }
+            return invalid ? FloatingPointStatus.Invalid : FloatingPointStatus.None;
         }
     }
 }

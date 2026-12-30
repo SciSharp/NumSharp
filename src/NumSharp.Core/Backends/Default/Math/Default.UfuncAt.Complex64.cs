@@ -42,6 +42,8 @@ namespace NumSharp.Backends
         {
             const float threshold = float.MaxValue / 2.414213562373095f;
             float x = z.Real, y = z.Imaginary;
+            if (float.IsNaN(x) && !float.IsInfinity(y))
+                return new Complex64(x, float.IsNaN(y) ? y - y : float.NaN);
             if (!float.IsFinite(x) || !float.IsFinite(y))
                 return (Complex64)NDComplexMath.Sqrt(z);
             if (x == 0f && y == 0f)

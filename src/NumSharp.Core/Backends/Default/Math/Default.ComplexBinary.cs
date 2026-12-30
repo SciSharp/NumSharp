@@ -21,6 +21,7 @@ namespace NumSharp.Backends
                     BinaryOp.Subtract => RunComplex64Chunk<Complex64Subtract>,
                     BinaryOp.Multiply => RunComplex64Chunk<Complex64Multiply>,
                     BinaryOp.Divide => RunComplex64Chunk<Complex64Divide>,
+                    BinaryOp.Power => RunComplex64Chunk<Complex64Power>,
                     BinaryOp.Maximum => RunComplex64Chunk<Complex64Maximum>,
                     BinaryOp.Minimum => RunComplex64Chunk<Complex64Minimum>,
                     BinaryOp.FMax => RunComplex64Chunk<Complex64FMax>,
@@ -121,6 +122,12 @@ namespace NumSharp.Backends
         {
             public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool preferRightNaN)
                 => NDComplexMath.Divide64(a, b);
+        }
+
+        private readonly struct Complex64Power : IComplex64Binary
+        {
+            public static Complex64 Compute(Complex64 a, Complex64 b, bool useSimdArithmetic, bool alternateNaNOrder)
+                => NDComplexMath.Power64(a, b);
         }
 
         internal static unsafe void RunComplex64ReductionChunk(Complex64* output, long outputStride, Complex64* input,

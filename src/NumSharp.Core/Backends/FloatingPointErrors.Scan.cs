@@ -3,17 +3,23 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
+using NumSharp.Utilities;
 
 namespace NumSharp.Backends
 {
     internal static partial class FloatingPointErrors
     {
         internal static FloatingPointStatus Scan(NDArray left, NDArray right, NDArray where, NDArray output,
-            NPTypeCode loop, FloatingPointStatus needed, UnaryOp unary = UnaryOp.Sqrt, BinaryOp binary = BinaryOp.Divide)
+            NPTypeCode loop, FloatingPointStatus needed, UnaryOp unary = UnaryOp.Sqrt, BinaryOp binary = BinaryOp.Divide,
+            bool divmod = false)
         {
             if (needed == FloatingPointStatus.None || output?.size == 0 || left.size == 0 || right?.size == 0 || where?.size == 0)
                 return FloatingPointStatus.None;
-            if (loop is not (NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double))
+            bool integralFloor = right is not null && binary == BinaryOp.FloorDivide &&
+                (loop.IsInteger() || loop == NPTypeCode.Char);
+            bool complex = loop is NPTypeCode.Complex or NPTypeCode.Complex64 &&
+                (right is null ? unary is UnaryOp.Reciprocal or UnaryOp.Sqrt or UnaryOp.Square : binary == BinaryOp.Power);
+            if (!integralFloor && !complex && loop is not (NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double))
                 return FloatingPointStatus.None;
             if (right is not null && !Shape.AreBroadcastable(left.Shape, right.Shape))
                 return FloatingPointStatus.None;
@@ -41,20 +47,109 @@ namespace NumSharp.Backends
             using NDIterRef iter = NDIterRef.MultiNew(count, operands,
                 NDIterGlobalFlags.EXTERNAL_LOOP | NDIterGlobalFlags.BUFFERED | NDIterGlobalFlags.ZEROSIZE_OK,
                 NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_UNSAFE_CASTING, flags, types);
+            if (integralFloor)
+                return ScanIntegralFloor(iter, loop, where is not null, needed);
+            if (complex)
+                return ScanComplex(iter, loop, inputCount, where is not null, unary, needed);
             return loop switch
             {
-                NPTypeCode.Half => ScanLoops<Half>(iter, inputCount, where is not null, needed, unary, binary),
-                NPTypeCode.Single => ScanLoops<float>(iter, inputCount, where is not null, needed, unary, binary),
-                _ => ScanLoops<double>(iter, inputCount, where is not null, needed, unary, binary)
+                NPTypeCode.Half => ScanLoops<Half>(iter, inputCount, where is not null, needed, unary, binary, divmod),
+                NPTypeCode.Single => ScanLoops<float>(iter, inputCount, where is not null, needed, unary, binary, divmod),
+                _ => ScanLoops<double>(iter, inputCount, where is not null, needed, unary, binary, divmod)
             };
         }
 
+        private static unsafe FloatingPointStatus ScanComplex(NDIterRef iter, NPTypeCode type, int inputCount, bool masked,
+            UnaryOp unary, FloatingPointStatus needed)
+        {
+            ScanState state = new() { InputCount = inputCount, Masked = masked, Unary = unary, Needed = needed };
+            iter.ForEach(type == NPTypeCode.Complex64 ? ScanComplexChunk<Complex64> : ScanComplexChunk<Complex>, &state);
+            return state.Status;
+        }
+
+        private static unsafe void ScanComplexChunk<T>(void** data, long* strides, long count, void* aux)
+            where T : unmanaged
+        {
+            ref ScanState state = ref *(ScanState*)aux;
+            bool single = typeof(T) == typeof(Complex64);
+            bool power = state.InputCount == 2;
+            byte* mask = state.Masked ? (byte*)data[state.InputCount] : null;
+            for (long i = 0; i < count && (state.Status & state.Needed) != state.Needed; i++)
+            {
+                if (mask != null && mask[i * strides[state.InputCount]] == 0)
+                    continue;
+                T value = Unsafe.ReadUnaligned<T>((byte*)data[0] + i * strides[0]);
+                Complex input = single ? Unsafe.BitCast<T, Complex64>(value) : Unsafe.BitCast<T, Complex>(value);
+                if (power)
+                {
+                    T other = Unsafe.ReadUnaligned<T>((byte*)data[1] + i * strides[1]);
+                    Complex exponent = single ? Unsafe.BitCast<T, Complex64>(other) : Unsafe.BitCast<T, Complex>(other);
+                    Complex result = single
+                        ? NDComplexMath.Power64(Unsafe.BitCast<T, Complex64>(value), Unsafe.BitCast<T, Complex64>(other))
+                        : DirectILKernelGenerator.ComplexPowNumPy(input, exponent);
+                    state.Status |= ComplexPowerStatus(input, exponent, result, single);
+                }
+                else
+                {
+                    if (single)
+                    {
+                        Complex64 raw = Unsafe.BitCast<T, Complex64>(value);
+                        if (IsSignalingNaN(raw.Real) || IsSignalingNaN(raw.Imaginary))
+                            state.Status |= FloatingPointStatus.Invalid;
+                    }
+                    Complex result = state.Unary switch
+                    {
+                        UnaryOp.Square => single ? NDComplexMath.Square64(Unsafe.BitCast<T, Complex64>(value)) : NDComplexMath.Square(input),
+                        UnaryOp.Reciprocal => NDComplexMath.Reciprocal(input),
+                        _ => NDComplexMath.Sqrt(input),
+                    };
+                    if (single)
+                        result = (Complex64)result;
+                    state.Status |= IndexedComplexUnary(input, result, state.Unary, single);
+                }
+            }
+        }
+
+        private static unsafe FloatingPointStatus ScanIntegralFloor(NDIterRef iter, NPTypeCode loop, bool masked,
+            FloatingPointStatus needed)
+        {
+            NDInnerLoopFunc kernel = loop switch
+            {
+                NPTypeCode.SByte => ScanIntegralFloorChunk<sbyte>,
+                NPTypeCode.Byte => ScanIntegralFloorChunk<byte>,
+                NPTypeCode.Int16 => ScanIntegralFloorChunk<short>,
+                NPTypeCode.UInt16 or NPTypeCode.Char => ScanIntegralFloorChunk<ushort>,
+                NPTypeCode.Int32 => ScanIntegralFloorChunk<int>,
+                NPTypeCode.UInt32 => ScanIntegralFloorChunk<uint>,
+                NPTypeCode.Int64 => ScanIntegralFloorChunk<long>,
+                _ => ScanIntegralFloorChunk<ulong>,
+            };
+            ScanState state = new() { Masked = masked, Needed = needed };
+            iter.ForEach(kernel, &state);
+            return state.Status;
+        }
+
+        private static unsafe void ScanIntegralFloorChunk<T>(void** data, long* strides, long count, void* aux)
+            where T : unmanaged
+        {
+            ref ScanState state = ref *(ScanState*)aux;
+            byte* mask = state.Masked ? (byte*)data[2] : null;
+            for (long i = 0; i < count && (state.Status & state.Needed) != state.Needed; i++)
+            {
+                if (mask != null && mask[i * strides[2]] == 0)
+                    continue;
+                T a = Unsafe.ReadUnaligned<T>((byte*)data[0] + i * strides[0]);
+                T b = Unsafe.ReadUnaligned<T>((byte*)data[1] + i * strides[1]);
+                state.Status |= Fold(BinaryOp.FloorDivide, false, NPTypeCode.Empty, false, a, b, default);
+            }
+        }
+
         private static unsafe FloatingPointStatus ScanLoops<T>(NDIterRef iter, int inputCount, bool masked,
-            FloatingPointStatus needed, UnaryOp unary, BinaryOp binary) where T : unmanaged, IFloatingPointIeee754<T>
+            FloatingPointStatus needed, UnaryOp unary, BinaryOp binary, bool divmod) where T : unmanaged, IFloatingPointIeee754<T>
         {
             ScanState state = new ScanState
             {
-                InputCount = inputCount, Masked = masked, Needed = needed, Unary = unary, Binary = binary
+                InputCount = inputCount, Masked = masked, Needed = needed, Unary = unary, Binary = binary, DivMod = divmod
             };
             iter.ForEach(ScanChunk<T>, &state);
             return state.Status;
@@ -68,6 +163,7 @@ namespace NumSharp.Backends
             internal FloatingPointStatus Status;
             internal UnaryOp Unary;
             internal BinaryOp Binary;
+            internal bool DivMod;
         }
 
         private static unsafe void ScanChunk<T>(void** pointers, long* byteStrides, long count, void* aux)
@@ -90,15 +186,21 @@ namespace NumSharp.Backends
                 if (where != null && where[i * whereStride] == 0)
                     continue;
                 T x = Unsafe.ReadUnaligned<T>(first + i * leftStride);
-                status |= binary ? Binary(x, Unsafe.ReadUnaligned<T>(second + i * rightStride), state.Binary) : Unary(x, state.Unary);
+                status |= binary ? Binary(x, Unsafe.ReadUnaligned<T>(second + i * rightStride), state.Binary, state.DivMod)
+                    : Unary(x, state.Unary);
                 if ((status & state.Needed) == state.Needed)
                     break;
             }
             state.Status = status;
         }
 
-        private static FloatingPointStatus Binary<T>(T left, T right, BinaryOp op) where T : unmanaged, IFloatingPointIeee754<T>
+        private static FloatingPointStatus Binary<T>(T left, T right, BinaryOp op, bool divmod = false)
+            where T : unmanaged, IFloatingPointIeee754<T>
         {
+            if (op == BinaryOp.FloorDivide)
+                return FloorStatus(left, right, divmod);
+            if (op == BinaryOp.Power)
+                return FoldReal(op, left, right, T.Pow(left, right));
             T result = op switch
             {
                 BinaryOp.Add => left + right,
@@ -122,6 +224,42 @@ namespace NumSharp.Backends
                 IsInexactTiny(left, right, result, op == BinaryOp.Divide))
                 return FloatingPointStatus.Underflow;
             return FloatingPointStatus.None;
+        }
+
+        private static FloatingPointStatus FloorStatus<T>(T left, T right, bool divmod)
+            where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            // npy_floor_divide skips fmod on a zero divisor; npy_divmod always computes the remainder first.
+            if (right == T.Zero)
+            {
+                FloatingPointStatus status = Binary(left, right, BinaryOp.Divide);
+                return divmod && !T.IsNaN(left) ? status | FloatingPointStatus.Invalid : status;
+            }
+            T remainder = left % right;
+            if (T.IsNaN(remainder))
+                return !T.IsNaN(left) && !T.IsNaN(right) || IsSignalingNaN(left) || IsSignalingNaN(right)
+                    ? FloatingPointStatus.Invalid : FloatingPointStatus.None;
+            T multiple = left - remainder;
+            if (multiple == T.Zero && T.IsNegative(left) != T.IsNegative(right))
+                return FloatingPointStatus.None;
+            return Binary(multiple == T.Zero ? left : multiple, right, BinaryOp.Divide);
+        }
+
+        internal static void ReportScalarRoundStages<T>(State state, T value, double factor, bool up)
+            where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            T packed = T.CreateTruncating(factor);
+            if (T.IsInfinity(packed) && double.IsFinite(factor))
+                state.Report("cast", FloatingPointStatus.Overflow);
+            BinaryOp first = up ? BinaryOp.Multiply : BinaryOp.Divide;
+            BinaryOp last = up ? BinaryOp.Divide : BinaryOp.Multiply;
+            FloatingPointStatus firstStatus = Binary(value, packed, first);
+            if (firstStatus != FloatingPointStatus.None)
+                state.Report(up ? "multiply" : "divide", firstStatus);
+            T scaled = T.Round(up ? value * packed : value / packed, MidpointRounding.ToEven);
+            FloatingPointStatus lastStatus = Binary(scaled, packed, last);
+            if (lastStatus != FloatingPointStatus.None)
+                state.Report(up ? "divide" : "multiply", lastStatus);
         }
 
         private static class NormalBoundary<T> where T : unmanaged, IFloatingPointIeee754<T>

@@ -28,6 +28,30 @@ namespace NumSharp.Backends
         private static State Effective => Active ?? Default;
         internal static object Callback => Effective.Callback;
 
+        [ThreadStatic] private static string _scalarOperation;
+
+        // NumPy's numerical scalar slots label errors differently from the array ufunc.
+        // Only a synchronous scalar call with an active policy installs this label.
+        internal readonly struct ScalarOperationLabel : IDisposable
+        {
+            private readonly string _previous;
+            private readonly bool _installed;
+
+            internal ScalarOperationLabel(bool scalar, string operation)
+            {
+                _installed = scalar && Active is { Needed: not FloatingPointStatus.None };
+                _previous = _scalarOperation;
+                if (_installed)
+                    _scalarOperation = operation;
+            }
+
+            public void Dispose()
+            {
+                if (_installed)
+                    _scalarOperation = _previous;
+            }
+        }
+
         internal sealed class State
         {
             internal readonly Mode Divide;
@@ -55,6 +79,25 @@ namespace NumSharp.Backends
             }
 
             internal void Report(string ufunc, FloatingPointStatus status)
+            {
+                if (_scalarOperation != ufunc)
+                {
+                    ReportCore(ufunc, status);
+                    return;
+                }
+                string previous = _scalarOperation;
+                _scalarOperation = null;
+                try
+                {
+                    ReportCore("scalar " + ufunc, status);
+                }
+                finally
+                {
+                    _scalarOperation = previous;
+                }
+            }
+
+            private void ReportCore(string ufunc, FloatingPointStatus status)
             {
                 if ((status & FloatingPointStatus.Divide) != 0)
                     ReportOne(Divide, "divide by zero", ufunc, status);

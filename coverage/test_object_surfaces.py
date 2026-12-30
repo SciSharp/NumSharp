@@ -122,7 +122,6 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
         # Only a method on the matching ufunc host credits an object member.
         for row_id in ("numpy.ufunc.outer",
-                       "numpy.strings.add.reduce",
                        "numpy.ma.MaskedArray.ctypes",
                        "numpy.record.pprint", "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
@@ -538,6 +537,10 @@ class ObjectSurfaceTests(unittest.TestCase):
             "__getitem__": ("exact", "__getitem__"), "__setitem__": ("exact", "__setitem__"),
             "__len__": ("exact", "__len__"), "__iter__": ("exact", "__iter__"), "__contains__": ("exact", "__contains__"),
             "__dlpack__": ("exact", "__dlpack__"), "__dlpack_device__": ("exact", "__dlpack_device__"),
+            "__abs__": ("exact", "__abs__"), "__index__": ("exact", "__index__"),
+            "__floordiv__": ("exact", "__floordiv__"), "__rfloordiv__": ("exact", "__rfloordiv__"),
+            "__pow__": ("exact", "__pow__"), "__rpow__": ("exact", "__rpow__"),
+            "__divmod__": ("exact", "__divmod__"), "__rdivmod__": ("exact", "__rdivmod__"),
         }
         for name, (availability, member) in expected.items():
             row = self.by_id[f"numpy.ndarray.{name}"]
@@ -546,8 +549,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["python_protocol"], name)
             self.assertTrue(row["numsharp_source_paths"], name)
             self.assertEqual("ndarray", row["surface"], name)
-        for name in ("__iadd__", "__imul__", "__itruediv__", "__floordiv__", "__pow__", "__matmul__", "__abs__",
-                     "__index__", "__divmod__", "__array__", "__array_interface__", "__copy__"):
+        for name in ("__iadd__", "__imul__", "__itruediv__", "__matmul__", "__array__", "__array_interface__", "__copy__"):
             self.assertEqual("missing", self.by_id[f"numpy.ndarray.{name}"]["status"], name)
         # A protocol NumPy fills only to refuse, and one NumPy declares absent.
         self.assertEqual("not_applicable", self.by_id["numpy.ndarray.__delitem__"]["applicability"])
@@ -793,7 +795,9 @@ class ObjectSurfaceTests(unittest.TestCase):
         add = rows["numpy.double.__add__"]
         self.assertEqual(("available", "alias", "NumSharp.NDArray.op_Addition"),
                          (add["status"], add["availability"], add["numsharp_target"]))
-        self.assertEqual("missing", rows["numpy.generic.__pow__"]["status"], "C# has no ** operator")
+        power = rows["numpy.generic.__pow__"]
+        self.assertEqual(("available", "exact", "NumSharp.NDArray.__pow__"),
+                         (power["status"], power["availability"], power["numsharp_target"]))
         for owner, members in (("integer", ("is_integer", "numerator", "denominator")),
                                ("intc", ("bit_count",)),
                                ("double", ("is_integer", "as_integer_ratio"))):

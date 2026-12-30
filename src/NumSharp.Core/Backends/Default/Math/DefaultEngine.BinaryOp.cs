@@ -226,7 +226,8 @@ namespace NumSharp.Backends
                 return @out is null ? result.PyArray_Return() : result;
             }
 
-            FloatingPointErrors.State errorState = op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide
+            FloatingPointErrors.State errorState = op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or
+                BinaryOp.Divide or BinaryOp.FloorDivide or BinaryOp.Power
                 ? FloatingPointErrors.Active : null;
             FloatingPointStatus status = errorState is null ? FloatingPointStatus.None
                 : FloatingPointErrors.Scan(lhs, rhs, where, @out, resultType, errorState.Needed, binary: op);
@@ -263,7 +264,7 @@ namespace NumSharp.Backends
                                                        bool kOrderResolved = false)
         {
             if ((lhsType == NPTypeCode.Complex64 || rhsType == NPTypeCode.Complex64 || resultType == NPTypeCode.Complex64)
-                && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide
+                && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide or BinaryOp.Power
                     or BinaryOp.Maximum or BinaryOp.Minimum or BinaryOp.FMax or BinaryOp.FMin)
             {
                 return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where, hasComplex64: true);

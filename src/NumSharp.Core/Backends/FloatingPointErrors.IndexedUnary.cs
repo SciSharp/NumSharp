@@ -124,7 +124,12 @@ namespace NumSharp.Backends
                 return IndexedTanhTailStatus(real, imaginary, output.Imaginary, single);
             switch (operation)
             {
-                case UnaryOp.Reciprocal when zero || realInf && imaginaryInf || mixedInfNaN:
+                case UnaryOp.Square:
+                    return ComplexPowerStatus(input, new Complex(2, 0), output, single);
+                case UnaryOp.Sqrt when IsSignalingNaN(real) || IsSignalingNaN(imaginary) ||
+                    OperatingSystem.IsWindows() && (realNaN && !imaginaryInf || imaginaryNaN):
+                case UnaryOp.Reciprocal when zero || realInf && imaginaryInf || mixedInfNaN ||
+                    OperatingSystem.IsWindows() && (realNaN || imaginaryNaN):
                 case UnaryOp.Sign when mixedInfNaN:
                 case UnaryOp.ATan or UnaryOp.ASin or UnaryOp.Sqrt when realInf && imaginaryNaN:
                 case UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.ACos when realNaN && imaginaryInf:
