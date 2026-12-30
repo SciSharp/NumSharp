@@ -52,8 +52,9 @@ namespace NumSharp.Backends
                 flags |= NDIterGlobalFlags.BUFFERED | NDIterGlobalFlags.DELAY_BUFALLOC | NDIterGlobalFlags.GROWINNER;
             }
 
-            using NDIterRef iter = NDIterRef.MultiNew(operands.Length, operands, flags, NPY_ORDER.NPY_KEEPORDER,
-                buffered ? NPY_CASTING.NPY_UNSAFE_CASTING : NPY_CASTING.NPY_NO_CASTING, operandFlags, operandTypes);
+            using NDIterRef iter = NDIterRef.UfuncNew(operands.Length, operands, flags, NPY_ORDER.NPY_KEEPORDER,
+                buffered ? NPY_CASTING.NPY_UNSAFE_CASTING : NPY_CASTING.NPY_NO_CASTING, operandFlags, operandTypes,
+                byteStridedLoop: complex64Kernel is not null);
 
             if (complex64Kernel is not null)
             {
@@ -76,6 +77,7 @@ namespace NumSharp.Backends
                 || !SameDims(lhs.Shape, rhs.Shape) || !SameDims(lhs.Shape, target.Shape)
                 || (!(lhs.Shape.IsContiguous && rhs.Shape.IsContiguous && target.Shape.IsContiguous)
                     && !(lhs.Shape.IsFContiguous && rhs.Shape.IsFContiguous && target.Shape.IsFContiguous))
+                || lhs.Storage.UsesByteStrides || rhs.Storage.UsesByteStrides || target.Storage.UsesByteStrides
                 || !lhs.dtype.isnative || !rhs.dtype.isnative || !target.dtype.isnative)
                 return false;
 

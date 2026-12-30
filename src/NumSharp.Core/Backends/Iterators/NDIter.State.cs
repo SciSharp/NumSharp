@@ -243,6 +243,11 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Source element sizes for each operand (based on source dtype). Size = NOp.</summary>
         public int* SrcElementSizes;
 
+        /// <summary>Bytes per stride unit, stored in the arena immediately after the source element sizes.</summary>
+        internal int* SrcStrideUnits => SrcElementSizes + NOp;
+
+        internal const NDIterOpFlags SwapSourceBytes = (NDIterOpFlags)0x2000;
+
         /// <summary>
         /// Inner strides for each operand (gathered from main Strides array for fast access).
         /// Layout: [op0_inner_stride, op1_inner_stride, ...]
@@ -523,14 +528,14 @@ namespace NumSharp.Backends.Iteration
             //   DataPtrs, ResetDataPtrs, BaseOffsets, InnerStrides, Buffers, BufStrides,
             //   ReduceOuterStrides, ReduceOuterPtrs, ArrayWritebackPtrs, OuterAxisStrides = 10 arrays
             // int arrays (4 bytes each element):
-            //   ElementSizes, SrcElementSizes = 2 arrays
+            //   ElementSizes, SrcElementSizes, SrcStrideUnits = 3 arrays
             // ushort arrays (2 bytes each element):
             //   OpItFlags = 1 array
             // byte arrays (1 byte each element):
             //   OpDTypes, OpSrcDTypes, OpStringKinds = 3 arrays
 
             long longArraysBytes = 10L * nop * sizeof(long);
-            long intArraysBytes = 2L * nop * sizeof(int);
+            long intArraysBytes = 3L * nop * sizeof(int);
             long ushortArraysBytes = 1L * nop * sizeof(ushort);
             long byteArraysBytes = 3L * nop * sizeof(byte);
 
@@ -614,7 +619,7 @@ namespace NumSharp.Backends.Iteration
             // No vanished outer axis until remove_multi_index merges one away (see StaleOuterRemaining).
             StaleOuterRemaining = -1;
 
-            // Assign int* arrays (2 arrays, each nop elements)
+            // Assign int* arrays (3 arrays, each nop elements)
             int* intPtr = (int*)(opBlock + intArraysStart);
             ElementSizes = intPtr; intPtr += nop;
             SrcElementSizes = intPtr;
@@ -824,6 +829,7 @@ namespace NumSharp.Backends.Iteration
                 SrcElementSizes[op] = InfoOf.GetSize(code);
                 OpStringKinds[op] = (byte)(OpStringKinds[op] & ~(StringSourceUnicode | StringSourceVString));
             }
+            SrcStrideUnits[op] = SrcElementSizes[op];
         }
 
         /// <summary>Whether either side of operand <paramref name="op"/> (its array or its iteration dtype) is a fixed-width string.</summary>
@@ -893,6 +899,7 @@ namespace NumSharp.Backends.Iteration
         {
             OpSrcDTypes[op] = (byte)dtype;
             SrcElementSizes[op] = InfoOf.GetSize(dtype);
+            SrcStrideUnits[op] = SrcElementSizes[op];
         }
 
         /// <summary>Get source element size for operand.</summary>
@@ -901,6 +908,12 @@ namespace NumSharp.Backends.Iteration
         {
             return SrcElementSizes[op];
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int GetSrcStrideUnit(int op) => SrcStrideUnits[op];
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int ContiguousSrcStride(int op) => SrcStrideUnits[op] == 1 ? SrcElementSizes[op] : 1;
 
         /// <summary>
         ///     Check if operand needs casting (source dtype != buffer dtype). Two string sides share one type code, so for
@@ -1085,7 +1098,7 @@ namespace NumSharp.Backends.Iteration
                     for (int op = 0; op < NOp; op++)
                     {
                         long stride = Strides[op * StridesNDim + axis];
-                        DataPtrs[op] += stride * SrcElementSizes[op];
+                        DataPtrs[op] += stride * SrcStrideUnits[op];
                     }
 
                     if (needsFlatIndex)
@@ -1103,7 +1116,7 @@ namespace NumSharp.Backends.Iteration
                 {
                     long stride = Strides[op * StridesNDim + axis];
                     long axisShape = Shape[axis];
-                    DataPtrs[op] -= stride * (axisShape - 1) * SrcElementSizes[op];
+                    DataPtrs[op] -= stride * (axisShape - 1) * SrcStrideUnits[op];
                 }
             }
 
@@ -1181,7 +1194,7 @@ namespace NumSharp.Backends.Iteration
                 {
                     offset += Coords[d] * Strides[op * StridesNDim + d];
                 }
-                DataPtrs[op] = ResetDataPtrs[op] + offset * SrcElementSizes[op];
+                DataPtrs[op] = ResetDataPtrs[op] + offset * SrcStrideUnits[op];
             }
         }
 

@@ -44,7 +44,7 @@ namespace NumSharp.Backends
                 types[inputCount] = NPTypeCode.Boolean;
             }
 
-            using NDIterRef iter = NDIterRef.MultiNew(count, operands,
+            using NDIterRef iter = NDIterRef.UfuncNew(count, operands,
                 NDIterGlobalFlags.EXTERNAL_LOOP | NDIterGlobalFlags.BUFFERED | NDIterGlobalFlags.ZEROSIZE_OK,
                 NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_UNSAFE_CASTING, flags, types);
             if (integralDivision)

@@ -37,7 +37,7 @@
     },
     "numpy.ma.fromflex": {
       "status": "partial",
-      "notes": "Shares packed and byte-swapped data fields and Boolean masks, including strided and read-only views. Merges structured masks into independent storage, as NumPy does. Supports basic indexing, assignment, fills, copies, and buffered sum and product over those fields. Other kernels still require element-strided storage."
+      "notes": "Shares packed and byte-swapped data fields and Boolean masks. Converts fixed-width text masks into independent Boolean storage. Structured masks with descriptors that require NumPy's per-item fallback are still partial."
     }
   },
   "stray_allowlist": {}

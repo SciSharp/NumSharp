@@ -858,15 +858,8 @@ namespace NumSharp.Backends.Iteration
                     for (int op = 0; op < nop; op++)
                     {
                         long stride = strides[op * stridesNDim + axis];
-                        // Strides are SOURCE-array element strides and BaseOffsets/
-                        // ResetDataPtrs/DataPtrs are byte positions in source-array
-                        // memory, so the byte multiplier must be the SOURCE element
-                        // size. ElementSizes is the buffer dtype size, which
-                        // diverges under a buffered cast (bug (b) family: an int32
-                        // source buffered as float64 doubled the flip offset and
-                        // read past the array under K-order).
-                        int elemSize = state.SrcElementSizes[op];
-                        long byteOffset = shapeMinus1 * stride * elemSize;
+                        // Flips move array pointers using the array's stride unit, independently of the buffer dtype.
+                        long byteOffset = shapeMinus1 * stride * state.SrcStrideUnits[op];
 
                         // Track cumulative byte offset per-operand (negative because stride<0).
                         state.BaseOffsets[op] += byteOffset;

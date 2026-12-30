@@ -62,6 +62,9 @@ def packed_nested_case(source):
 def run(member, p):
     section, name = member.split('.', 1)
     source = p['source']
+    if source in ('not-structured', 'no-data', 'no-mask'):
+        dtype = {'not-structured': 'i4', 'no-data': [('_mask', '?')], 'no-mask': [('_data', 'i4')]}[source]
+        return value_text(np.ma.fromflex(np.zeros(3, dtype=dtype)))
     if source in ('packed-nested', 'packed-subarray'):
         return packed_nested_case(source)
     if source.startswith('packed-'):
@@ -163,6 +166,8 @@ def generate():
         case('ma.fromflex', f'fromflex-{source}', source)
     case('ma.fromflex', 'fromflex-owned-by-view', 'vector', mutate=True)
     case('ma.fromflex', 'fromflex-padded-int32', 'vector', mutate=True, padded=True)
+    for source in ('not-structured', 'no-data', 'no-mask'):
+        case('ma.fromflex', 'fromflex-' + source, source)
     for source in ('record', 'transposed', 'empty', 'vector'):
         case('ma.flatten_structured_array', f'flatten-{source}', source)
         case('ma.flatten_structured_array', f'flatten-masked-{source}', source, masked=True)

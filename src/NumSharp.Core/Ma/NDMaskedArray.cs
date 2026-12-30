@@ -3173,7 +3173,16 @@ namespace NumSharp
             if (!copy && sameShape && mask is NDArray && raw.typecode == NPTypeCode.Boolean)
                 return raw;
             // np.array(mask, dtype=bool): non-zero numbers and non-empty text are True (a fresh array).
-            var converted = raw.astype(np.@bool);
+            NDArray converted;
+            if (raw.typecode == NPTypeCode.String && raw.Storage.UsesByteStrides)
+            {
+                // A fixed-width record field can have an unaligned byte stride. The descriptor transfer reads it
+                // in place and allocates just the Boolean mask that NumPy creates for this conversion.
+                converted = np.empty_like(raw, dtype: DType.Boolean);
+                np.copyto(converted, raw, casting: "unsafe");
+            }
+            else
+                converted = raw.astype(np.@bool);
             if (sameShape)
                 return converted;
             // np.resize repeats the one element over the data; np.reshape lays a same-size mask out in the data's shape.

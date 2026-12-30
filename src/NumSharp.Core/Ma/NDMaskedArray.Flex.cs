@@ -133,6 +133,8 @@ namespace NumSharp
         public NDMaskedArray fromflex(NDArray fxarray)
         {
             ArgumentNullException.ThrowIfNull(fxarray);
+            if (fxarray.dtype.RecordLayout is null)
+                throw new IndexError("only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices");
             using NDScope scope = NDScope.Open();
             NDArray data = fxarray["_data"];
             NDArray mask = fxarray["_mask"];

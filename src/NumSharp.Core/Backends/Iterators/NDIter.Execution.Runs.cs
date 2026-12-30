@@ -600,7 +600,7 @@ namespace NumSharp.Backends.Iteration
                     continue;
                 bool same = first[op] == first[output];
                 for (int d = 0; d < ndim && same; d++)
-                    same = _state->GetStride(d, op) * _state->SrcElementSizes[op] == _state->GetStride(d, output) * _state->SrcElementSizes[output];
+                    same = _state->GetStride(d, op) * _state->SrcStrideUnits[op] == _state->GetStride(d, output) * _state->SrcStrideUnits[output];
                 if (!same)
                     return true;
             }
@@ -617,7 +617,7 @@ namespace NumSharp.Backends.Iteration
             nint low = (nint)first[op], high = low + _state->SrcElementSizes[op];
             for (int d = 0; d < _state->NDim; d++)
             {
-                nint reach = (nint)(_state->GetStride(d, op) * _state->SrcElementSizes[op] * (_state->Shape[d] - 1));
+                nint reach = (nint)(_state->GetStride(d, op) * _state->SrcStrideUnits[op] * (_state->Shape[d] - 1));
                 if (reach < 0)
                     low += reach;
                 else
@@ -696,7 +696,7 @@ namespace NumSharp.Backends.Iteration
         {
             int nop = _state->NOp, ndim = _state->NDim;
             // The data pointers walk source memory, so element strides scale by the source element sizes, as in ForEachRows.
-            int* sizes = _state->SrcElementSizes;
+            int* sizes = _state->SrcStrideUnits;
             void** first = GetDataPtrArray();
             largest = 1;
             for (int op = 0; op < nop; op++, tables += 2 * ndim)

@@ -75,6 +75,181 @@ namespace NumSharp.Tests.Fuzz
         }
 
         [TestMethod, TestCategory("FuzzMatrix")]
+        [DataRow("<i4")]
+        [DataRow(">i4")]
+        public void FromFlexElementwiseKeepsLayoutAndWritesPackedAliases(string format)
+        {
+            using NDScope scope = NDScope.Open();
+            DType dtype = np.dtype(format);
+            DType layout = np.dtype([new DTypeField("tag", DType.Byte), new DTypeField("_data", dtype),
+                new DTypeField("_mask", DType.Boolean)]);
+            NDArray records = np.zeros(new Shape(3, 4), layout);
+            records["tag"].fill((byte)99);
+            NDArray field = records["_data"];
+            np.copyto(field, np.arange(12, dtype: DType.Int32).reshape(3, 4));
+            records["_mask"][1, 2] = true;
+
+            NDMaskedArray masked = np.ma.fromflex(records.T);
+            NDArray data = masked.data;
+            NDArray added = np.add(data, 2);
+            NDArray negated = np.negative(data);
+            NDArray equal = np.equal(data, 0);
+            // NumPy 2.5.4 returns native loop dtypes and follows the transposed field's axis order.
+            Assert.AreEqual(DType.Int32, added.dtype);
+            Assert.AreEqual(DType.Int32, negated.dtype);
+            CollectionAssert.AreEqual(new long[] { 4, 16 }, added.strides);
+            CollectionAssert.AreEqual(new long[] { 4, 16 }, negated.strides);
+            CollectionAssert.AreEqual(new long[] { 1, 4 }, equal.strides);
+            CollectionAssert.AreEqual(new[] { 2, 6, 10, 3, 7, 11, 4, 8, 12, 5, 9, 13 }, added.ToArray<int>());
+            CollectionAssert.AreEqual(new[] { 0, -4, -8, -1, -5, -9, -2, -6, -10, -3, -7, -11 }, negated.ToArray<int>());
+            CollectionAssert.AreEqual(new[] { true, false, false, false, false, false, false, false, false, false,
+                false, false }, equal.ToArray<bool>());
+
+            NDArray reversed = data["::-1"];
+            NDArray where = np.logical_not(masked.mask["::-1"]);
+            Assert.AreSame(reversed, np.add(reversed, 2, @out: reversed, where: where));
+            CollectionAssert.AreEqual(new[] { 2, 3, 4, 5, 6, 7, 6, 9, 10, 11, 12, 13 }, field.ToArray<int>());
+            NDArray shifted = data["1:"];
+            Assert.AreSame(shifted, np.add(data[":-1"], 5, @out: shifted));
+            CollectionAssert.AreEqual(new[] { 2, 7, 8, 9, 6, 11, 12, 11, 10, 15, 16, 17 }, field.ToArray<int>());
+            Assert.AreEqual(dtype, shifted.dtype);
+            Assert.AreEqual(1188UL, np.sum(records["tag"]).GetAtIndex<ulong>(0));
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        [DataRow("<i4")]
+        [DataRow(">i4")]
+        public void FromFlexElementwiseFlushesSelectedItemsAcrossBufferFills(string format)
+        {
+            using NDScope scope = NDScope.Open();
+            DType layout = np.dtype([new DTypeField("tag", DType.Byte), new DTypeField("_data", np.dtype(format)),
+                new DTypeField("_mask", DType.Boolean)]);
+            NDArray records = np.zeros(43, layout);
+            records["tag"].fill((byte)99);
+            records["_mask"]["::3"].fill(true);
+            NDArray field = records["_data"];
+            np.copyto(field, np.arange(43, dtype: DType.Int32));
+            NDMaskedArray masked = np.ma.fromflex(records["::-1"]);
+            NDArray data = masked.data;
+            long previousSize = np.setbufsize(16);
+            try
+            {
+                Assert.AreSame(data, np.negative(data, @out: data, where: masked.mask));
+            }
+            finally
+            {
+                np.setbufsize(previousSize);
+            }
+
+            // NumPy 2.5.4: only the selected reverse-run items change, including the last record.
+            int[] actual = field.ToArray<int>();
+            for (int i = 0; i < actual.Length; i++)
+                Assert.AreEqual(i % 3 == 0 ? -i : i, actual[i], $"field item {i}");
+            Assert.AreEqual(4257UL, np.sum(records["tag"]).GetAtIndex<ulong>(0));
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void FromFlexNativeComplex64ScalarUsesTheComplex64Loop()
+        {
+            using NDScope scope = NDScope.Open();
+            DType layout = np.dtype([new DTypeField("_data", DType.Complex64), new DTypeField("_mask", DType.Boolean)]);
+            NDArray records = np.zeros(Shape.Scalar, layout);
+            records["_data"].SetAtIndex(new Complex64(3f, 4f), 0);
+            NDArray data = np.ma.fromflex(records).data;
+
+            // NumPy 2.5.4 returns a complex64 scalar and compares it to a weak Python integer.
+            NDArray negative = np.negative(data);
+            Assert.AreEqual(DType.Complex64, negative.dtype);
+            Assert.AreEqual(new Complex64(-3f, -4f), negative.GetAtIndex<Complex64>(0));
+            Assert.IsFalse(np.equal(data, 3).GetAtIndex<bool>(0));
+            Assert.IsTrue(np.equal(-data, negative).GetAtIndex<bool>(0));
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void FromFlexPackedExtremaKeepsSelectedBytesAndTheOutputError()
+        {
+            using NDScope scope = NDScope.Open();
+            DType layout = np.dtype([new DTypeField("tag", DType.Byte), new DTypeField("_data", np.dtype(">f4")),
+                new DTypeField("_mask", DType.Boolean), new DTypeField("invalid", np.dtype(">i2"))]);
+            NDArray records = np.zeros(9, layout);
+            records["tag"].fill((byte)99);
+            NDArray field = records["_data"];
+            float nan = BitConverter.UInt32BitsToSingle(0x7fc00000);
+            float negativeNan = BitConverter.UInt32BitsToSingle(0xffc00000);
+            np.copyto(field, np.array(new[] { 0f, -0f, nan, negativeNan, 3f, -2f, -0f, 0f, -4f }));
+            NDArray other = np.array(new[] { -0f, 0f, 3f, nan, nan, -5f, 0f, -0f, -3f });
+            NDArray input = np.ma.fromflex(records).data;
+            NDArray where = np.array(new[] { false, true, true, false, true, true, false, true, true });
+
+            // NumPy 2.5.4: masked writes preserve the original packed bytes and their byte order.
+            NDArray maximum = np.fmax(input, other);
+            Assert.AreEqual(DType.Single, maximum.dtype);
+            Assert.AreEqual(3f, maximum.GetAtIndex<float>(2));
+            Assert.AreSame(input, np.fmin(input, other, @out: input, where: where));
+            Assert.AreEqual("000000008000000040400000FFC0000040400000C0A000008000000080000000C0800000",
+                Convert.ToHexString(field.tobytes()));
+            Assert.AreEqual(891UL, np.sum(records["tag"]).GetAtIndex<ulong>(0));
+            UFuncOutputCastingError error = Assert.ThrowsExactly<UFuncOutputCastingError>(
+                () => np.add(input, input, @out: records["invalid"]));
+            Assert.AreEqual("Cannot cast ufunc 'add' output from dtype('float32') to dtype('>i2') with casting rule 'same_kind'",
+                error.Message);
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void FromFlexPackedIntegerReciprocalUsesTheOriginalLoop()
+        {
+            using NDScope scope = NDScope.Open();
+            DType layout = np.dtype([new DTypeField("tag", DType.Byte), new DTypeField("_data", np.dtype(">i4")),
+                new DTypeField("_mask", DType.Boolean)]);
+            NDArray records = np.zeros(5, layout);
+            np.copyto(records["_data"], np.array(new[] { -3, -1, 0, 1, 5 }));
+            NDArray values = np.ma.fromflex(records["::-1"]).data;
+            NDArray result = np.reciprocal(values);
+            Assert.AreEqual(DType.Int32, result.dtype);
+            // NumPy 2.5.4 preserves the int32 division-by-zero value.
+            CollectionAssert.AreEqual(new[] { 0, 1, int.MinValue, -1, 0 }, result.ToArray<int>());
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void AlignedPackedComplex64KeepsTheNativeStrideNaNOrder()
+        {
+            using NDScope scope = NDScope.Open();
+            DType layout = np.dtype([new DTypeField("x", DType.Complex64), new DTypeField("y", DType.Complex64),
+                new DTypeField("tag", DType.Byte)]);
+            NDArray records = np.zeros(37 * 8, layout);
+            NDArray x = records["x"]["::8"], y = records["y"]["::8"];
+            x.fill(new Complex64(BitConverter.UInt32BitsToSingle(0x7fc00011), BitConverter.UInt32BitsToSingle(0x7fc00033)));
+            y.fill(new Complex64(BitConverter.UInt32BitsToSingle(0x7fc00022), BitConverter.UInt32BitsToSingle(0x7fc00044)));
+            Assert.IsTrue(x.flags.aligned);
+            CollectionAssert.AreEqual(new long[] { 136 }, x.strides);
+            NDArray added = np.add(x, y);
+            NDArray multiplied = np.multiply(x["::-1"], y);
+            // NumPy's native strided loop chooses the left real-component payload.
+            Assert.AreEqual(0x7fc00011u, BitConverter.SingleToUInt32Bits(added.GetAtIndex<Complex64>(0).Real));
+            Assert.AreEqual("2200C07F2200C07F", Convert.ToHexString(multiplied[0].tobytes()));
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        [DataRow("S3")]
+        [DataRow("U2")]
+        [DataRow(">U2")]
+        public void FromFlexConvertsPackedFixedTextMasks(string format)
+        {
+            using NDScope scope = NDScope.Open();
+            DType maskType = np.dtype(format);
+            DType layout = np.dtype([new DTypeField("tag", DType.Byte), new DTypeField("_data", np.dtype(">i4")),
+                new DTypeField("_mask", maskType)]);
+            NDArray records = np.zeros(new Shape(2, 2), layout);
+            np.copyto(records["_mask"], np.array(new[] { "x", "", "", "y" }, dtype: maskType).reshape(2, 2));
+            NDMaskedArray masked = np.ma.fromflex(records.T["::-1"]);
+            // NumPy 2.5.4: the numeric field shares its storage, while a text mask is converted to a Boolean array.
+            Assert.IsTrue(np.shares_memory(records, masked.data));
+            Assert.IsFalse(np.shares_memory(records, masked.mask));
+            CollectionAssert.AreEqual(new long[] { 1, 2 }, masked.mask.strides);
+            CollectionAssert.AreEqual(new[] { false, true, true, false }, masked.mask.ToArray<bool>());
+        }
+
+        [TestMethod, TestCategory("FuzzMatrix")]
         [DataRow("<f4", 10006534f)]
         [DataRow(">f4", 10006011f)]
         public void FromFlexReductionKeepsNumPyBufferBoundaries(string format, float expectedMasked)

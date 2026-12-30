@@ -1181,7 +1181,7 @@ namespace NumSharp.Backends.Iteration
             else
             {
                 for (int op = 0; op < nop; op++)
-                    cache[op] = _state->GetStride(inner, op) * _state->ElementSizes[op];
+                    cache[op] = _state->GetStride(inner, op) * _state->SrcStrideUnits[op];
             }
             return cache;
         }

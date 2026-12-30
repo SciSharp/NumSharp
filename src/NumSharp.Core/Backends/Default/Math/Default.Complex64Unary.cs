@@ -63,7 +63,7 @@ namespace NumSharp.Backends
                 return IntoTextOut(name, outputType, source.Shape, new[] { source }, @out, where,
                     mask => ExecuteComplex64Unary(name, source, outputType, null, mask, kernel, errors, status));
             if (@out is not null)
-                ValidateOutCast(outputType, @out.typecode, name, nin: 1);
+                ValidateOutCast(outputType, @out.typecode, name, nin: 1, outDescriptor: @out.dtype);
 
             NDArray result = @out;
             if (result is null || where is not null || !SameDims(source.Shape, result.Shape))
@@ -88,8 +88,9 @@ namespace NumSharp.Backends
                     : new[] { inputType, outputType, NPTypeCode.Empty };
             }
 
-            using NDIterRef iter = NDIterRef.MultiNew(operands.Length, operands, flags, NPY_ORDER.NPY_KEEPORDER,
-                buffer ? NPY_CASTING.NPY_UNSAFE_CASTING : NPY_CASTING.NPY_NO_CASTING, operandFlags, operandTypes);
+            using NDIterRef iter = NDIterRef.UfuncNew(operands.Length, operands, flags, NPY_ORDER.NPY_KEEPORDER,
+                buffer ? NPY_CASTING.NPY_UNSAFE_CASTING : NPY_CASTING.NPY_NO_CASTING, operandFlags, operandTypes,
+                byteStridedLoop: true);
             try
             {
                 iter.ForEach(kernel);

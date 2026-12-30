@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
@@ -54,6 +55,9 @@ namespace NumSharp.Backends
 
         private unsafe NDArray ReciprocalInteger(NDArray nd)
         {
+            if (nd.Storage.UsesByteStrides)
+                return ReciprocalPackedInteger(nd);
+
             var s = nd.Shape;
             bool dense = s.IsContiguous || s.IsFContiguous;
             // Match the ufunc's KEEPORDER traversal, including a permuted
@@ -64,6 +68,65 @@ namespace NumSharp.Backends
                 return NDArray.AdoptLayout(ReciprocalRuns(view, false), layout);
             }
             return ReciprocalRuns(nd, dense);
+        }
+
+        [NDScoped]
+        private unsafe NDArray ReciprocalPackedInteger(NDArray input)
+        {
+            NPTypeCode type = input.typecode;
+            Shape source = input.Shape;
+            Shape layout = source.NDim < 2 || IsKOrderCVoter(source) ? source.Clean()
+                : Shape.UfuncOutputShape((long[])source.dimensions.Clone(), new ReadOnlySpan<Shape>(in source),
+                    TrivialLoopLaysOut(input, !input.dtype.isnative, out _));
+            NDArray result = NewArray(PromoteBooleanArithmeticLoop(type), layout, false);
+            if (source.size == 0)
+                return result;
+
+            NDInnerLoopFunc run = type switch
+            {
+                NPTypeCode.Boolean => RunBooleanReciprocals,
+                NPTypeCode.SByte => RunIntegerReciprocals<sbyte>,
+                NPTypeCode.Byte => RunIntegerReciprocals<byte>,
+                NPTypeCode.Int16 => RunIntegerReciprocals<short>,
+                NPTypeCode.Char or NPTypeCode.UInt16 => RunIntegerReciprocals<ushort>,
+                NPTypeCode.Int32 => RunIntegerReciprocals<int>,
+                NPTypeCode.UInt32 => RunIntegerReciprocals<uint>,
+                NPTypeCode.Int64 => RunIntegerReciprocals<long>,
+                NPTypeCode.UInt64 => RunIntegerReciprocals<ulong>,
+                _ => throw new NotSupportedException($"Integer reciprocal not supported for {type}"),
+            };
+            using NDIterRef iter = NDIterRef.UfuncNew(2, new[] { input, result }, NDIterGlobalFlags.EXTERNAL_LOOP,
+                NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_NO_CASTING, s_ufuncUnaryOutFlags, byteStridedLoop: true);
+            iter.ForEach(run);
+            return result;
+        }
+
+        private static unsafe void RunBooleanReciprocals(void** data, long* strides, long count, void* context)
+        {
+            byte* source = (byte*)data[0];
+            byte* destination = (byte*)data[1];
+            if (strides[0] == 1 && strides[1] == 1)
+            {
+                BooleanReciprocals(source, destination, count);
+                return;
+            }
+            for (long i = 0; i < count; i++, source += strides[0], destination += strides[1])
+                *destination = *source == 0 ? (byte)0 : (byte)1;
+        }
+
+        private static unsafe void RunIntegerReciprocals<T>(void** data, long* strides, long count, void* context)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            T zero = ReciprocalOfZero<T>();
+            if (strides[0] == sizeof(T) && strides[1] == sizeof(T))
+            {
+                IntegerReciprocals((T*)data[0], (T*)data[1], count, zero);
+                return;
+            }
+            byte* source = (byte*)data[0];
+            byte* destination = (byte*)data[1];
+            for (long i = 0; i < count; i++, source += strides[0], destination += strides[1])
+                Unsafe.WriteUnaligned(destination, IntegerReciprocal(Unsafe.ReadUnaligned<T>(source), zero));
         }
 
         private unsafe NDArray ReciprocalRuns(NDArray nd, bool dense)

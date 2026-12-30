@@ -16,6 +16,16 @@ namespace NumSharp.Tests.Fuzz
             string name = member[(member.LastIndexOf('.') + 1)..];
             string source = parameters["source"].GetString();
             using NDScope scope = NDScope.Open();
+            if (source is "not-structured" or "no-data" or "no-mask")
+            {
+                DType dtype = source switch
+                {
+                    "no-data" => np.dtype([new DTypeField("_mask", DType.Boolean)]),
+                    "no-mask" => np.dtype([new DTypeField("_data", DType.Int32)]),
+                    _ => DType.Int32,
+                };
+                return MaskedRecordState(np.ma.fromflex(np.zeros(3, dtype)));
+            }
             if (source is "packed-nested" or "packed-subarray")
                 return PackedNestedFlexCase(source);
             if (source.StartsWith("packed-", StringComparison.Ordinal))

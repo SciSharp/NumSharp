@@ -290,6 +290,10 @@ namespace NumSharp.Backends
                 return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where, hasComplex64: true);
             }
 
+            if (lhs.Storage.UsesByteStrides || rhs.Storage.UsesByteStrides
+                || @out?.Storage.UsesByteStrides == true || where?.Storage.UsesByteStrides == true)
+                return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
+
             // ufunc out=/where= path (Wave 2.1): the loop dtype above is final
             // (NumPy resolves the loop from the INPUTS; out only constrains the
             // final cast), so branch after promotion and before any allocation.
