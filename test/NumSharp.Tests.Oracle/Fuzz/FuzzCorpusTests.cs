@@ -1613,7 +1613,7 @@ namespace NumSharp.Tests.Fuzz
             RunCorpus(file);
         }
 
-        private static void RunCorpus(string file)
+        private static void RunCorpus(string file, Func<FuzzCorpus.Case, bool> include = null, int minimumSelected = 1)
         {
             // Streamed, not loaded: the count (for the floor below) comes from a line scan and each case is parsed
             // as the loop reaches it, so a 17 MB tier never holds its whole parsed list — whose promotion through the
@@ -1654,8 +1654,12 @@ namespace NumSharp.Tests.Fuzz
             }
 
             Dictionary<string, NumericProtocolExpected> numericProtocols = ReadNumericProtocolReferences(file);
+            int selected = 0;
             foreach (var c in cases)
             {
+                if (include is not null && !include(c))
+                    continue;
+                selected++;
                 if (libm != null && c.Op is "sqrt" or "logaddexp" or "logaddexp2" &&
                     libm.TryGetValue(c.Id, out string expectedBytes))
                     c.Expected.Buffer = expectedBytes;
@@ -1669,6 +1673,8 @@ namespace NumSharp.Tests.Fuzz
                 }
                 ReplayOne(c, failures, documented);
             }
+            if (include is not null)
+                Assert.IsTrue(selected >= minimumSelected, $"Corpus '{file}' selected {selected} cases, expected at least {minimumSelected}.");
 
             // Never silent: surface documented (intended) divergences even when the test passes.
             if (documented.Count > 0)

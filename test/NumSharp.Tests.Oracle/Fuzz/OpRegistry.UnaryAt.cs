@@ -72,6 +72,20 @@ namespace NumSharp.Tests.Fuzz
     {
         [Microsoft.VisualStudio.TestTools.UnitTesting.TestMethod]
         [Microsoft.VisualStudio.TestTools.UnitTesting.TestCategory("FuzzMatrix")]
-        public void UnaryIndexedUfuncs() => RunCorpus("unary_at.jsonl");
+        public void UnaryIndexedUfuncs() => RunHostLibmCorpus("unary_at.jsonl");
+
+        [Microsoft.VisualStudio.TestTools.UnitTesting.TestMethod]
+        [Microsoft.VisualStudio.TestTools.UnitTesting.TestCategory("FuzzMatrix")]
+        public void PortableUnaryIndexedUfuncs()
+        {
+            if (OperatingSystem.IsWindows())
+                Microsoft.VisualStudio.TestTools.UnitTesting.Assert.Inconclusive("The Windows test replays every indexed unary case.");
+            RunCorpus("unary_at.jsonl", static c => c.Error?.Type == "IndexError" || c.Op is
+                "ufunc.positive.at" or "ufunc.invert.at" or "ufunc.logical_not.at" or "ufunc.isfinite.at" or
+                "ufunc.isinf.at" or "ufunc.isnan.at" or "ufunc.signbit.at" or "ufunc.bitwise_count.at" or
+                "ufunc.conjugate.at" or "ufunc.deg2rad.at" or "ufunc.degrees.at" or "ufunc.fabs.at" or
+                "ufunc.isnat.at" or "ufunc.rad2deg.at" or "ufunc.radians.at" or "ufunc.floor.at" or "ufunc.ceil.at" or
+                "ufunc.trunc.at" or "ufunc.rint.at", minimumSelected: 1253);
+        }
     }
 }
