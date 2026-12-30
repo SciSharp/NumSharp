@@ -744,6 +744,8 @@ namespace NumSharp.Tests.Fuzz
                 case "memmap.__repr__":
                 case "memmap.__str__":
                     return ApplyRecordProtocol(op, p);
+                case "masked_container":
+                    return ApplyMaskedContainer(p);
                 case "fromregex":
                 {
                     string text = SurfStr(p, "text");

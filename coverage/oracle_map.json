@@ -179,6 +179,7 @@
       "ndarray.numerator": {"param": "member", "ids": ["numpy.{value}"], "note": "The integer scalar numerator returns the original scalar by identity."},
       "ndarray.__abs__": {"param": "member", "ids": ["numpy.{value}"], "note": "The direct absolute-value slot on ndarray or the specified scalar class."},
       "array_operator": {"param": "member", "ids": ["numpy.{value}"], "note": "Direct array operator calls, including output identity, shared storage, and the receiver after writeback."},
+      "masked_container": {"param": "member", "ids": ["numpy.ma.MaskedArray.{value}"], "note": "Masked container, scalar conversions, flag lifetime, mask writes, components and direct DLPack exchange."},
       "ndarray.__floordiv__": {"param": "member", "ids": ["numpy.{value}"], "note": "The direct floor-division slot on ndarray or the specified scalar class."},
       "ndarray.__rfloordiv__": {"param": "member", "ids": ["numpy.{value}"], "note": "Reflected floor division on ndarray or the specified scalar class."},
       "ndarray.__divmod__": {"param": "member", "ids": ["numpy.{value}"], "note": "Both divmod results on ndarray or the specified scalar class."},

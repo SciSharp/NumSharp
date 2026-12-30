@@ -50,7 +50,8 @@ namespace NumSharp
         /// <summary>The underlying data buffer. Never null. Masked positions still hold a data value
         /// (whatever the producing op left there); that value is semantically hidden but observable via
         /// <see cref="data"/> for parity with NumPy.</summary>
-        internal readonly NDArray _data;
+        private readonly NDArray _dataOwner;
+        internal NDArray _data => FlagAwareData;
 
         /// <summary>The boolean mask (True = masked/ignored), or <c>null</c> for NumPy's <c>nomask</c>
         /// (no element masked). When non-null its shape equals <see cref="_data"/>'s shape. NOT readonly:
@@ -153,7 +154,8 @@ namespace NumSharp
             // returned. The view belongs to this masked array, so no scope may dispose it (Own). A
             // numpy.char.chararray is stored the same way: NumPy's masked chararray keeps it as _baseclass (its .data
             // is a chararray and its comparisons strip), which is not modelled either.
-            _data = NDSubclass.KindOf(data) != NDSubclassKind.None ? MaskedArrayModule.Own(NDSubclass.PlainView(data)) : data;
+            _dataOwner = NDSubclass.KindOf(data) != NDSubclassKind.None ? MaskedArrayModule.Own(NDSubclass.PlainView(data)) : data;
+            _initialDataFlags = _dataOwner.Shape.Flags & IndependentFlags;
             _mask = NDSubclass.KindOf(mask) == NDSubclassKind.Matrix
                 ? MaskedArrayModule.Own(NDSubclass.PlainView(mask))
                 : mask;
@@ -2389,7 +2391,7 @@ namespace NumSharp
         ///     Footgun: it is the stored data object itself, not a view of it (identity is NumPy's point): disposing it
         ///     releases this masked array's data. API-parity batch 12.
         /// </remarks>
-        public NDArray @base => _data;
+        public NDArray @base => _dataOwner;
 
         /// <summary>The device the masked array lives on: always <c>"cpu"</c> (NumPy's <c>MaskedArray.device</c>, inherited
         ///     from ndarray; NumSharp is single-device and CPU-resident). API-parity batch 12.</summary>
@@ -7014,7 +7016,12 @@ namespace NumSharp
                     np.logical_or(target._mask, mask, @out: target._mask);
             }
             else if (mask is null)
-                np.copyto(target._mask, NDArray.Scalar(false));
+            {
+                using NDArray unmasked = NDArray.Scalar(false);
+                np.copyto(target._mask, unmasked);
+            }
+            else if (mask.ndim == 0)
+                np.copyto(target._mask, mask, casting: "unsafe");
             else
                 FlatAssign(target._mask, mask);
         }

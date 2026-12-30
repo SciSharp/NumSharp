@@ -135,6 +135,8 @@ OBJECT_SURFACE_PATHS = tuple("numpy." + surface.path for surface in OBJECT_SURFA
 MEMBER_ALIASES = {
     ("flatiter", "base"): "Base",
     ("ma.MaskedArray", "get_fill_value"): "GetFillValue",
+    ("ma.MaskedArray", "get_real"): "GetReal",
+    ("ma.MaskedArray", "get_imag"): "GetImag",
     ("ma.MaskedArray", "set_fill_value"): "SetFillValue",
 }
 

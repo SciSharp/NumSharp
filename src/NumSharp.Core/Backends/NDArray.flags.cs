@@ -48,6 +48,8 @@ namespace NumSharp
         private const int NPY_WRITEABLE = 0x0400;
 
         private readonly NDArray _arr;
+        private readonly NDMaskedArray _masked;
+        private readonly ArrayFlags _maskedFlags;
 
         /// <summary>Read and update the live flags of <paramref name="arr"/> through this wrapper. A program outside the library reads
         ///     <see cref="NDArray.flags"/>.</summary>
@@ -58,20 +60,28 @@ namespace NumSharp
             _arr = arr ?? throw new ArgumentNullException(nameof(arr));
         }
 
+        internal NDArrayFlags(NDMaskedArray masked)
+        {
+            _masked = masked;
+            NDArray data = masked._data;
+            _maskedFlags = data.Storage.IsDataAligned ? data.Shape.Flags : data.Shape.Flags & ~ArrayFlags.ALIGNED;
+        }
+
         // ALIGNED is the Shape's bit AND the memory's real alignment. The bit is set on every fresh Shape and
         // only setflags(align: false) clears it, so fresh views/copies of an align-cleared array come back
         // aligned (NumPy recomputes per array object). The memory half is NumPy's raw_array_is_aligned: false
         // for an array over a caller's buffer at an odd byte offset, and for every view of it.
-        private bool A => (_arr.Shape.Flags & ArrayFlags.ALIGNED) != 0 && _arr.Storage.IsDataAligned;
-        private bool C => _arr.Shape.IsContiguous;
-        private bool F => _arr.Shape.IsFContiguous;
-        private bool W => _arr.Shape.IsWriteable;
+        private ArrayFlags CurrentFlags => _masked is null ? _arr.Shape.Flags : _maskedFlags;
+        private bool A => (CurrentFlags & ArrayFlags.ALIGNED) != 0 && (_masked is not null || _arr.Storage.IsDataAligned);
+        private bool C => (CurrentFlags & ArrayFlags.C_CONTIGUOUS) != 0;
+        private bool F => (CurrentFlags & ArrayFlags.F_CONTIGUOUS) != 0;
+        private bool W => (CurrentFlags & ArrayFlags.WRITEABLE) != 0;
         // OWNDATA: no base storage AND no foreign owner (a memmap's memory belongs to the file mapping,
         // NumPy's non-array base — its owndata is False in every mmap_mode). Read from the Shape's
         // OWNDATA bit — the stored mirror of UnmanagedStorage.OwnsData maintained by OnReshaped()
         // at every storage funnel — so the flags oracle gates the mirror itself: a funnel that drops or
         // fails to set the bit turns the corpus red instead of leaving Shape.OwnsData silently wrong.
-        private bool O => _arr.Shape.OwnsData;
+        private bool O => _masked is null && _arr.Shape.OwnsData;
 
         /// <summary>The data is in a single, C-style contiguous segment (<c>C_CONTIGUOUS</c>).</summary>
         public bool c_contiguous => C;
@@ -149,7 +159,7 @@ namespace NumSharp
         public bool writeable
         {
             get => W;
-            set => _arr.setflags(write: value);
+            set => SetFlags(write: value);
         }
 
         /// <summary>
@@ -215,9 +225,17 @@ namespace NumSharp
         // Routes through setflags exactly as NumPy's arrayflags setters call arr.setflags(...) — so
         // aligned IS mutable (align: false clears the live flag) and writebackifcopy keeps NumPy's
         // set-True ValueError. (flagsobject.c relies on the same delegation.)
-        private void aligned_set(bool value) => _arr.setflags(align: value);
+        private void aligned_set(bool value) => SetFlags(align: value);
 
-        private void writebackifcopy_set(bool value) => _arr.setflags(uic: value);
+        private void writebackifcopy_set(bool value) => SetFlags(uic: value);
+
+        private void SetFlags(bool? write = null, bool? align = null, bool? uic = null)
+        {
+            if (_masked is null)
+                _arr.setflags(write, align, uic);
+            else
+                _masked.setflags(write, align, uic);
+        }
 
         /// <summary>Two flags objects are equal when their <see cref="num"/> integers match (NumPy's <c>__eq__</c>).</summary>
         public bool Equals(NDArrayFlags other) => other is not null && num == other.num;

@@ -45,15 +45,49 @@ namespace NumSharp
 
         internal static void CopyMaskFields(NDArray result, DType resultType, int offset, NDArray mask, DType maskType, int maskOffset)
         {
+            if (!result.Shape.dimensions.AsSpan().SequenceEqual(mask.Shape.dimensions))
+                Shape.AssignmentBroadcastStrides(result.Shape.dimensions, mask.Shape.dimensions, mask.Shape.strides,
+                    "input array", stripLeadingUnitAxes: true);
+            if (IncompatibleField(maskType, resultType) is not null)
+                throw new TypeError("mask descriptors must have the same number of fields");
+            using NDArray snapshot = !ReferenceEquals(result, mask) && np.may_share_memory(result, mask) ? mask.copy('K') : null;
+            CopyMaskFieldsUnchecked(result, resultType, offset, snapshot ?? mask, maskType, maskOffset);
+        }
+
+        private static void CopyMaskFieldsUnchecked(NDArray result, DType resultType, int offset, NDArray mask, DType maskType, int maskOffset)
+        {
+            if (resultType.SubarrayLayout is not null && maskType.RecordLayout is { Ordered.Length: 1 } single)
+            {
+                StructuredDTypeLayout.Field field = single.Ordered[0];
+                CopyMaskFieldsUnchecked(result, resultType, offset, mask, field.DType, maskOffset + field.Offset);
+                return;
+            }
+            if (resultType.RecordLayout is not null && maskType.SubarrayLayout is { } array &&
+                array.BaseType.RecordLayout is { Ordered.Length: 1 } baseRecord)
+            {
+                if (array.Count == 0)
+                {
+                    FillRecordField(result, resultType, offset, false);
+                    return;
+                }
+                StructuredDTypeLayout.Field field = baseRecord.Ordered[0];
+                CopyMaskFieldsUnchecked(result, resultType, offset, mask, field.DType, maskOffset + field.Offset);
+                return;
+            }
             if (resultType.SubarrayLayout is not null && maskType == DType.Boolean)
             {
                 BroadcastSubarrayMask(result, resultType.itemsize, offset, mask, maskOffset);
                 return;
             }
-            if (resultType.RecordLayout is { } layout && maskType.RecordLayout is null)
+            if (resultType.RecordLayout is { } layout && resultType != maskType)
             {
-                foreach (StructuredDTypeLayout.Field field in layout.Ordered)
-                    CopyMaskFields(result, field.DType, offset + field.Offset, mask, maskType, maskOffset);
+                for (int i = 0; i < layout.Ordered.Length; i++)
+                {
+                    StructuredDTypeLayout.Field field = layout.Ordered[i];
+                    StructuredDTypeLayout.Field? source = maskType.RecordLayout?.Ordered[i];
+                    CopyMaskFieldsUnchecked(result, field.DType, offset + field.Offset, mask,
+                        source?.DType ?? maskType, maskOffset + (source?.Offset ?? 0));
+                }
             }
             else
                 CopyRecordFields(result, resultType, offset, mask, maskType, maskOffset, matchNames: false, zeroMissing: false);
@@ -76,6 +110,99 @@ namespace NumSharp
             });
             GC.KeepAlive(result);
             GC.KeepAlive(mask);
+        }
+
+        internal static unsafe void OrPackedMask(NDArray target, NDArray mask)
+        {
+            NumSharpException.ThrowIfNotWriteable(target.Shape, "output array");
+            if (target.dtype != mask.dtype)
+                throw new TypeError("mask descriptors must match before combining packed masks");
+            bool sameShape = target.Shape.dimensions.AsSpan().SequenceEqual(mask.Shape.dimensions);
+            if (!sameShape)
+            {
+                Shape broadcast;
+                try
+                {
+                    (broadcast, _) = Shape.Broadcast(target.Shape, mask.Shape);
+                }
+                catch (IncorrectShapeException)
+                {
+                    throw new ValueError($"operands could not be broadcast together with shapes {target.Shape.ToPythonTuple()} " +
+                        $"{mask.Shape.ToPythonTuple()} {target.Shape.ToPythonTuple()} ");
+                }
+                if (!target.Shape.dimensions.AsSpan().SequenceEqual(broadcast.dimensions))
+                    throw new ValueError($"non-broadcastable output operand with shape {target.Shape.ToPythonTuple()} doesn't match the broadcast shape {broadcast.ToPythonTuple()}");
+            }
+            int width = target.dtypesize;
+            if (width == 0 || target.size == 0)
+                return;
+            if (sameShape && target.Storage.Address + target.Shape.offset * width == mask.Storage.Address + mask.Shape.offset * width &&
+                target.Shape.strides.AsSpan().SequenceEqual(mask.Shape.strides))
+                return;
+
+            using NDArray snapshot = np.may_share_memory(target, mask) ? mask.copy('K') : null;
+            UnmanagedStorage.RawArrayAssignArray(target.Storage, (snapshot ?? mask).Storage, null, (pointers, strides, count, _) =>
+            {
+                byte* input = (byte*)pointers[0];
+                byte* output = (byte*)pointers[1];
+                for (long row = 0; row < count; row++, input += strides[0], output += strides[1])
+                    for (int field = 0; field < width; field++)
+                        output[field] |= input[field];
+            });
+        }
+
+        internal static DType IncompatibleField(DType source, DType target)
+        {
+            if (source.SubarrayLayout is { } sourceArray && target.SubarrayLayout is { } targetArray)
+                return IncompatibleField(sourceArray.BaseType, targetArray.BaseType);
+            if (target.SubarrayLayout is { } destination && source.RecordLayout is { } scalarRecord)
+                return scalarRecord.Ordered.Length == 1 ? IncompatibleField(scalarRecord.Ordered[0].DType, destination.BaseType) : destination.BaseType;
+            if (source.SubarrayLayout is { BaseType.RecordLayout: { } inner } && target.RecordLayout is not null)
+                return inner.Ordered.Length == 1 ? IncompatibleField(inner.Ordered[0].DType, target) : target;
+            if (source.RecordLayout is not { } input || target.RecordLayout is not { } output)
+                return null;
+            if (input.Ordered.Length != output.Ordered.Length)
+                return target;
+            for (int i = 0; i < input.Ordered.Length; i++)
+                if (IncompatibleField(input.Ordered[i].DType, output.Ordered[i].DType) is { } incompatible)
+                    return incompatible;
+            return null;
+        }
+
+        internal static unsafe bool RecordItemTruth(NDArray source)
+        {
+            bool value = IsTrue(source.dtype, source.Storage.Address + source.Shape.offset * source.dtypesize);
+            GC.KeepAlive(source);
+            return value;
+        }
+
+        [NDScoped]
+        internal static unsafe NDArray RecordTruth(NDArray source)
+        {
+            NDArray result = np.empty(new Shape(source.Shape.dimensions, copy: false), DType.Boolean);
+            DType dtype = source.dtype;
+            UnmanagedStorage.RawArrayAssignArray(result.Storage, source.Storage, null, (pointers, strides, count, _) =>
+            {
+                byte* input = (byte*)pointers[0];
+                byte* output = (byte*)pointers[1];
+                for (long row = 0; row < count; row++, input += strides[0], output += strides[1])
+                    *output = IsTrue(dtype, input) ? (byte)1 : (byte)0;
+            });
+            return result;
+        }
+
+        private static unsafe bool IsTrue(DType dtype, byte* value)
+        {
+            if (dtype.RecordLayout is { } record)
+            {
+                foreach (StructuredDTypeLayout.Field field in record.Ordered)
+                    if (IsTrue(field.DType, value + field.Offset))
+                        return true;
+                return false;
+            }
+            if (dtype.Meta is VoidDTypeMeta)
+                return new ReadOnlySpan<byte>(value, dtype.itemsize).ContainsAnyExcept((byte)0);
+            return dtype.Meta.nonzero(dtype, value);
         }
 
         [NDScopedCovered]
