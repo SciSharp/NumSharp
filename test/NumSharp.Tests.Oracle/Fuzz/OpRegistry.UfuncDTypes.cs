@@ -65,6 +65,7 @@ namespace NumSharp.Tests.Fuzz
                 "ufunc.matvec.resolve_dtypes" => np.ufunc.matvec.resolve_dtypes(dtypes, signature, casting, reduction),
                 "ufunc.vecdot.resolve_dtypes" => np.ufunc.vecdot.resolve_dtypes(dtypes, signature, casting, reduction),
                 "ufunc.vecmat.resolve_dtypes" => np.ufunc.vecmat.resolve_dtypes(dtypes, signature, casting, reduction),
+                "ufunc.ldexp.resolve_dtypes" => np.ufunc.ldexp.resolve_dtypes(dtypes, signature, casting, reduction),
                 _ => throw new NotSupportedException($"No dtype resolution handler for '{op}'.")
             };
             return string.Join("\n", left.ToString(true), right.ToString(true), output.ToString(true));

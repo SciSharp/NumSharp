@@ -111,6 +111,7 @@ namespace NumSharp.Backends
             BinaryOp.ATan2 => "arctan2",
             BinaryOp.Gcd => "gcd",
             BinaryOp.Lcm => "lcm",
+            BinaryOp.Ldexp => "ldexp",
             _ => op.ToString().ToLowerInvariant(),
         };
 

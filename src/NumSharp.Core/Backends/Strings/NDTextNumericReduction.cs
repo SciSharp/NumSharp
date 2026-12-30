@@ -190,28 +190,28 @@ namespace NumSharp.Backends.Strings
             {
                 case NPTypeCode.Double:
                     it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                        add ? new NumPyReduceIterator.Loop<double>(&AddReduceDouble, &AddBinary<double>)
-                            : new NumPyReduceIterator.Loop<double>(&MulReduceFloat<double>, &MulBinary<double>));
+                        add ? new NumPyReduceIterator.Loop<double, double>(&AddReduceDouble, &AddBinary<double>)
+                            : new NumPyReduceIterator.Loop<double, double>(&MulReduceFloat<double>, &MulBinary<double>));
                     break;
                 case NPTypeCode.Single:
                     it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                        add ? new NumPyReduceIterator.Loop<float>(&AddReduceSingle, &AddBinary<float>)
-                            : new NumPyReduceIterator.Loop<float>(&MulReduceFloat<float>, &MulBinary<float>));
+                        add ? new NumPyReduceIterator.Loop<float, float>(&AddReduceSingle, &AddBinary<float>)
+                            : new NumPyReduceIterator.Loop<float, float>(&MulReduceFloat<float>, &MulBinary<float>));
                     break;
                 case NPTypeCode.Half:
                     it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                        add ? new NumPyReduceIterator.Loop<Half>(&AddReduceHalf, &AddBinaryHalf)
-                            : new NumPyReduceIterator.Loop<Half>(&MulReduceHalf, &MulBinaryHalf));
+                        add ? new NumPyReduceIterator.Loop<Half, Half>(&AddReduceHalf, &AddBinaryHalf)
+                            : new NumPyReduceIterator.Loop<Half, Half>(&MulReduceHalf, &MulBinaryHalf));
                     break;
                 case NPTypeCode.Complex:
                     it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                        add ? new NumPyReduceIterator.Loop<Complex>(&AddReduceComplex, &AddBinaryComplex)
-                            : new NumPyReduceIterator.Loop<Complex>(&MulReduceComplex, &MulBinaryComplex));
+                        add ? new NumPyReduceIterator.Loop<Complex, Complex>(&AddReduceComplex, &AddBinaryComplex)
+                            : new NumPyReduceIterator.Loop<Complex, Complex>(&MulReduceComplex, &MulBinaryComplex));
                     break;
                 case NPTypeCode.Boolean:
                     it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                        add ? new NumPyReduceIterator.Loop<bool>(&OrReduce, &OrBinary)
-                            : new NumPyReduceIterator.Loop<bool>(&AndReduce, &AndBinary));
+                        add ? new NumPyReduceIterator.Loop<bool, bool>(&OrReduce, &OrBinary)
+                            : new NumPyReduceIterator.Loop<bool, bool>(&AndReduce, &AndBinary));
                     break;
                 case NPTypeCode.SByte: RunInteger<sbyte>(it, add, o, oSz, x, xSz, t); break;
                 case NPTypeCode.Byte: RunInteger<byte>(it, add, o, oSz, x, xSz, t); break;
@@ -224,8 +224,8 @@ namespace NumSharp.Backends.Strings
                 case NPTypeCode.UInt64: RunInteger<ulong>(it, add, o, oSz, x, xSz, t); break;
                 case NPTypeCode.Decimal:
                     it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                        add ? new NumPyReduceIterator.Loop<decimal>(&AddReduceDecimal, &AddBinaryDecimal)
-                            : new NumPyReduceIterator.Loop<decimal>(&MulReduceDecimal, &MulBinaryDecimal));
+                        add ? new NumPyReduceIterator.Loop<decimal, decimal>(&AddReduceDecimal, &AddBinaryDecimal)
+                            : new NumPyReduceIterator.Loop<decimal, decimal>(&MulReduceDecimal, &MulBinaryDecimal));
                     break;
                 default:
                     throw new NotSupportedException($"No {ufunc} loop for {loopT}.");
@@ -245,8 +245,8 @@ namespace NumSharp.Backends.Strings
             where T : unmanaged, IBinaryInteger<T>
         {
             it.Run(o, oSz, t.OutToLoop, t.LoopToOut, x, xSz, t.InToLoop, 0,
-                add ? new NumPyReduceIterator.Loop<T>(&AddReduceInteger<T>, &AddBinary<T>)
-                    : new NumPyReduceIterator.Loop<T>(&MulReduceInteger<T>, &MulBinary<T>));
+                add ? new NumPyReduceIterator.Loop<T, T>(&AddReduceInteger<T>, &AddBinary<T>)
+                    : new NumPyReduceIterator.Loop<T, T>(&MulReduceInteger<T>, &MulBinary<T>));
         }
 
         /// <summary>Whether an array's storage IS the loop dtype (a numeric lane, not text): it is read in place.</summary>
@@ -296,13 +296,14 @@ namespace NumSharp.Backends.Strings
             /// <param name="input">The input.</param>
             /// <param name="out">The out.</param>
             /// <param name="loop">The loop's descriptor.</param>
-            internal Transfers(NDArray input, NDArray @out, DType loop)
+            /// <param name="operand">The input loop's descriptor when it differs from the accumulator.</param>
+            internal Transfers(NDArray input, NDArray @out, DType loop, DType operand = null)
             {
                 _outAllocator = NDStringUfuncs.IsVString(@out) ? @out.Storage.VStringSlice.Allocator : null;
                 _inAllocator = NDStringUfuncs.IsVString(input) ? input.Storage.VStringSlice.Allocator : null;
                 OutToLoop = ToLoop(@out, loop, _outAllocator);
                 LoopToOut = FromLoop(loop, @out, _outAllocator);
-                InToLoop = ToLoop(input, loop, _inAllocator);
+                InToLoop = ToLoop(input, operand ?? loop, _inAllocator);
             }
 
             /// <summary>The out → loop conversion (a fill's read of the out).</summary>

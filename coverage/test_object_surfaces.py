@@ -309,6 +309,8 @@ class ObjectSurfaceTests(unittest.TestCase):
         for name in ("subtract", "true_divide", "remainder", *new_binary_at):
             for method in ("reduce", "accumulate", "reduceat"):
                 targets[f"numpy.{name}.{method}"] = f"NumSharp.np.ufunc.{name}.{method}"
+        for method in ("at", "outer", "reduce", "resolve_dtypes"):
+            targets[f"numpy.ldexp.{method}"] = f"NumSharp.np.ufunc.ldexp.{method}"
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:
@@ -422,7 +424,8 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertIsNone(ufunc_method_rejection(np.matmul, "not_a_ufunc_method"))
 
     def test_numpy_protocol_applicability_does_not_claim_invalid_calls(self):
-        for row_id in ("numpy.sqrt.reduce", "numpy.matmul.at", "numpy.divmod.reduce", "numpy.modf.at"):
+        for row_id in ("numpy.sqrt.reduce", "numpy.matmul.at", "numpy.divmod.reduce", "numpy.modf.at",
+                       "numpy.ldexp.accumulate", "numpy.ldexp.reduceat"):
             self.assertEqual("not_applicable", self.by_id[row_id]["applicability"])
         for row_id in ("numpy.add.reduce", "numpy.sqrt.at", "numpy.divmod.outer"):
             self.assertEqual("conditional", self.by_id[row_id]["applicability"])
@@ -430,6 +433,10 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(2, len(np.divmod.outer([1, 2], [1, 2])))
         with self.assertRaises(ValueError):
             np.divmod.reduce([1, 2])
+        with self.assertRaisesRegex(TypeError, "not compatible with ldexp.accumulate"):
+            np.ldexp.accumulate(np.array([1, 2], dtype="i4"))
+        with self.assertRaisesRegex(TypeError, "not compatible with ldexp.reduceat"):
+            np.ldexp.reduceat(np.array([1, 2], dtype="i4"), [0])
 
     def test_every_method_carries_its_overloads_as_data(self):
         """Schema 7: each method lists every overload with its parameters, the input signature parity compares.

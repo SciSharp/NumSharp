@@ -14,6 +14,16 @@ namespace NumSharp.Backends
             if (unary is { } unaryOperation && unaryOperation != UnaryOp.Square)
                 return IndexedUnaryCheck(left, target, unaryOperation);
 
+            if (!unary.HasValue && binary == BinaryOp.Ldexp)
+                return (left.typecode, right.typecode) switch
+                {
+                    (NPTypeCode.Half, NPTypeCode.Int32) => IndexedLdexpStatus<Half, int>(target),
+                    (NPTypeCode.Half, _) => IndexedLdexpStatus<Half, long>(target),
+                    (NPTypeCode.Single, NPTypeCode.Int32) => IndexedLdexpStatus<float, int>(target),
+                    (NPTypeCode.Single, _) => IndexedLdexpStatus<float, long>(target),
+                    (NPTypeCode.Double, NPTypeCode.Int32) => IndexedLdexpStatus<double, int>(target),
+                    _ => IndexedLdexpStatus<double, long>(target)
+                };
             if (!unary.HasValue && IndexedAdditionalCheck(left, right, target, binary) is { } additional)
                 return additional;
             if (left.kind == 'm' && binary is BinaryOp.Divide or BinaryOp.Mod)

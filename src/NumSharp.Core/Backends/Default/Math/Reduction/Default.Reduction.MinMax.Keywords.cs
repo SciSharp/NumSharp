@@ -552,7 +552,7 @@ namespace NumSharp.Backends
         /// <summary>The bool loop forms: NumPy's <c>BOOL_logical_or</c> (maximum / fmax) or <c>BOOL_logical_and</c>.</summary>
         /// <param name="isMax">True for maximum / fmax (OR), false for minimum / fmin (AND).</param>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<bool> Bool(bool isMax)
+        internal static NumPyReduceIterator.Loop<bool, bool> Bool(bool isMax)
             => isMax
                 ? new(&BoolOrReduce, &BoolOrBinary, &BoolOrMaskedReduce, &BoolOrMaskedBinary, &BoolOrBinaryRows)
                 : new(&BoolAndReduce, &BoolAndBinary, &BoolAndMaskedReduce, &BoolAndMaskedBinary, &BoolAndBinaryRows);
@@ -1151,7 +1151,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The integer lane type.</typeparam>
         /// <typeparam name="TLane">The lane rule.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> IntLane<T, TLane>()
+        internal static NumPyReduceIterator.Loop<T, T> IntLane<T, TLane>()
             where T : unmanaged, INumber<T>, IMinMaxValue<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
             => new(&LaneReduce<T, TLane>, &LaneBinary<T, TLane>, &IntMaskedReduce<T, TLane>, &IntMaskedBinary<T, TLane>,
                 &LaneBinaryRows<T, TLane>);
@@ -1163,7 +1163,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The lane type.</typeparam>
         /// <typeparam name="TLane">The lane rule.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Lane<T, TLane>()
+        internal static NumPyReduceIterator.Loop<T, T> Lane<T, TLane>()
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
             => new(&LaneReduce<T, TLane>, &LaneBinary<T, TLane>, &LaneMaskedReduce<T, TLane>, &LaneMaskedBinary<T, TLane>,
                 &LaneBinaryRows<T, TLane>);
@@ -1172,7 +1172,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TRule">The fold rule.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Seq<T, TRule>()
+        internal static NumPyReduceIterator.Loop<T, T> Seq<T, TRule>()
             where T : unmanaged where TRule : struct, ISequentialNanRule<T>
             => new(&SeqReduce<T, TRule>, &SeqBinary<T, TRule>, &SeqMaskedReduce<T, TRule>, &SeqMaskedBinary<T, TRule>);
 
@@ -1184,7 +1184,7 @@ namespace NumSharp.Backends
         /// <typeparam name="TRule">One of <see cref="ComplexMaxRule"/>, <see cref="ComplexMinRule"/>,
         ///     <see cref="ComplexFMaxRule"/>, <see cref="ComplexFMinRule"/>.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<Complex> ComplexLoop<TRule>() where TRule : struct, ISequentialNanRule<Complex>
+        internal static NumPyReduceIterator.Loop<Complex, Complex> ComplexLoop<TRule>() where TRule : struct, ISequentialNanRule<Complex>
             => new(&ComplexReduce<TRule>, &ComplexBinary<TRule>, &SeqMaskedReduce<Complex, TRule>, &SeqMaskedBinary<Complex, TRule>);
 
         /// <summary>How many complex elements one block of <see cref="ComplexReduce{TRule}"/> covers: 16 KB, so its second pass

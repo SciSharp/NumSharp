@@ -116,7 +116,7 @@ namespace NumSharp.Backends
 
         [NDScopedCovered]
         private unsafe NDArray RunFloatingReduceAt<T>(NDArray input, NDArray starts, int axis, DType dtype, NDArray @out,
-            BinaryOp operation, NumPyReduceIterator.Loop<T> addLoop)
+            BinaryOp operation, NumPyReduceIterator.Loop<T, T> addLoop)
             where T : unmanaged, IFloatingPointIeee754<T>
             => RunReduceAt(input, starts, axis, dtype, @out, operation switch
             {

@@ -15,6 +15,7 @@ namespace NumSharp.Tests.Fuzz
                 "ufunc.power.at" => np.ufunc.power.at,
                 "ufunc.float_power.at" => np.ufunc.float_power.at,
                 "ufunc.fmod.at" => np.ufunc.fmod.at,
+                "ufunc.ldexp.at" => np.ufunc.ldexp.at,
                 "ufunc.equal.at" => np.ufunc.equal.at,
                 "ufunc.not_equal.at" => np.ufunc.not_equal.at,
                 "ufunc.less.at" => np.ufunc.less.at,

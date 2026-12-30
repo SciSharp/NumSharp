@@ -13,13 +13,15 @@ namespace NumSharp.Backends
             BinaryOp.FloorDivide or BinaryOp.Power or BinaryOp.FloatPower or BinaryOp.Fmod or
             BinaryOp.LeftShift or BinaryOp.RightShift or BinaryOp.Gcd or BinaryOp.Lcm or
             BinaryOp.ATan2 or BinaryOp.Hypot or BinaryOp.LogAddExp or BinaryOp.LogAddExp2 or
-            BinaryOp.NextAfter or BinaryOp.CopySign or BinaryOp.Heaviside;
+            BinaryOp.NextAfter or BinaryOp.CopySign or BinaryOp.Heaviside or BinaryOp.Ldexp;
 
         private static unsafe (DType Left, DType Right, DType Output, NDInnerLoopFunc Kernel) ResolveAdditionalIndexedBinary(
             NDArray left, NDArray right, BinaryOp operation)
         {
             string name = UfuncName(operation);
             DType a = left.dtype, b = right.dtype;
+            if (operation == BinaryOp.Ldexp)
+                return ResolveIndexedLdexp(a, b);
             if (a.Meta is VStringDTypeMeta || b.Meta is VStringDTypeMeta)
                 throw NDStringUfuncs.VStringNoLoop(name, [a.Meta, b.Meta]);
             if (a.kind is 'V' or 'S' or 'U' || b.kind is 'V' or 'S' or 'U')

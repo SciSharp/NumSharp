@@ -31,7 +31,7 @@ namespace NumSharp.Backends
             s_deltaSubtractOverflow = false;
             try
             {
-                RunOrderedReduction(fold, iterator, mask, skip, new NumPyReduceIterator.Loop<long>(null, &SubtractTemporalRun));
+                RunOrderedReduction(fold, iterator, mask, skip, new NumPyReduceIterator.Loop<long, long>(null, &SubtractTemporalRun));
                 if (s_deltaSubtractOverflow)
                     throw new OverflowError(DeltaSubtractionOverflow);
                 return fold.Output;

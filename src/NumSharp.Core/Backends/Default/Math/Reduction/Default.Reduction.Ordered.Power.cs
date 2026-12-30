@@ -27,7 +27,7 @@ namespace NumSharp.Backends
                 if (iterator is null)
                     NDAxisIter.ExecuteSameType<T, IntegerPowerScan<T>>(fold.Input.Storage, fold.Output.Storage, fold.Axis);
                 else
-                    RunOrderedReduction(fold, iterator, mask, skip, new NumPyReduceIterator.Loop<T>(null, &IntegerPowerRun<T>));
+                    RunOrderedReduction(fold, iterator, mask, skip, new NumPyReduceIterator.Loop<T, T>(null, &IntegerPowerRun<T>));
                 if (s_negativePower)
                     throw new ValueError(NegativeIntegerPower);
                 return fold.Output;

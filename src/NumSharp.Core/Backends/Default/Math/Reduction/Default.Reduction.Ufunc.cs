@@ -82,13 +82,15 @@ namespace NumSharp.Backends
         }
 
         private unsafe long InitializeReduction(NDArray result, NDArray input, bool[] flags, bool keepdims,
-            NPTypeCode loop, byte* seed)
+            NPTypeCode loop, byte* seed, bool observeLdexpCast = false)
         {
             if (seed != null)
             {
                 using NDArray initial = NewArray(loop, Shape.Scalar, false);
                 Buffer.MemoryCopy(seed, initial.Address, loop.SizeOf(), loop.SizeOf());
                 UnmanagedStorage.Copyto(result, initial, NPY_CASTING.NPY_UNSAFE_CASTING);
+                if (observeLdexpCast)
+                    ReportLdexpCast(initial, result);
                 return 0;
             }
             if (result.size == 0)
@@ -100,6 +102,8 @@ namespace NumSharp.Backends
                 first[dim] = flags[dim] ? (keepdims ? new Slice(0, 1) : Slice.Index(0)) : Slice.All;
             using NDArray view = first.Length == 0 ? input.view() : input[first];
             UnmanagedStorage.Copyto(result, view, NPY_CASTING.NPY_UNSAFE_CASTING);
+            if (observeLdexpCast)
+                ReportLdexpCast(view, result);
             return result.size;
         }
 
@@ -141,7 +145,7 @@ namespace NumSharp.Backends
             ReductionArguments.CheckReduceAxis(input.ndim, axis);
 
             Complex64 seed = multiply ? new Complex64(1f, 0f) : default;
-            NumPyReduceIterator.Loop<Complex64> loop = multiply ? NumPyComplex64Loops.Multiply() : NumPyComplex64Loops.Add();
+            NumPyReduceIterator.Loop<Complex64, Complex64> loop = multiply ? NumPyComplex64Loops.Multiply() : NumPyComplex64Loops.Add();
             Complex64 result = loop.Reduce(seed, (Complex64*)input.Address + shape.offset,
                 vector ? shape.strides[0] : 1, input.size);
             NDArray output = NewFlatReductionResult(NPTypeCode.Complex64, input.ndim, keepdims);

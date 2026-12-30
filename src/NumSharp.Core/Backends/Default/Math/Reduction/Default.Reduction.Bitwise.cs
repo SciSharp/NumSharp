@@ -212,7 +212,7 @@ namespace NumSharp.Backends
         private unsafe NDArray ExecuteOrderedFold<T, TRule>(OrderedFold fold, NumPyReduceIterator iterator,
             NDArray mask, long skip, NDArray starts) where T : unmanaged where TRule : struct, ISequentialNanRule<T>
         {
-            NumPyReduceIterator.Loop<T> loop = NumPyMinMaxLoops.Seq<T, TRule>();
+            NumPyReduceIterator.Loop<T, T> loop = NumPyMinMaxLoops.Seq<T, TRule>();
             if (starts is not null)
                 return RunReduceAt(fold.Input, starts, fold.Axis, fold.Loop, fold.Output, loop.Reduce);
             if (iterator is null)
@@ -237,8 +237,9 @@ namespace NumSharp.Backends
             return RunOrderedReduction(fold, iterator, mask, skip, loop);
         }
 
-        private static unsafe NDArray RunOrderedReduction<T>(OrderedFold fold, NumPyReduceIterator iterator, NDArray mask, long skip,
-            NumPyReduceIterator.Loop<T> loop) where T : unmanaged
+        private static unsafe NDArray RunOrderedReduction<TOut, TIn>(OrderedFold fold, NumPyReduceIterator iterator, NDArray mask,
+            long skip, NumPyReduceIterator.Loop<TOut, TIn> loop, NumPyReduceIterator.ObserveTransfer observeOut = null)
+            where TOut : unmanaged where TIn : unmanaged
         {
             NDArray output = fold.Output;
             NDArray input = fold.Input;
@@ -247,7 +248,7 @@ namespace NumSharp.Backends
             byte* m = mask is null ? null : (byte*)mask.Address + mask.Shape.offset;
             if (NDStringUfuncs.IsText(input) || NDStringUfuncs.IsText(output))
             {
-                NDTextNumericReduction.Transfers casts = new(input, output, fold.Loop);
+                NDTextNumericReduction.Transfers casts = new(input, output, fold.Loop, fold.Operand);
                 iterator.Run(o, output.dtypesize, casts.OutToLoop, casts.LoopToOut, x, input.dtypesize, casts.InToLoop,
                     skip, loop, m);
             }
@@ -259,7 +260,7 @@ namespace NumSharp.Backends
             }
             else
             {
-                iterator.Run(o, output.typecode, x, input.typecode, m, fold.Loop.typecode, skip, loop);
+                iterator.Run(o, output.typecode, x, input.typecode, m, fold.Loop.typecode, fold.Operand.typecode, skip, loop, observeOut);
             }
             return output;
         }

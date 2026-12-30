@@ -7,5 +7,8 @@ namespace NumSharp.Tests.Fuzz
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void UfuncOrderedFolds() => RunCorpus("ufunc_ordered_folds.jsonl");
+
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void LdexpProtocol() => RunCorpus("ldexp_protocol.jsonl");
     }
 }

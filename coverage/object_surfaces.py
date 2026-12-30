@@ -648,6 +648,8 @@ def ufunc_method_rejection(ufunc: Any, method: str) -> str | None:
         return None
     if ufunc.signature is not None:
         return "NumPy rejects this method for generalized ufuncs with a core signature."
+    if ufunc.__name__ == "ldexp" and method in {"accumulate", "reduceat"}:
+        return "NumPy requires matching loop dtypes for this method; ldexp always uses a floating mantissa and an integer exponent."
     if method != "at" and ufunc.nin != 2:
         return "NumPy requires a binary ufunc for this method."
     if method != "outer" and ufunc.nout != 1:

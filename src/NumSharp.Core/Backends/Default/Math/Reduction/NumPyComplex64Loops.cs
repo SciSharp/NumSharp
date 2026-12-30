@@ -11,11 +11,11 @@ namespace NumSharp.Backends
         private const int Lanes = 4;
         private const int PairwiseBlock = 64;
 
-        internal static NumPyReduceIterator.Loop<Complex64> Add() => new(&AddReduce, &AddBinary);
+        internal static NumPyReduceIterator.Loop<Complex64, Complex64> Add() => new(&AddReduce, &AddBinary);
 
-        internal static NumPyReduceIterator.Loop<Complex64> Multiply() => new(&MultiplyReduce, &MultiplyBinary);
+        internal static NumPyReduceIterator.Loop<Complex64, Complex64> Multiply() => new(&MultiplyReduce, &MultiplyBinary);
 
-        internal static NumPyReduceIterator.Loop<Complex64> Extremum(MinMaxOp op)
+        internal static NumPyReduceIterator.Loop<Complex64, Complex64> Extremum(MinMaxOp op)
             => op switch
             {
                 MinMaxOp.Max => NumPyMinMaxLoops.Seq<Complex64, Complex64MaxRule>(),

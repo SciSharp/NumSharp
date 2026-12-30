@@ -83,10 +83,21 @@ namespace NumSharp.Backends
             {
                 long skip = comparison ? InitializeComparisonReduction(result, array, flags, keepdims, seed) : IsTemporal(loop)
                     ? InitializeTemporalReduction(result, array, flags, keepdims, loop, fromFirst, fromFirst ? 0 : *(long*)seed)
-                    : InitializeReduction(result, array, flags, keepdims, loop.typecode, seed);
-                ExecuteResolvedFold(new OrderedFold(array, result, -1, loop, operand), name, comparison, iterator, where, skip, null);
+                    : InitializeReduction(result, array, flags, keepdims, loop.typecode, seed, observeLdexpCast: name == "ldexp");
+                OrderedFold fold = new(array, result, -1, loop, operand);
+                FloatingPointStatus status = FloatingPointStatus.None;
+                if (name == "ldexp")
+                    status = ExecuteLdexpReduction(fold, iterator, where, skip);
+                else
+                    ExecuteResolvedFold(fold, name, comparison, iterator, where, skip, null);
+                if (status != FloatingPointStatus.None)
+                    FloatingPointErrors.Active.Report("reduce", status);
                 if (writeback)
+                {
                     CopyOrderedResult(output, result, comparison);
+                    if (name == "ldexp")
+                        ReportLdexpCast(result, output);
+                }
                 return output ?? result.PyArray_Return();
             }
             catch
@@ -202,6 +213,17 @@ namespace NumSharp.Backends
             if (IsComparisonUfunc(name))
                 return operand = ResolveComparisonFoldLoop(input, dtype, output, name, method);
             DTypeMeta requested = dtype?.Meta;
+            if (name == "ldexp")
+            {
+                BinaryUfuncSignature ldexpSignature = new(requested, null, null, null);
+                BinaryUfuncLoop ldexp = ResolveLdexpDTypes(new UfuncDTypeOperand(output), new UfuncDTypeOperand(input),
+                    null, ldexpSignature, NPY_CASTING.NPY_UNSAFE_CASTING, reduction: true);
+                if (method != "reduce")
+                    throw new TypeError($"the resolved dtypes are not compatible with ldexp.{method}. " +
+                        $"Resolved ({ldexp.Left.ToString(true)}, {ldexp.Right.ToString(true)}, {ldexp.Output.ToString(true)})");
+                operand = ldexp.Right;
+                return ldexp.Left;
+            }
             if (requested is not null && requested.Kind is not ('i' or 'u') && name is "gcd" or "lcm")
                 throw new UFuncNoLoopError(name, 2, requested, input.Meta, requested);
             if (requested == DTypeRegistry.Bool && name == "subtract")

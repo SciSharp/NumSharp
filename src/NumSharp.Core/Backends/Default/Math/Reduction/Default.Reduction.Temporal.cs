@@ -127,7 +127,7 @@ namespace NumSharp.Backends
                 else if (loop.Accumulator.kind == 'M' && loop.Accumulator.DatetimeMetadata.Value.IsGeneric)
                     seed = PackTemporalInitial(0L, loop.Accumulator);
             }
-            NumPyReduceIterator.Loop<long> fold = GetTemporalFold(operation, loop.Accumulator.kind == 'M');
+            NumPyReduceIterator.Loop<long, long> fold = GetTemporalFold(operation, loop.Accumulator.kind == 'M');
             if (array.ndim == 1 && flags[0] && !keepdims && output is null && where is null &&
                 array.Shape.IsContiguous && array.Storage.IsDataAligned && array.dtype.Equals(loop.Operand))
                 return ReduceTemporalVector(array, loop.Accumulator, fold, seedFromFirst, seed);
@@ -171,7 +171,7 @@ namespace NumSharp.Backends
         }
 
         [NDAnchored]
-        private unsafe NDArray ReduceTemporalVector(NDArray array, DType loop, NumPyReduceIterator.Loop<long> fold,
+        private unsafe NDArray ReduceTemporalVector(NDArray array, DType loop, NumPyReduceIterator.Loop<long, long> fold,
             bool seedFromFirst, long seed)
         {
             long* ticks = (long*)array.Address + array.Shape.offset;
@@ -344,7 +344,7 @@ namespace NumSharp.Backends
                 &cast);
         }
 
-        private static unsafe NumPyReduceIterator.Loop<long> GetTemporalFold(BinaryOp operation, bool dateAccumulator = false)
+        private static unsafe NumPyReduceIterator.Loop<long, long> GetTemporalFold(BinaryOp operation, bool dateAccumulator = false)
             => operation switch
             {
                 BinaryOp.Add when dateAccumulator => new(null, &AddTemporalDateRun),

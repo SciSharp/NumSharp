@@ -56,6 +56,8 @@ namespace NumSharp.Backends
         {
             if (name is "matmul" or "matvec" or "vecdot" or "vecmat")
                 return ResolveProductUfuncDTypes(name, left, right, output, signature, casting, reduction);
+            if (name == "ldexp")
+                return ResolveLdexpDTypes(left, right, output, signature, casting, reduction);
             DType firstInput = left.Descriptor ?? right.Descriptor;
             bool logical = IsLogicalUfunc(name);
             bool comparison = IsComparisonUfunc(name);

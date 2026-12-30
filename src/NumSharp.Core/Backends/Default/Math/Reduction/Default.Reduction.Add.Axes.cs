@@ -225,29 +225,29 @@ namespace NumSharp.Backends
     {
         /// <summary>DOUBLE_add's two forms, and the several-rows form of the elementwise one.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<double> Double() => new(&DoubleReduce, &DoubleBinary, null, null, &DoubleBinaryRows);
+        internal static NumPyReduceIterator.Loop<double, double> Double() => new(&DoubleReduce, &DoubleBinary, null, null, &DoubleBinaryRows);
 
         /// <summary>FLOAT_add's two forms (float32 arithmetic), and the several-rows form of the elementwise one.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<float> Single() => new(&SingleReduce, &SingleBinary, null, null, &SingleBinaryRows);
+        internal static NumPyReduceIterator.Loop<float, float> Single() => new(&SingleReduce, &SingleBinary, null, null, &SingleBinaryRows);
 
         /// <summary>HALF_add's two forms over raw float16 bits (float32 arithmetic, narrowed back after each call).</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<ushort> Half() => new(&HalfReduce, &HalfBinary);
+        internal static NumPyReduceIterator.Loop<ushort, ushort> Half() => new(&HalfReduce, &HalfBinary);
 
         /// <summary>CDOUBLE_add's two forms (per part).</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<Complex> Complex() => new(&ComplexReduce, &ComplexBinary);
+        internal static NumPyReduceIterator.Loop<Complex, Complex> Complex() => new(&ComplexReduce, &ComplexBinary);
 
         /// <summary>NumSharp's decimal add (no NumPy dtype): sequential decimal sums.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<decimal> Decimal() => new(&DecimalReduce, &DecimalBinary);
+        internal static NumPyReduceIterator.Loop<decimal, decimal> Decimal() => new(&DecimalReduce, &DecimalBinary);
 
         /// <summary>LONG_add's two forms (int64, wrapping as C's integer add): the intp loop of
         ///     <c>np.count_nonzero</c>'s <c>a_bool.sum(axis=tuple, dtype=intp)</c>. Integer addition is associative, so the
         ///     iterator's call schedule never changes the result, only the layout it allocates.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<long> Int64() => new(&Int64Reduce, &Int64Binary);
+        internal static NumPyReduceIterator.Loop<long, long> Int64() => new(&Int64Reduce, &Int64Binary);
 
         /// <summary>LONG_add's reduce form: <c>*acc += x[i]</c> over the run, in order, wrapping on overflow.</summary>
         /// <param name="acc">The out's running value.</param>

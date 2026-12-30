@@ -20,6 +20,7 @@ namespace NumSharp.Tests.Fuzz
             using IDisposable errors = p.ContainsKey("err") ? np.errstate(all: SurfStr(p, "err")) : null;
             return op switch
             {
+                "ufunc.ldexp.reduce" => np.ufunc.ldexp.reduce(operands[0], axis, dtype, output, keepdims, initial, mask),
                 "ufunc.subtract.reduce" => np.ufunc.subtract.reduce(operands[0], axis, dtype, output, keepdims, initial, mask),
                 "ufunc.true_divide.reduce" => np.ufunc.true_divide.reduce(operands[0], axis, dtype, output, keepdims, initial, mask),
                 "ufunc.floor_divide.reduce" => np.ufunc.floor_divide.reduce(operands[0], axis, dtype, output, keepdims, initial, mask),

@@ -390,13 +390,13 @@ namespace NumSharp.Backends
         /// <summary>The add loop (<c>@TYPE@_add</c>): all five call forms.</summary>
         /// <typeparam name="T">The integer type.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Add<T>() where T : unmanaged, IBinaryInteger<T>
+        internal static NumPyReduceIterator.Loop<T, T> Add<T>() where T : unmanaged, IBinaryInteger<T>
             => new(&AddReduce<T>, &AddBinary<T>, &AddMaskedReduce<T>, &AddMaskedBinary<T>, &AddBinaryRows<T>);
 
         /// <summary>The multiply loop (<c>@TYPE@_multiply</c>): all five call forms.</summary>
         /// <typeparam name="T">The integer type.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Multiply<T>() where T : unmanaged, IBinaryInteger<T>
+        internal static NumPyReduceIterator.Loop<T, T> Multiply<T>() where T : unmanaged, IBinaryInteger<T>
             => new(&MulReduce<T>, &MulBinary<T>, &MulMaskedReduce<T>, &MulMaskedBinary<T>, &MulBinaryRows<T>);
 
         /// <summary>The add reduce form: the running value plus every element of the run (wrapping).</summary>
@@ -593,21 +593,21 @@ namespace NumSharp.Backends
         /// <summary>FLOAT_multiply / DOUBLE_multiply: the sequential reduce form and the elementwise form.</summary>
         /// <typeparam name="T"><see cref="float"/> or <see cref="double"/>.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Float<T>() where T : unmanaged, IFloatingPointIeee754<T>
+        internal static NumPyReduceIterator.Loop<T, T> Float<T>() where T : unmanaged, IFloatingPointIeee754<T>
             => new(&FloatReduce<T>, &FloatBinary<T>);
 
         /// <summary>HALF_multiply over raw float16 bits: float32 arithmetic, the running value narrowed once per call.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<ushort> Half() => new(&HalfReduce, &HalfBinary);
+        internal static NumPyReduceIterator.Loop<ushort, ushort> Half() => new(&HalfReduce, &HalfBinary);
 
         /// <summary>CDOUBLE_multiply: MSVC's contracted loop_scalar for the reduce form, simd_cmul for the elementwise
         ///     form.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<Complex> Complex() => new(&ComplexReduce, &ComplexBinary);
+        internal static NumPyReduceIterator.Loop<Complex, Complex> Complex() => new(&ComplexReduce, &ComplexBinary);
 
         /// <summary>NumSharp's decimal multiply (no NumPy dtype): sequential decimal products.</summary>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<decimal> Decimal() => new(&DecimalReduce, &DecimalBinary);
+        internal static NumPyReduceIterator.Loop<decimal, decimal> Decimal() => new(&DecimalReduce, &DecimalBinary);
 
         /// <summary>
         ///     FLOAT / DOUBLE_multiply's reduce form for a caller outside the iterator (the exact float product kernels,

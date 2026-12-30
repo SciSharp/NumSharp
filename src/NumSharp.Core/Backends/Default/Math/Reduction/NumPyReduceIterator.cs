@@ -477,16 +477,17 @@ namespace NumSharp.Backends
         ///     One inner-loop call's element work: the NumPy loop's IS_BINARY_REDUCE form (<paramref name="reduce"/>, the out
         ///     stride is 0) or its elementwise form (<paramref name="binary"/>), both handed exact NumPy rules by the caller.
         /// </summary>
-        /// <typeparam name="T">The loop dtype's element type.</typeparam>
-        internal readonly struct Loop<T> where T : unmanaged
+        /// <typeparam name="TOut">The accumulator type.</typeparam>
+        /// <typeparam name="TIn">The input type.</typeparam>
+        internal readonly struct Loop<TOut, TIn> where TOut : unmanaged where TIn : unmanaged
         {
             /// <summary>The reduce form: the out's running value, a run of input elements at a stride, their count → the
             ///     out's new value.</summary>
-            internal readonly delegate*<T, T*, long, long, T> Reduce;
+            internal readonly delegate*<TOut, TIn*, long, long, TOut> Reduce;
 
             /// <summary>The elementwise form: <c>o[i] = op(o[i], x[i])</c> over a run (out pointer and stride, input pointer
             ///     and stride, count).</summary>
-            internal readonly delegate*<T*, long, T*, long, long, void> Binary;
+            internal readonly delegate*<TOut*, long, TIn*, long, long, void> Binary;
 
             /// <summary>
             ///     The reduce form over a MASKED call in one piece (the out's running value, the input pointer and stride, the
@@ -496,11 +497,11 @@ namespace NumSharp.Backends
             ///     result does depend on the cuts (the float SIMD loops) must make NumPy's per-run calls itself, only faster
             ///     (a cheaper run scan, work moved off the out's dependency chain).
             /// </summary>
-            internal readonly delegate*<T, T*, long, byte*, long, long, T> MaskedReduce;
+            internal readonly delegate*<TOut, TIn*, long, byte*, long, long, TOut> MaskedReduce;
 
             /// <summary>The elementwise form over a masked call in one piece (<c>o[i] = op(o[i], x[i])</c> where
             ///     <c>m[i]</c>), or <c>null</c> — the same rule as <see cref="MaskedReduce"/>.</summary>
-            internal readonly delegate*<T*, long, T*, long, byte*, long, long, void> MaskedBinary;
+            internal readonly delegate*<TOut*, long, TIn*, long, byte*, long, long, void> MaskedBinary;
 
             /// <summary>
             ///     The elementwise form over several CONSECUTIVE calls into the same out (the reduce double loop's rows when
@@ -510,12 +511,12 @@ namespace NumSharp.Backends
             ///     per-row calls would apply (the same op per row position, rows in order); the form only saves the out's
             ///     load and store per row and the call per row.
             /// </summary>
-            internal readonly delegate*<T*, long, T*, long, long, long, long, void> BinaryRows;
+            internal readonly delegate*<TOut*, long, TIn*, long, long, long, long, void> BinaryRows;
 
             /// <summary>Wraps the two unmasked forms (masked calls are cut into runs).</summary>
             /// <param name="reduce">The reduce form.</param>
             /// <param name="binary">The elementwise form.</param>
-            internal Loop(delegate*<T, T*, long, long, T> reduce, delegate*<T*, long, T*, long, long, void> binary)
+            internal Loop(delegate*<TOut, TIn*, long, long, TOut> reduce, delegate*<TOut*, long, TIn*, long, long, void> binary)
             {
                 Reduce = reduce;
                 Binary = binary;
@@ -529,8 +530,8 @@ namespace NumSharp.Backends
             /// <param name="binary">The elementwise form.</param>
             /// <param name="maskedReduce">The masked reduce form (see <see cref="MaskedReduce"/> for when it is exact).</param>
             /// <param name="maskedBinary">The masked elementwise form.</param>
-            internal Loop(delegate*<T, T*, long, long, T> reduce, delegate*<T*, long, T*, long, long, void> binary,
-                delegate*<T, T*, long, byte*, long, long, T> maskedReduce, delegate*<T*, long, T*, long, byte*, long, long, void> maskedBinary)
+            internal Loop(delegate*<TOut, TIn*, long, long, TOut> reduce, delegate*<TOut*, long, TIn*, long, long, void> binary,
+                delegate*<TOut, TIn*, long, byte*, long, long, TOut> maskedReduce, delegate*<TOut*, long, TIn*, long, byte*, long, long, void> maskedBinary)
             {
                 Reduce = reduce;
                 Binary = binary;
@@ -545,9 +546,9 @@ namespace NumSharp.Backends
             /// <param name="maskedReduce">The masked reduce form (see <see cref="MaskedReduce"/> for when it is exact).</param>
             /// <param name="maskedBinary">The masked elementwise form.</param>
             /// <param name="binaryRows">The several-rows elementwise form (see <see cref="BinaryRows"/>).</param>
-            internal Loop(delegate*<T, T*, long, long, T> reduce, delegate*<T*, long, T*, long, long, void> binary,
-                delegate*<T, T*, long, byte*, long, long, T> maskedReduce, delegate*<T*, long, T*, long, byte*, long, long, void> maskedBinary,
-                delegate*<T*, long, T*, long, long, long, long, void> binaryRows)
+            internal Loop(delegate*<TOut, TIn*, long, long, TOut> reduce, delegate*<TOut*, long, TIn*, long, long, void> binary,
+                delegate*<TOut, TIn*, long, byte*, long, long, TOut> maskedReduce, delegate*<TOut*, long, TIn*, long, byte*, long, long, void> maskedBinary,
+                delegate*<TOut*, long, TIn*, long, long, long, long, void> binaryRows)
             {
                 Reduce = reduce;
                 Binary = binary;
@@ -586,13 +587,18 @@ namespace NumSharp.Backends
         /// <param name="loop">The loop's two forms.</param>
         /// <exception cref="NotSupportedException">A cast pair has no conversion (cannot happen for the 15 dtypes).</exception>
         internal void Run<T>(byte* outBase, NPTypeCode outType, byte* inBase, NPTypeCode inType, byte* maskBase,
-            NPTypeCode loopType, long skipFirst, in Loop<T> loop) where T : unmanaged
+            NPTypeCode loopType, long skipFirst, in Loop<T, T> loop) where T : unmanaged
+            => Run(outBase, outType, inBase, inType, maskBase, loopType, loopType, skipFirst, loop);
+
+        internal void Run<TOut, TIn>(byte* outBase, NPTypeCode outType, byte* inBase, NPTypeCode inType, byte* maskBase,
+            NPTypeCode loopOutType, NPTypeCode loopInType, long skipFirst, in Loop<TOut, TIn> loop, ObserveTransfer observeOut = null)
+            where TOut : unmanaged where TIn : unmanaged
         {
             if (IterSize == 0)
                 return;
-            var toLoopIn = Buffered[OpIn] ? new Conversion(inType, loopType) : null;
-            var toLoopOut = Buffered[OpOut] ? new Conversion(outType, loopType) : null;
-            var fromLoopOut = Buffered[OpOut] ? new Conversion(loopType, outType) : null;
+            Conversion toLoopIn = Buffered[OpIn] ? new Conversion(inType, loopInType) : null;
+            Conversion toLoopOut = Buffered[OpOut] ? new Conversion(outType, loopOutType) : null;
+            Conversion fromLoopOut = Buffered[OpOut] ? new Conversion(loopOutType, outType, observeOut) : null;
             RunCore(outBase, outType.SizeOf(), toLoopOut, fromLoopOut, inBase, inType.SizeOf(), toLoopIn, maskBase, skipFirst, loop);
         }
 
@@ -607,15 +613,18 @@ namespace NumSharp.Backends
         /// <param name="n">The element count.</param>
         internal delegate void Transfer(byte* src, long srcStrideBytes, byte* dst, long dstStrideBytes, long n);
 
+        internal delegate void ObserveTransfer(byte* src, long srcStrideBytes, long n);
+
         /// <summary>
-        ///     <see cref="Run{T}(byte*, NPTypeCode, byte*, NPTypeCode, byte*, NPTypeCode, long, in Loop{T})"/> for operands whose
+        ///     Variant of <c>Run</c> for operands whose
         ///     buffer copies the caller converts - a text out or input of a numeric loop (NumPy's buffered casts between
         ///     <c>S</c> / <c>U</c> / <c>StringDType</c> and numbers: a parse into the loop dtype, a <c>str()</c> back), which no
         ///     <see cref="NPTypeCode"/> cast kernel performs. The schedule is the same: the out is read into its buffer at each
         ///     fill's start and written back at its end, so a text out round-trips the running value through its text at every
         ///     fill, exactly as NumPy's iterator does.
         /// </summary>
-        /// <typeparam name="T">The loop dtype's element type.</typeparam>
+        /// <typeparam name="TOut">The accumulator type.</typeparam>
+        /// <typeparam name="TIn">The input type.</typeparam>
         /// <param name="outBase">The out array's logical element 0.</param>
         /// <param name="outItemSize">The out array's element size in bytes (a text out's itemsize, 16 for a <c>StringDType</c>
         ///     cell).</param>
@@ -629,20 +638,20 @@ namespace NumSharp.Backends
         /// <exception cref="ArgumentNullException">A buffered operand's conversion is null.</exception>
         /// <exception cref="Exception">Whatever a conversion raises (a text that does not parse into the loop dtype), at the
         ///     fill NumPy's iterator raises it in; the fills before it are written back already.</exception>
-        internal void Run<T>(byte* outBase, int outItemSize, Transfer outToLoop, Transfer loopToOut, byte* inBase, int inItemSize,
-            Transfer inToLoop, long skipFirst, in Loop<T> loop, byte* maskBase = null) where T : unmanaged
+        internal void Run<TOut, TIn>(byte* outBase, int outItemSize, Transfer outToLoop, Transfer loopToOut, byte* inBase,
+            int inItemSize, Transfer inToLoop, long skipFirst, in Loop<TOut, TIn> loop, byte* maskBase = null)
+            where TOut : unmanaged where TIn : unmanaged
         {
             if (IterSize == 0)
                 return;
-            int tSz = Unsafe.SizeOf<T>();
             var toLoopIn = Buffered[OpIn]
-                ? new Conversion(inToLoop ?? throw new ArgumentNullException(nameof(inToLoop)), inItemSize, tSz)
+                ? new Conversion(inToLoop ?? throw new ArgumentNullException(nameof(inToLoop)), inItemSize, sizeof(TIn))
                 : null;
             var toLoopOut = Buffered[OpOut]
-                ? new Conversion(outToLoop ?? throw new ArgumentNullException(nameof(outToLoop)), outItemSize, tSz)
+                ? new Conversion(outToLoop ?? throw new ArgumentNullException(nameof(outToLoop)), outItemSize, sizeof(TOut))
                 : null;
             var fromLoopOut = Buffered[OpOut]
-                ? new Conversion(loopToOut ?? throw new ArgumentNullException(nameof(loopToOut)), tSz, outItemSize)
+                ? new Conversion(loopToOut ?? throw new ArgumentNullException(nameof(loopToOut)), sizeof(TOut), outItemSize)
                 : null;
             RunCore(outBase, outItemSize, toLoopOut, fromLoopOut, inBase, inItemSize, toLoopIn, maskBase, skipFirst, loop);
         }
@@ -651,7 +660,8 @@ namespace NumSharp.Backends
         ///     The walk shared by both <c>Run</c> overloads: the fills, the buffer copies through the given conversions, the
         ///     reduce double loop, the first-visit skip and the masked runs.
         /// </summary>
-        /// <typeparam name="T">The loop dtype's element type.</typeparam>
+        /// <typeparam name="TOut">The accumulator type.</typeparam>
+        /// <typeparam name="TIn">The input type.</typeparam>
         /// <param name="outBase">The out array's logical element 0.</param>
         /// <param name="outSz">The out array's element size in bytes.</param>
         /// <param name="toLoopOut">The out to loop conversion, or null when the out is not buffered.</param>
@@ -663,25 +673,26 @@ namespace NumSharp.Backends
         /// <param name="skipFirst">NumPy's skip count.</param>
         /// <param name="loop">The loop's forms.</param>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private void RunCore<T>(byte* outBase, int outSz, Conversion toLoopOut, Conversion fromLoopOut, byte* inBase, int inSz,
-            Conversion toLoopIn, byte* maskBase, long skipFirst, in Loop<T> loop) where T : unmanaged
+        private void RunCore<TOut, TIn>(byte* outBase, int outSz, Conversion toLoopOut, Conversion fromLoopOut, byte* inBase, int inSz,
+            Conversion toLoopIn, byte* maskBase, long skipFirst, in Loop<TOut, TIn> loop) where TOut : unmanaged where TIn : unmanaged
         {
             int nd = NDim;
             long C = CoreSize;
-            int tSz = Unsafe.SizeOf<T>();
+            int loopOutSz = sizeof(TOut), loopInSz = sizeof(TIn);
             bool masked = NOp == 3;
 
             // Scratch per buffered operand, at most one fill (BufferSize elements); pooled, returned on every exit.
             long cap = Math.Max(BufferSize, 1);
-            T* inBuf = null, outBuf = null;
+            TIn* inBuf = null;
+            TOut* outBuf = null;
             byte* maskBuf = null;
-            long inBytes = cap * tSz, outBytes = cap * tSz, maskBytes = cap;
+            long inBytes = cap * loopInSz, outBytes = cap * loopOutSz, maskBytes = cap;
             try
             {
                 if (Buffered[OpIn])
-                    inBuf = (T*)SizeBucketedBufferPool.Take(inBytes);
+                    inBuf = (TIn*)SizeBucketedBufferPool.Take(inBytes);
                 if (Buffered[OpOut])
-                    outBuf = (T*)SizeBucketedBufferPool.Take(outBytes);
+                    outBuf = (TOut*)SizeBucketedBufferPool.Take(outBytes);
                 if (masked && Buffered[OpMask])
                     maskBuf = (byte*)SizeBucketedBufferPool.Take(maskBytes);
 
@@ -727,7 +738,7 @@ namespace NumSharp.Backends
 
                     // Fill the buffers of the read operands (the out is READWRITE: it is read too).
                     if (inBuf != null)
-                        Gather(OpIn, coords, transfer, inBase + offIn * inSz, inSz, (byte*)inBuf, tSz, toLoopIn);
+                        Gather(OpIn, coords, transfer, inBase + offIn * inSz, inSz, (byte*)inBuf, loopInSz, toLoopIn);
                     if (maskBuf != null)
                         Gather(OpMask, coords, transfer, maskBase + offMask, 1, maskBuf, 1, copyMask);
                     if (outBuf != null)
@@ -737,7 +748,7 @@ namespace NumSharp.Backends
                         {
                             outReusable = transfer == BufferSize
                                           || (transfer >= C && IsReduceOp[OpOut] && Strides[OpOut][OuterDim] == 0);
-                            Gather(OpOut, coords, transfer, outBase + offOut * outSz, outSz, (byte*)outBuf, tSz, toLoopOut);
+                            Gather(OpOut, coords, transfer, outBase + offOut * outSz, outSz, (byte*)outBuf, loopOutSz, toLoopOut);
                         }
                     }
 
@@ -749,8 +760,8 @@ namespace NumSharp.Backends
                                     && InnerStride[OpOut] != 0 && ReduceOuterStride[OpOut] == 0;
                     for (long q = 0; q < reduceOuterSize; q++)
                     {
-                        T* o = outBuf != null ? outBuf + q * ReduceOuterStride[OpOut] : (T*)(outBase + (offOut + q * ReduceOuterStride[OpOut]) * outSz);
-                        T* x = inBuf != null ? inBuf + q * ReduceOuterStride[OpIn] : (T*)(inBase + (offIn + q * ReduceOuterStride[OpIn]) * inSz);
+                        TOut* o = outBuf != null ? outBuf + q * ReduceOuterStride[OpOut] : (TOut*)(outBase + (offOut + q * ReduceOuterStride[OpOut]) * outSz);
+                        TIn* x = inBuf != null ? inBuf + q * ReduceOuterStride[OpIn] : (TIn*)(inBase + (offIn + q * ReduceOuterStride[OpIn]) * inSz);
                         byte* m = !masked ? null : maskBuf != null ? maskBuf + q * ReduceOuterStride[OpMask] : maskBase + offMask + q * ReduceOuterStride[OpMask];
                         long count = callSize;
                         long os = InnerStride[OpOut], xsI = InnerStride[OpIn];
@@ -787,7 +798,7 @@ namespace NumSharp.Backends
 
                     // npyiter_copy_from_buffers: the out's buffer goes back, cast to the out's dtype.
                     if (outBuf != null)
-                        Scatter(OpOut, coords, transfer, outBase + offOut * outSz, outSz, (byte*)outBuf, tSz, fromLoopOut);
+                        Scatter(OpOut, coords, transfer, outBase + offOut * outSz, outSz, (byte*)outBuf, loopOutSz, fromLoopOut);
 
                     iterIndex += transfer;
                 }
@@ -824,7 +835,8 @@ namespace NumSharp.Backends
         ///     One unmasked call: the reduce form when the out does not move (NumPy's IS_BINARY_REDUCE), else the elementwise
         ///     form.
         /// </summary>
-        /// <typeparam name="T">The loop element type.</typeparam>
+        /// <typeparam name="TOut">The accumulator type.</typeparam>
+        /// <typeparam name="TIn">The input type.</typeparam>
         /// <param name="loop">The loop.</param>
         /// <param name="o">The call's first out element.</param>
         /// <param name="os">The out's stride in the call.</param>
@@ -832,7 +844,7 @@ namespace NumSharp.Backends
         /// <param name="xs">The input's stride in the call.</param>
         /// <param name="n">The element count (&gt;= 1).</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void Call<T>(in Loop<T> loop, T* o, long os, T* x, long xs, long n, ref OverflowError failure) where T : unmanaged
+        private static void Call<TOut, TIn>(in Loop<TOut, TIn> loop, TOut* o, long os, TIn* x, long xs, long n, ref OverflowError failure) where TOut : unmanaged where TIn : unmanaged
         {
             if (loop.Reduce == null)
                 CallInPlace(loop, o, os, x, xs, n, ref failure);
@@ -842,8 +854,8 @@ namespace NumSharp.Backends
                 loop.Binary(o, os, x, xs, n);
         }
 
-        private static void CallInPlace<T>(in Loop<T> loop, T* o, long os, T* x, long xs, long n,
-            ref OverflowError failure) where T : unmanaged
+        private static void CallInPlace<TOut, TIn>(in Loop<TOut, TIn> loop, TOut* o, long os, TIn* x, long xs, long n,
+            ref OverflowError failure) where TOut : unmanaged where TIn : unmanaged
         {
             try
             {
@@ -861,7 +873,8 @@ namespace NumSharp.Backends
         ///     One masked call — <c>generic_masked_strided_loop</c>: the call is cut into runs of selected elements (a nonzero
         ///     mask byte), and every run is its own unmasked call with all pointers advanced to it.
         /// </summary>
-        /// <typeparam name="T">The loop element type.</typeparam>
+        /// <typeparam name="TOut">The accumulator type.</typeparam>
+        /// <typeparam name="TIn">The input type.</typeparam>
         /// <param name="loop">The loop.</param>
         /// <param name="o">The call's first out element.</param>
         /// <param name="os">The out's stride.</param>
@@ -870,8 +883,8 @@ namespace NumSharp.Backends
         /// <param name="m">The call's first mask byte.</param>
         /// <param name="ms">The mask's stride (bytes; 0 for a mask broadcast along the call).</param>
         /// <param name="n">The element count.</param>
-        private static void CallMasked<T>(in Loop<T> loop, T* o, long os, T* x, long xs, byte* m, long ms, long n,
-            ref OverflowError failure) where T : unmanaged
+        private static void CallMasked<TOut, TIn>(in Loop<TOut, TIn> loop, TOut* o, long os, TIn* x, long xs, byte* m, long ms, long n,
+            ref OverflowError failure) where TOut : unmanaged where TIn : unmanaged
         {
             if (ms == 0)
             {
@@ -1121,6 +1134,7 @@ namespace NumSharp.Backends
 
             /// <summary>The caller's conversion (a text operand), or null for the dtype kernels above.</summary>
             private readonly Transfer _custom;
+            private readonly ObserveTransfer _observe;
 
             /// <summary>Wraps a caller's conversion: every run, contiguous or not, goes through it.</summary>
             /// <param name="custom">The conversion.</param>
@@ -1136,11 +1150,13 @@ namespace NumSharp.Backends
             /// <summary>Picks the kernels for one direction.</summary>
             /// <param name="from">Source dtype.</param>
             /// <param name="to">Destination dtype.</param>
-            internal Conversion(NPTypeCode from, NPTypeCode to)
+            /// <param name="observe">Optional observation of the values actually cast (for floating-point status).</param>
+            internal Conversion(NPTypeCode from, NPTypeCode to, ObserveTransfer observe = null)
             {
                 _same = from == to;
                 _srcSize = from.SizeOf();
                 _dstSize = to.SizeOf();
+                _observe = observe;
                 _contig = _same ? null : DirectILKernelGenerator.TryGetCastKernel(from, to);
                 _strided = DirectILKernelGenerator.TryGetInnerCastKernel(from, to) ?? ((s, ss, d, ds, n) =>
                 {
@@ -1158,6 +1174,7 @@ namespace NumSharp.Backends
             /// <param name="n">The element count.</param>
             internal void Run(byte* src, long srcStrideBytes, byte* dst, long dstStrideBytes, long n)
             {
+                _observe?.Invoke(src, srcStrideBytes, n);
                 // A caller's conversion takes every run as it is (it walks its own strides).
                 if (_custom is not null)
                 {

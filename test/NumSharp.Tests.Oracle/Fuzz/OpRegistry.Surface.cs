@@ -119,10 +119,12 @@ namespace NumSharp.Tests.Fuzz
                 case "ufunc.nextafter.outer":
                 case "ufunc.copysign.outer":
                 case "ufunc.heaviside.outer":
+                case "ufunc.ldexp.outer":
                 {
                     DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
                     NDArray output = p.ContainsKey("out") ? ops[2] : null;
                     NDArray where = p.ContainsKey("mask") ? ops[^1] : null;
+                    using IDisposable errors = p.ContainsKey("err") ? np.errstate(all: SurfStr(p, "err")) : null;
                     return op switch
                     {
                         "ufunc.add.outer" => np.ufunc.add.outer(ops[0], ops[1], output, where, dtype),
@@ -161,6 +163,7 @@ namespace NumSharp.Tests.Fuzz
                         "ufunc.nextafter.outer" => np.ufunc.nextafter.outer(ops[0], ops[1], output, where, dtype),
                         "ufunc.copysign.outer" => np.ufunc.copysign.outer(ops[0], ops[1], output, where, dtype),
                         "ufunc.heaviside.outer" => np.ufunc.heaviside.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.ldexp.outer" => np.ufunc.ldexp.outer(ops[0], ops[1], output, where, dtype),
                         _ => throw new InvalidOperationException($"Unregistered ufunc outer operation '{op}'.")
                     };
                 }
@@ -218,6 +221,7 @@ namespace NumSharp.Tests.Fuzz
                 case "ufunc.nextafter.reduceat":
                 case "ufunc.copysign.reduceat":
                 case "ufunc.heaviside.reduceat":
+                case "ufunc.ldexp.reduce":
                     return ApplyOrderedFold(op, p, ops);
                 case "ufunc.equal.reduce":
                 case "ufunc.not_equal.reduce":

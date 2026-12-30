@@ -58,58 +58,21 @@ namespace NumSharp.Backends
             ValidateProductInput(name, first, descriptor, signature.Left, casting, 0);
             ValidateProductInput(name, right, descriptor, signature.Right, casting, 1);
             DType destination = reduction ? left.Descriptor : output;
-            if (destination is not null && !CanCastProductDescriptor(descriptor, destination, casting))
+            if (destination is not null && !CanCastResolvedDescriptor(descriptor, destination, casting))
                 throw new UFuncOutputCastingError(name, 1, DTypeCasting.CastingToString(casting), descriptor, destination, 2);
             return loop;
         }
 
         private static bool CanSelectProductInput(UfuncDTypeOperand input, DType loop)
             => CanAdoptUfuncWeakScalar(input.Weak, loop) ||
-                CanCastProductDescriptor(input.Descriptor, loop, NPY_CASTING.NPY_SAFE_CASTING);
+                CanCastResolvedDescriptor(input.Descriptor, loop, NPY_CASTING.NPY_SAFE_CASTING);
 
         private static void ValidateProductInput(string name, UfuncDTypeOperand input, DType loop, DTypeMeta signature,
             NPY_CASTING casting, int index)
         {
-            DType actual = input.Descriptor;
-            if (input.Weak is { } weak)
-            {
-                DTypeMeta scalarClass = signature ?? weak.common_dtype(loop.Meta) ?? loop.Meta.common_dtype(weak);
-                if (scalarClass is not null)
-                    actual = scalarClass.default_descr();
-            }
-            if (!CanCastProductDescriptor(actual, loop, casting))
+            DType actual = ResolvedActualScalarDescriptor(input, loop, signature);
+            if (!CanCastResolvedDescriptor(actual, loop, casting))
                 throw new UFuncInputCastingError(name, 2, DTypeCasting.CastingToString(casting), actual, loop, index);
-        }
-
-        // resolve_dtypes only checks castability. In particular, no bytes from a void
-        // operand need to be interpreted or passed to a product kernel here.
-        private static bool CanCastProductDescriptor(DType from, DType to, NPY_CASTING casting)
-        {
-            if (from.Meta is VoidDTypeMeta)
-            {
-                if (casting != NPY_CASTING.NPY_UNSAFE_CASTING)
-                    return false;
-                if (from.RecordLayout is { } record)
-                    return record.Ordered.Length == 1 && CanCastProductDescriptor(record.Ordered[0].DType, to, casting);
-                return from.SubarrayLayout is not { } subarray || CanCastProductDescriptor(subarray.BaseType, to, casting);
-            }
-            if (to.Meta is VoidDTypeMeta)
-            {
-                if (to.RecordLayout is { } record)
-                {
-                    if (casting != NPY_CASTING.NPY_UNSAFE_CASTING)
-                        return false;
-                    foreach (StructuredDTypeLayout.Field field in record.Ordered)
-                        if (!CanCastProductDescriptor(from, field.DType, casting))
-                            return false;
-                    return true;
-                }
-                if (to.SubarrayLayout is { } subarray)
-                    return casting >= NPY_CASTING.NPY_SAFE_CASTING && CanCastProductDescriptor(from, subarray.BaseType, casting);
-                return casting == NPY_CASTING.NPY_UNSAFE_CASTING || casting >= NPY_CASTING.NPY_SAFE_CASTING &&
-                    (to.itemsize == 0 || to.itemsize >= from.itemsize);
-            }
-            return DTypeCasting.CanCastTypeTo(from, to, casting);
         }
     }
 }

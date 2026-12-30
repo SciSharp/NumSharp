@@ -66,7 +66,9 @@ namespace NumSharp.Backends.Kernels
         /// (divide-before-multiply; the product WRAPS the dtype on overflow, matching NumPy).</summary>
         Lcm,
         // Uses Power's numeric kernel with float_power's distinct loop resolution.
-        FloatPower
+        FloatPower,
+        /// <summary>Scales a floating mantissa by two raised to an integer exponent (np.ldexp).</summary>
+        Ldexp
     }
 
     /// <summary>

@@ -7,6 +7,65 @@ namespace NumSharp.Tests.Math
     public class UfuncOrderedFoldTests
     {
         [TestMethod]
+        public void LdexpRejectsUniformFoldMethodsAfterIndexValidation()
+        {
+            using NDArray input = np.array(new int[] { 1, 2, 3 });
+            TypeError accumulate = Assert.ThrowsExactly<TypeError>(() => np.ufunc.ldexp.accumulate(input));
+            Assert.AreEqual("the resolved dtypes are not compatible with ldexp.accumulate. Resolved (dtype('float64'), dtype('int32'), dtype('float64'))",
+                accumulate.Message);
+            TypeError reduceat = Assert.ThrowsExactly<TypeError>(() => np.ufunc.ldexp.reduceat(input, new int[] { 1 }));
+            Assert.AreEqual("the resolved dtypes are not compatible with ldexp.reduceat. Resolved (dtype('float64'), dtype('int32'), dtype('float64'))",
+                reduceat.Message);
+            IndexError bounds = Assert.ThrowsExactly<IndexError>(() => np.ufunc.ldexp.reduceat(input, new int[] { -1 }));
+            Assert.AreEqual("index -1 out-of-bounds in ldexp.reduceat [0, 3)", bounds.Message);
+        }
+
+        [TestMethod]
+        public void LdexpDiscardsAnOverlappingOutputWhenTheLoopRaises()
+        {
+            using NDArray input = np.array(new int[] { 1024, 2 });
+            using NDArray output = input["0:1"];
+            using NDArray scalar = output.reshape(Shape.Scalar);
+            using IDisposable policy = np.errstate(over: "raise");
+            FloatingPointError error = Assert.ThrowsExactly<FloatingPointError>(() => np.ufunc.ldexp.reduce(input, @out: scalar, initial: 1));
+            Assert.AreEqual("overflow encountered in reduce", error.Message);
+            Assert.AreEqual(1024, input.GetAtIndex<int>(0));
+
+            using NDArray mantissa = np.array(new double[] { 1, 2 });
+            using NDArray reversed = mantissa["::-1"];
+            using NDArray outer = reversed.reshape(2, 1);
+            using NDArray exponent = np.array(new int[] { 1024 });
+            Assert.AreEqual("overflow encountered in ldexp", Assert.ThrowsExactly<FloatingPointError>(
+                () => np.ufunc.ldexp.outer(mantissa, exponent, @out: outer)).Message);
+            CollectionAssert.AreEqual(new double[] { 1, 2 }, mantissa.ToArray<double>());
+        }
+
+        [TestMethod]
+        public void LdexpIdentifiesReductionInitializationAndOverlapWritebackCasts()
+        {
+            using NDArray input = np.array(new int[] { 1022, 0 });
+            using NDArray output = input["0:1"];
+            using NDArray scalar = output.reshape(Shape.Scalar);
+            using NDArray half = np.empty(Shape.Scalar, DType.Half);
+            using IDisposable policy = np.errstate(all: "raise");
+            Assert.AreEqual("invalid value encountered in cast", Assert.ThrowsExactly<FloatingPointError>(
+                () => np.ufunc.ldexp.reduce(input, @out: scalar, initial: 1)).Message);
+            Assert.AreEqual(int.MinValue, input.GetAtIndex<int>(0));
+            Assert.AreEqual("overflow encountered in cast", Assert.ThrowsExactly<FloatingPointError>(
+                () => np.ufunc.ldexp.reduce(input, dtype: DType.Single, @out: half, initial: 65536f)).Message);
+            Assert.IsTrue(Half.IsPositiveInfinity(half.GetAtIndex<Half>(0)));
+        }
+
+        [TestMethod]
+        public void LdexpRetainsTheExactLongDoubleLoopClass()
+        {
+            (DType left, DType right, DType output) = np.ufunc.ldexp.resolve_dtypes((np.dtype("g"), np.dtype("i"), null), casting: "no");
+            Assert.AreSame(DTypeRegistry.LongDouble, left.Meta);
+            Assert.AreSame(DTypeRegistry.CInt, right.Meta);
+            Assert.AreSame(DTypeRegistry.LongDouble, output.Meta);
+        }
+
+        [TestMethod]
         public void TemporalDivisionKeepsTheFloatingPrecisionOfTheDivisor()
         {
             DType delta = np.dtype("m8[D]");
