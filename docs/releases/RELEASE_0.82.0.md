@@ -12,9 +12,10 @@ With this update, NumSharp moves a giant leap towards stable and optimized paths
 - **NumPy 2.x API coverage** - 96.2% of the headline catalog (538 / 559). The dashboard counts availability, exact signatures and oracle coverage separately.
 - **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
 - **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
+- **Automatic differentiation** - for a real floating-point expression `x`, `NDExpr.Sum(x * x).Backward(x)[0]` gives `2 * x`. Build the derivative once with `NDExpr.Gradient` to reuse it as the input values change.
 - **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
 - **np.evaluate/NDExpr** - 265 overloads of `np` and `np.strings` build a formula when an operand is an `NDExpr`. Calls over arrays alone still compute immediately.
-- **1,177,500 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,402 test methods** (0.81.0 had 21,115).
+- **1,177,561 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,673 test methods** (0.81.0 had 21,115).
 
 #### Performance Improvements
 
@@ -85,7 +86,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 ### 📊 Dashboards & Docs
 
 - **[Supported Features Dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html)** - 538 / 559 headline APIs available (96.2%), 539 with oracle evidence, and 2,747 / 3,908 across the whole catalog (70.3%). The dashboard counts an extra overload as a signature difference. Adding `NDExpr` overloads to 143 previously exact matches brings the exact-signature count from 368 to 225.
-- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,177,500 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,402 test method declarations.
+- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,177,561 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,673 test method declarations.
 - **[Benchmark Dashboard](https://scisharp.github.io/NumSharp/docs/benchmarks-dashboard.html)** - benchmark evidence for 441 of 520 benchmarkable APIs, as in 0.81.0.
 - **[Documentation site](https://scisharp.github.io/NumSharp/)** - new pages and sections.
   - [Home page](https://scisharp.github.io/NumSharp/) - "Write NumPy in C#." over a NumPy / C# editor whose Pick / Crazier picker steps through real programs by topic, each pair printing the same bytes under NumPy and NumSharp, then the interactive integrations picture and a documentation map.
@@ -98,11 +99,16 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 ### ✨ New APIs & Modules
 - `np.evaluate` - 265 overloads of `np` and `np.strings` build a formula when an operand is an `NDExpr`. Calls over arrays alone still compute immediately.
   - `np.mean`, `np.std`, `np.var`, `np.average` and the other reductions accept the axes and keywords of their NumPy functions. `x - np.mean(x, axis: 1, keepdims: true)` subtracts each row's own mean.
-  - `np.cumsum`, `np.diff`, `np.take`, `np.percentile`, `np.quantile`, `np.trapezoid` and `np.unwrap` can feed the rest of the formula. The elementwise work on either side runs together.
+  - `np.cumsum`, `np.diff`, `np.take`, `np.percentile`, `np.quantile`, `np.trapezoid` and `np.unwrap` can feed the rest of the formula. Use `np.cumulative_sum(x, include_initial: true)` or `np.cumulative_prod(x, include_initial: true)` to include the initial zero or one.
   - `np.evaluate((x - y, x + y))` returns two results. There is a three-result tuple and an `NDExpr[]` form too. All read the inputs as they stood before the call, even when `out=` writes over an input.
   - `NDExpr.Shift(x, 1)` reads the preceding element. `x - NDExpr.Shift(x, 1)` gives first differences without slicing. Supply `fill:` to keep the original length.
   - `NDExpr.Scan(0.9 * NDExpr.Prev + 0.1 * x, init: 0)` computes an exponential moving average. Pass `axis:` to run one recurrence per line.
   - `Compile()` - reuse a formula with different inputs, `out=`, `where=`, `dtype=`, `casting=` and `order=`. `ToString()` prints the corresponding NumPy statement and a compiled handle adds its input dtypes.
+- `NDExpr` gradients - differentiate a graph of real floating-point operations with respect to its inputs or intermediate expressions.
+  - `loss.Backward(x, y)` evaluates both gradients at once. The caller owns the returned arrays. For an array result, `Backward` differentiates the sum of its elements.
+  - `NDExpr.Gradient(loss, x, y)` returns reusable expressions. Rebuild them when shapes change. `NDExpr.Vjp(output, seed, x)` builds a vector-Jacobian product with a seed of the output's shape.
+  - Each broadcast copy contributes to the original input's gradient. Summing a three-element bias broadcast over four rows gives a gradient of `[4, 4, 4]`. A flat `Scan`, `CumSum` or `CumProd` restores the input shape when differentiating.
+  - `NDExpr.CustomGradient` supplies a reverse rule and `NDExpr.StopGradient` stops a derivative along one path. A subclass can pass its formula to the protected `NDExpr` constructor and override `PropagateGradient`.
 
 ### ⚡ Performance
 
@@ -341,12 +347,17 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
   - `argmax` and `argmin` of text check the exact shape of `out=` and raise NumPy's error.
 - Text to decimal parses the exact decimal on every route (`astype`, `np.array(texts, decimal)`, element stores, the `(decimal)` cast of a text scalar). "0.3" is 0.3 (it was 0.2999999999999999888977697537), "1.50" keeps its scale and `decimal.MaxValue`'s text parses (it raised `OverflowException`).
 - A disposed array refuses every conversion out of it - the new casts, `(Array)`, `(string)` and the implicit `NDArray<T>` to `ArraySlice<T>`, `NDArray` to `NDMaskedArray` and to `NDExpr` - with `ObjectDisposedException` (they read whatever array reused the buffer). The scalar casts stay unchecked for speed.
-- Machines without AVX or SIMD - float sums and means keep NumPy's pairwise tree (`np.nansum` of a long run of 1e20, 1, -1e20, ... is NumPy's 306), integer sums and products along an axis wrap at the integer's width (they accumulated in double, saturating on overflow and losing bits past 2^53), shifts and the polynomial helpers run their scalar loops, and `np.square` and `np.reciprocal` of a complex NaN keep NumPy's sign and payload. The oracle passes at every CPU level, from AVX-512 down to no SIMD.
+- Machines without AVX or SIMD - float sums and means keep NumPy's pairwise tree (`np.nansum` of a long run of 1e20, 1, -1e20, ... is NumPy's 306), integer sums and products along an axis wrap at the integer's width (they accumulated in double, saturating on overflow and losing bits past 2^53), shifts and the polynomial helpers run their scalar loops, and `np.square` and `np.reciprocal` of a complex NaN keep NumPy's sign and payload.
+- Scalar results follow NumPy's writeability rules. For example, `np.divmod` with one supplied output returns that same writable array and a read-only scalar for the other result when both inputs are zero-dimensional.
+- `np.linspace` uses the runtime's vector width for float32 and float64 outputs. It rounds the product before adding the starting value and writes the exact stop when the endpoint is included and there are at least two samples.
+- `a[mask] = value` reads a single value before writing, even when it comes from a view of `a`. The mask loop adapts to the processor's vector width and leaves unselected elements untouched.
 - float16 `np.log` of a negative number or -inf (and of the int8 inputs that promote to float16) is NumPy's NaN `0xfe00` on Linux .NET 8, where `Half.Log` returned `0x7e00`.
 - `np.tri` with a text dtype spells NumPy's `True` / `False` at the requested width (the dtype was reduced to its storage type).
 - `np.isnan`, `np.isinf` and `np.isfinite` of an integer array with length-1 axes give the fresh result NumPy's C strides (an F-allocated (2, 1, 1) input passed its singleton strides on).
 - `np.evaluate` - shared nodes, including calls to user code, are evaluated once. A large formula no longer doubles in size each time it reads the same subexpression twice.
   - On .NET 8 Arm64, comparing a shared Boolean mask with itself using `<` or `>` now returns false in every lane. A fused comparison could return the mask itself.
+  - On .NET 8, the 128-bit path for signed and unsigned 64-bit multiplication preserves both halves of each value, including multiplication by a literal one.
+  - A formula that calls user code keeps its original positional operands for the whole evaluation. Replacing a mask or weights in the caller's operand list during a callback leaves the current reduction unchanged.
   - A saved expression or compiled handle refuses a disposed array and uses the current dtype after `ReplaceData`. Unused positional operands no longer change the broadcast shape.
   - Reductions use the summation order, dtype and empty-axis rules of their `np.*` functions.
   - `NDExpr.IsClose` compares unsigned integers without wrapping the difference. `NDExpr.Select` finds one result dtype across all choices. Nested integer conditions keep their branches when the JIT inlines a comparison or a complement.
@@ -376,6 +387,9 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 - The final sorting build passed 332 sorting tests with SIMD on and 332 with it off on each host and runtime. The full oracle had no failures on .NET 8 or 10, with 362 passed and one skipped on Windows, 323 passed and 40 skipped on AVX Linux.
 
 ### 💥 Breaking Changes
+- Custom backends that derive from `TensorEngine` must implement or inherit `CumulativeSum` and `CumulativeProd`. Both take `x`, `axis`, `dtype`, `@out` and `include_initial`.
+- Rebuild compiled consumers of the changed `NDExpr` reductions, `NDExpr.IsClose`, `CompiledExpression.Evaluate`, `np.mod` and `np.remainder` overloads. Optional arguments can keep a source call valid while changing its binary signature.
+- Custom `NDExpr` subclasses now pass their symbolic definition to `base(definition)`. Use `NDExpr.Sum` and `NDExpr.Average` in place of direct construction of reduction nodes.
 - Text to decimal parses the exact decimal. `astype(decimal)` of "0.3" is 0.3 (it was 0.2999999999999999888977697537), "1.50" keeps its scale and `decimal.MaxValue`'s text parses instead of raising `OverflowException`.
 - A disposed array's `(Array)` and `(string)` casts and its implicit `ArraySlice<T>`, `NDMaskedArray` and `NDExpr` conversions raise `ObjectDisposedException` (they read whatever array reused the buffer). Convert before `Dispose()`, or keep a view, which holds its own reference. `ArraySlice<T>` of a null `NDArray<T>` is the empty slice (it threw `NullReferenceException`).
 - `np.evaluate` nodes with no NumPy loop - the bitwise operations and `invert` of floats, `fabs` / `spacing` / `signbit` / `isposinf` / `isneginf` of complex, `bitwise_count` of floats - raise `TypeError` (they raised `NotSupportedException`), and `floor` / `ceil` / `trunc` / `floor_divide` / `remainder` of complex are refused while typing with NumPy's text.
