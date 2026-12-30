@@ -47,10 +47,10 @@ namespace NumSharp
             => np.ma.UfuncOperator(other, this, static (left, right) => left >> right, weakScalars: true);
 
         /// <summary>Compares values, considering two masked positions equal.</summary>
-        public NDMaskedArray __eq__(object other) => np.ma.ComparisonOperator(ComparisonOp.Equal, this, other);
+        public object __eq__(object other) => np.ma.EqualityOperator(ComparisonOp.Equal, this, other);
 
         /// <summary>Compares values, considering two masked positions equal.</summary>
-        public NDMaskedArray __ne__(object other) => np.ma.ComparisonOperator(ComparisonOp.NotEqual, this, other);
+        public object __ne__(object other) => np.ma.EqualityOperator(ComparisonOp.NotEqual, this, other);
 
         /// <summary>Returns a raw matrix product with the operands' combined mask.</summary>
         public NDMaskedArray __matmul__(object other) => np.ma.MatmulOperator(this, other);
@@ -61,6 +61,15 @@ namespace NumSharp
 
     public partial class MaskedArrayModule
     {
+        internal object EqualityOperator(ComparisonOp operation, NDMaskedArray left, object other)
+        {
+            using NDScope scope = NDScope.Open();
+            NDMaskedArray result = ComparisonOperator(operation, left, other);
+            if (result.ndim == 0 && result._mask is null)
+                return scope.Returns(result._data.PyArray_Return());
+            return Yield(scope, result);
+        }
+
         internal (NDMaskedArray Quotient, NDMaskedArray Remainder) DivmodOperator(object first, object second)
         {
             using NDScope scope = NDScope.Open();

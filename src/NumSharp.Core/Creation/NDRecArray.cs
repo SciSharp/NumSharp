@@ -7,7 +7,7 @@ using NumSharp.Backends.Temporal;
 namespace NumSharp
 {
     /// <summary>An array of structured records created by <see cref="np.rec.fromarrays"/>.</summary>
-    public sealed class NDRecArray : NDArray
+    public sealed partial class NDRecArray : NDArray
     {
         internal NDRecArray(DType dtype, Shape shape) : base(dtype, shape, fillZeros: true)
         {

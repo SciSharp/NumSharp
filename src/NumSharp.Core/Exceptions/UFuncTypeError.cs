@@ -501,6 +501,15 @@ namespace NumSharp
         ///     a float32 array, which NumSharp computes in complex128 but names as NumPy does.</summary>
         internal static readonly PyDescrPlaceholder Complex64Descr = new("dtype('complex64')");
 
+        internal static PyDescrPlaceholder RecordDescr(StructuredDTypeLayout layout)
+        {
+            const string alignment = ", align=True";
+            string format = layout.Format(repr: true);
+            return new PyDescrPlaceholder(layout.Aligned
+                ? $"dtype((numpy.record, {format[..^alignment.Length]}){alignment})"
+                : $"dtype((numpy.record, {format}))");
+        }
+
         /// <summary>NumPy's <c>repr()</c> of the stood-in value.</summary>
         private readonly string _repr;
 

@@ -248,11 +248,27 @@ namespace NumSharp.Tests.Fuzz
         /// <returns>A new op-key set, ordinal-compared (callers may mutate it).</returns>
         private static HashSet<string> CorpusOps()
         {
-            var ops = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var file in CorpusSurvey.Files)
-                foreach (var c in file.Cases)
+            HashSet<string> ops = new(StringComparer.Ordinal);
+            foreach (SurveyFile file in CorpusSurvey.Files)
+                foreach (SurveyCase c in file.Cases)
+                {
                     if (!string.IsNullOrEmpty(c.Op))
                         ops.Add(c.Op);
+                    if (c.Op != "array_operator")
+                        continue;
+
+                    // This dispatcher replays the exact named slot for six different owners.
+                    const string key = "member=\"";
+                    string parameters = c.ParamSignature;
+                    int start = parameters.IndexOf(key, StringComparison.Ordinal);
+                    if (start >= 0)
+                    {
+                        start += key.Length;
+                        int end = parameters.IndexOf('"', start);
+                        if (end > start)
+                            ops.Add(parameters[start..end]);
+                    }
+                }
             return ops;
         }
 

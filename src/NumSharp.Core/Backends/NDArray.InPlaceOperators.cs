@@ -62,6 +62,8 @@ namespace NumSharp
             NDArray left = NDSubclass.PlainUfuncInput(this);
             if (operation == BinaryOp.Power && FastArrayPowerOperation(other) is { } fast)
             {
+                if (typecode == NPTypeCode.Void && fast == UnaryOp.Square)
+                    throw NDStringUfuncs.NotSupportedForInputTypes("square");
                 NDArray fastResult = left.ApplyFastArrayPower(fast, left);
                 return WrapOperatorOutput(fastResult, left);
             }
@@ -90,24 +92,31 @@ namespace NumSharp
                 operand = NumericProtocolOperand(other, reflected: false, DefaultEngine.UfuncName(operation), checkNarrowCast);
             }
             NDArray right = ReferenceEquals(operand, this) ? left : NDSubclass.PlainUfuncInput(operand);
+            if (left.typecode == NPTypeCode.Void || right.typecode == NPTypeCode.Void)
+                throw NDRecArray.NoRecordBinaryLoop(operation, left, right);
+            NDArray result = RunNumericOperator(operation, left, right, left);
+            return WrapOperatorOutput(result, left);
+        }
+
+        internal static NDArray RunNumericOperator(BinaryOp operation, NDArray left, NDArray right, NDArray output)
+        {
             TensorEngine engine = left.TensorEngine;
-            NDArray result = operation switch
+            return operation switch
             {
-                BinaryOp.Add => engine.Add(left, right, @out: left),
-                BinaryOp.Subtract => engine.Subtract(left, right, @out: left),
-                BinaryOp.Multiply => engine.Multiply(left, right, @out: left),
-                BinaryOp.Divide => engine.Divide(left, right, @out: left),
-                BinaryOp.FloorDivide => engine.FloorDivide(left, right, @out: left),
-                BinaryOp.Mod => engine.Mod(left, right, @out: left),
-                BinaryOp.Power => engine.Power(left, right, left.WeakComplexPowerLoop(right), @out: left),
-                BinaryOp.BitwiseAnd => engine.BitwiseAnd(left, right, @out: left),
-                BinaryOp.BitwiseOr => engine.BitwiseOr(left, right, @out: left),
-                BinaryOp.BitwiseXor => engine.BitwiseXor(left, right, @out: left),
-                BinaryOp.LeftShift => engine.LeftShift(left, right, @out: left),
-                BinaryOp.RightShift => engine.RightShift(left, right, @out: left),
+                BinaryOp.Add => engine.Add(left, right, @out: output),
+                BinaryOp.Subtract => engine.Subtract(left, right, @out: output),
+                BinaryOp.Multiply => engine.Multiply(left, right, @out: output),
+                BinaryOp.Divide => engine.Divide(left, right, @out: output),
+                BinaryOp.FloorDivide => engine.FloorDivide(left, right, @out: output),
+                BinaryOp.Mod => engine.Mod(left, right, @out: output),
+                BinaryOp.Power => engine.Power(left, right, left.WeakComplexPowerLoop(right), @out: output),
+                BinaryOp.BitwiseAnd => engine.BitwiseAnd(left, right, @out: output),
+                BinaryOp.BitwiseOr => engine.BitwiseOr(left, right, @out: output),
+                BinaryOp.BitwiseXor => engine.BitwiseXor(left, right, @out: output),
+                BinaryOp.LeftShift => engine.LeftShift(left, right, @out: output),
+                BinaryOp.RightShift => engine.RightShift(left, right, @out: output),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
-            return WrapOperatorOutput(result, left);
         }
 
         private NDArray WrapOperatorOutput(NDArray result, NDArray output)

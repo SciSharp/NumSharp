@@ -13,6 +13,9 @@ IN_PLACE = ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow",
 PRODUCTS = ("__matmul__", "__rmatmul__", "__imatmul__")
 MASKED_ORDINARY = ("__abs__", "__pos__", "__floordiv__", "__rfloordiv__", "__divmod__", "__rdivmod__",
                    "__eq__", "__ne__", "__pow__", "__rpow__", "__lshift__", "__rlshift__", "__rshift__", "__rrshift__")
+MASKED_EXISTING = tuple(f"__{name}__" for name in (
+    "add and ge gt invert le lt mod mul neg or radd rand rmod rmul ror rsub rtruediv rxor sub truediv xor".split()
+))
 
 
 def encode(value):
@@ -120,7 +123,7 @@ def record_masked(method, label, first, second=None, *, left_mask=None, right_ma
         if readonly:
             left.setflags(write=False)
         try:
-            args = () if method in ("__abs__", "__pos__") else (right,)
+            args = () if method in ("__abs__", "__pos__", "__invert__", "__neg__") else (right,)
             result = getattr(left, method)(*args)
         except (ValueError, TypeError) as error:
             if not observe_failure:
@@ -265,6 +268,16 @@ def generate_masked():
                   np.array([3, 4], dtype="i4"), left_mask=[True, False], dtype="strict:T")
     record_masked("__ipow__", "masked:complex64-nonfinite", np.array([0j, 2+0j], dtype="c8"),
                   np.array([-1+0j, -1+0j], dtype="c8"))
+    for method in MASKED_EXISTING:
+        a = np.array([2, 3, 4, 6], dtype="i4")
+        b = np.array([1, 2, 3, 1], dtype="i4")
+        record_masked(method, "masked:existing-nomask", a, b)
+        record_masked(method, "masked:existing-two-masks", a, b, left_mask=lm, right_mask=rm)
+        record_masked(method, "masked:existing-hard", a, b, left_mask=lm, hard=True)
+    for method in ("__abs__", "__pos__", "__eq__", "__ne__"):
+        scalar = np.array(3, dtype="i4")
+        record_masked(method, "masked:unmasked-0d", scalar, literal=3)
+        record_masked(method, "masked:masked-0d", scalar, literal=3, left_mask=[True])
 
 
 if __name__ == "__main__":

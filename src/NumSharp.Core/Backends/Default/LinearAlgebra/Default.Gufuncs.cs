@@ -37,7 +37,7 @@ namespace NumSharp.Backends
             {
                 char leftKind = x1.dtype.kind, rightKind = x2.dtype.kind;
                 if (leftKind == 'V' || rightKind == 'V')
-                    throw new UFuncNoLoopError("matmul", 2, x1.dtype, x2.dtype, null);
+                    throw new UFuncNoLoopError("matmul", 2, NDRecArray.OperatorDType(x1), NDRecArray.OperatorDType(x2), null);
                 if (leftKind is 'm' or 'M' || rightKind is 'm' or 'M')
                     throw new UFuncNoLoopError("matmul", 2,
                         Strings.NDStringUfuncs.DispatchMeta(x1), Strings.NDStringUfuncs.DispatchMeta(x2), null);

@@ -13,10 +13,19 @@ namespace NumSharp
         public NDArray __abs__()
         {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (NDSubclass.IsOperand(this))
+                return SubclassAbsolute();
             if (IsNumPyScalar && FloatingPointErrors.Active is { } errors &&
                 (errors.Needed & FloatingPointStatus.Overflow) != 0 && IsMinimumSignedScalar())
                 errors.Report("scalar absolute", FloatingPointStatus.Overflow);
             return PreserveProtocolDType(TensorEngine.Abs(this), this);
+        }
+
+        [NDScoped]
+        private NDArray SubclassAbsolute()
+        {
+            NDArray input = NDSubclass.PlainUfuncInput(this);
+            return NDSubclass.ArrayWrap(input.TensorEngine.Abs(input), null, this, null, null);
         }
 
         /// <summary>Returns the floor quotient, or null when NumPy's scalar slot returns NotImplemented.</summary>
@@ -94,8 +103,10 @@ namespace NumSharp
             NDArray right = reflected ? this : operand;
             bool scalar = UsesScalarMath(operand);
             using FloatingPointErrors.ScalarOperationLabel label = new(scalar, "floor_divide");
-            NDArray result = left.TensorEngine.FloorDivide(left, right);
-            return RetainBinaryProtocolDType(result, scalar, left, right);
+            NDArray first = NDSubclass.PlainUfuncInput(left);
+            NDArray second = ReferenceEquals(left, right) ? first : NDSubclass.PlainUfuncInput(right);
+            NDArray result = first.TensorEngine.FloorDivide(first, second);
+            return NDSubclass.ArrayWrap(RetainBinaryProtocolDType(result, scalar, left, right), null, left, right, null);
         }
 
         [NDScoped]
@@ -106,9 +117,12 @@ namespace NumSharp
             NDArray right = reflected ? this : operand;
             bool scalar = UsesScalarMath(operand);
             using FloatingPointErrors.ScalarOperationLabel label = new(scalar, "divmod");
-            (NDArray quotient, NDArray remainder) = left.TensorEngine.DivMod(left, right);
-            return (RetainBinaryProtocolDType(quotient, scalar, left, right),
-                RetainBinaryProtocolDType(remainder, scalar, left, right));
+            NDArray first = NDSubclass.PlainUfuncInput(left);
+            NDArray second = ReferenceEquals(left, right) ? first : NDSubclass.PlainUfuncInput(right);
+            (NDArray quotient, NDArray remainder) = first.TensorEngine.DivMod(first, second);
+            return NDSubclass.ArrayWrap(
+                (RetainBinaryProtocolDType(quotient, scalar, left, right), RetainBinaryProtocolDType(remainder, scalar, left, right)),
+                null, left, right, null, -1);
         }
 
         [NDScopedCovered]
@@ -149,7 +163,7 @@ namespace NumSharp
             => operand.WasPythonLiteral && operand.typecode == NPTypeCode.Complex &&
                typecode is NPTypeCode.Half or NPTypeCode.Single ? DType.Complex64 : null;
 
-        private UnaryOp? FastArrayPowerOperation(object other)
+        private protected UnaryOp? FastArrayPowerOperation(object other)
         {
             // NumPy's ndarray fast_scalar_power only recognizes exact Python int and float.
             object literal = other is NDArray marked && marked.WasPythonLiteral ? marked.Nep50Operand : other;
@@ -163,7 +177,7 @@ namespace NumSharp
             return literal is 0.5 or 0.5f && dtype.kind is 'f' or 'c' ? UnaryOp.Sqrt : null;
         }
 
-        private NDArray ApplyFastArrayPower(UnaryOp operation, NDArray output = null) => operation switch
+        private protected NDArray ApplyFastArrayPower(UnaryOp operation, NDArray output = null) => operation switch
         {
             UnaryOp.Square => TensorEngine.Square(this, @out: output),
             UnaryOp.Reciprocal => TensorEngine.Reciprocal(this, @out: output),

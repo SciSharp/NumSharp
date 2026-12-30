@@ -12,6 +12,10 @@ namespace NumSharp.Tests.Fuzz
             string owner = parameters["owner"].GetString();
             if (owner == "ma.MaskedArray")
                 return ApplyMaskedArrayOperator(parameters, operands);
+            if (owner == "memmap")
+                return ApplyMappedArrayOperator(parameters, operands);
+            if (parameters.ContainsKey("ordinary"))
+                return ApplySubtypeArrayOperator(parameters, operands, owner);
             using NDArray subclass = owner == "matrix" ? np.asmatrix(source) : null;
             DType requested = parameters.TryGetValue("dtype", out JsonElement dtype) ? np.dtype(dtype.GetString()) : null;
             using NDArray cast = requested is null ? null : requested.kind == 'V'
@@ -63,7 +67,7 @@ namespace NumSharp.Tests.Fuzz
                 _ => throw new InvalidOperationException("Unknown array operator in the corpus.")
             };
 
-        private static string EncodeOperatorArray(NDArray array)
+        private static string EncodeOperatorArray(NDArray array, bool forceArray = false)
         {
             string type = array switch
             {
@@ -71,12 +75,15 @@ namespace NumSharp.Tests.Fuzz
                 NDCharArray => "chararray",
                 NDMemmap => "memmap",
                 NDRecArray => "recarray",
-                _ when array.IsNumPyScalar => array.dtype.name,
+                _ when array.IsNumPyScalar && !forceArray => array.dtype.name,
                 _ => "ndarray"
             };
             string shape = string.Join(",", array.Shape.dimensions);
             string bytes = Convert.ToHexString(array.tobytes()).ToLowerInvariant();
-            return $"{type}:{array.dtype.name}:{shape}:{bytes}";
+            string dtype = array is NDRecArray && array.dtype.RecordLayout is not null
+                ? array.dtype.itemsize == 0 ? "record" : FormattableString.Invariant($"record{array.dtype.itemsize * 8}")
+                : array.dtype.name;
+            return $"{type}:{dtype}:{shape}:{bytes}";
         }
     }
 }

@@ -30,9 +30,11 @@ namespace NumSharp
             NDArray right = ReferenceEquals(operand, this) ? left : NDSubclass.PlainUfuncInput(operand);
             try
             {
-                // A right vector would remove a core dimension. NumPy enforces the complete
-                // right core through axes=, after checking the operand dtypes and ranks.
-                int[][] axes = ndim == 1 ? VectorMatmulAxes : MatrixMatmulAxes;
+                // With both required cores present, the gufunc's default trailing axes are
+                // identical. Keep explicit axes for invalid ranks so dtype and casting
+                // errors still win before NumPy enforces the missing core dimension.
+                int[][] axes = ndim >= 1 && right.ndim >= 2
+                    ? null : ndim == 1 ? VectorMatmulAxes : MatrixMatmulAxes;
                 NDArray result = left.TensorEngine.Matmul(left, right, left, axes, null, null, null, "same_kind", 'K');
                 return WrapOperatorOutput(result, left);
             }
@@ -52,7 +54,9 @@ namespace NumSharp
             NDArray left = NDSubclass.PlainUfuncInput(first);
             NDArray right = ReferenceEquals(first, second) ? left : NDSubclass.PlainUfuncInput(second);
             NDArray result = left.TensorEngine.Matmul(left, right, null, null, null, null, null, "same_kind", 'K');
-            return NDSubclass.ArrayWrap(result, null, first, second, null);
+            NDArray wrapped = NDSubclass.ArrayWrap(result, null, first, second, null);
+            return (first is NDRecArray || second is NDRecArray) && !NDSubclass.IsOperand(wrapped)
+                ? NDRecArray.WrapRecordResult(wrapped) : wrapped;
         }
 
         [NDScopedCovered]

@@ -555,22 +555,25 @@ def protocol_credit(owner: str, name: str, clr_type: str, type_inventory: Mappin
     if name in OPERATOR_PROTOCOLS:
         op_name, position = OPERATOR_PROTOCOLS[name]
         candidates = operators.get(op_name, [])
+        operand_owner = "NumSharp.NDArray" if owner == "memmap" else clr_type
         overloads = [overload for overload in candidates
-                     if _owner_operand(overload["parameterTypes"], clr_type, position)]
+                     if _owner_operand(overload["parameterTypes"], operand_owner, position)]
         where = {"left": "left operand", "right": "right operand (the reflected form)",
                  "either": "an operand", "unary": "operand"}[position]
-        if not overloads and position == "right" and _converts_implicitly_to(operators, clr_type):
+        if not overloads and position == "right" and _converts_implicitly_to(operators, operand_owner):
             # `5 << a` compiles through operator <<(NDArray, NDArray): C# converts the left operand with the
             # owner's implicit conversion. Without such a conversion (poly1d) an owner-only overload does not
             # serve another left type, and C# would bind some other type's operator instead.
-            overloads = [overload for overload in candidates if overload["parameterTypes"] == [clr_type, clr_type]]
+            overloads = [overload for overload in candidates if overload["parameterTypes"] == [operand_owner, operand_owner]]
             where = "right operand, the left one converted implicitly to this type (the reflected form)"
         if overloads:
             symbol = _OPERATOR_SYMBOLS[op_name]
             return ProtocolCredit(
                 op_name, tuple(overload["signature"] for overload in overloads), None,
                 tuple(sorted({overload["declaringType"] for overload in overloads})), _operator_pattern(op_name),
-                f"C# spells this protocol with operator {symbol} ({op_name}), declared with this type as the {where}.")
+                (f"NumPy memmap returns an ordinary ndarray for these operations; the inherited C# operator {symbol} ({op_name}) computes it."
+                 if owner == "memmap" else
+                 f"C# spells this protocol with operator {symbol} ({op_name}), declared with this type as the {where}."))
     if name in CONVERSION_PROTOCOLS:
         targets = CONVERSION_PROTOCOLS[name]
         # A cast converts FROM the owner: the operand is the owner type, or the base type that declares the

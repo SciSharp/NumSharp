@@ -136,8 +136,8 @@ class ObjectSurfaceTests(unittest.TestCase):
         Without an owner type every member read missing. NumSharp implements 85 of the 94 named MaskedArray members,
         including the mask-sharing property and two fill-value methods.
         Each credit comes from a member NDMaskedArray declares itself (it has no NDArray base), and the
-        members NumSharp lacks stay missing. Since generator 1.14.0 the class's 86 Python protocols are
-        listed too, 26 of them credited through NDMaskedArray's operators, indexer and ToString.
+        members NumSharp lacks stay missing. The inventory credits 55 of the class's 86 Python protocols
+        through NDMaskedArray's Python-named methods, C# operators, indexer and ToString.
         """
         masked = [row for row in self.rows if row["object_type"] == "numpy.ma.MaskedArray" and row["kind"] != "class"]
         named = [row for row in masked if not row.get("python_protocol")]
@@ -151,10 +151,10 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["numsharp_source_paths"], row["id"])
         protocols = [row for row in masked if row.get("python_protocol")]
         self.assertEqual(86, len(protocols))
-        aliases = [row for row in protocols if row["status"] == "available"]
-        self.assertEqual(26, len(aliases))
-        for row in aliases:
-            self.assertEqual("alias", row["availability"], row["id"])
+        available = [row for row in protocols if row["status"] == "available"]
+        self.assertEqual(55, len(available))
+        for row in available:
+            self.assertIn(row["availability"], ("alias", "exact"), row["id"])
             self.assertTrue(row["numsharp_target"].startswith("NumSharp.NDMaskedArray."), row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
         for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords"):
@@ -561,6 +561,18 @@ class ObjectSurfaceTests(unittest.TestCase):
         # The invented ids of the hand-written interop list are gone.
         self.assertFalse(any(row_id.startswith("numpy.ndarray.interop.") for row_id in self.by_id))
 
+    def test_array_operator_slots_and_memmap_operator_credits(self):
+        binary = "add and divmod floordiv lshift matmul mod mul or pow rshift sub truediv xor".split()
+        operators = {f"__{prefix}{name}__" for prefix in ("", "r") for name in binary}
+        operators.update(f"__i{name}__" for name in binary if name != "divmod")
+        operators.update(f"__{name}__" for name in "abs eq ge gt invert le lt ne neg pos".split())
+        for owner in ("ndarray", "matrix", "memmap", "recarray", "char.chararray", "ma.MaskedArray"):
+            for slot in operators:
+                row_id = f"numpy.{owner}.{slot}"
+                self.assertEqual("available", self.by_id[row_id]["status"], row_id)
+        self.assertEqual("alias", self.by_id["numpy.memmap.__add__"]["availability"])
+        self.assertEqual("NumSharp.NDMemmap.op_Addition", self.by_id["numpy.memmap.__add__"]["numsharp_target"])
+
     def test_reflected_protocols_need_an_overload_for_another_left_operand(self):
         """`x + p` reaches __radd__ only when x is not a poly1d, so `operator +(poly1d, poly1d)` does not credit it.
 
@@ -580,15 +592,16 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(np.poly1d([1, 2]) + 2, 2 + np.poly1d([1, 2]))  # NumPy: polyadd from either side
 
     def test_matrix_and_masked_array_protocols_follow_their_own_types(self):
-        """NDMatrix's Python-named members credit exactly; NDMaskedArray has no == operator, so __eq__ stays missing."""
+        """Named operator protocols are credited to the class implementing them."""
         for name in ("__mul__", "__imul__", "__pow__", "__ipow__", "__rmul__", "__rpow__", "__array_priority__"):
             row = self.by_id[f"numpy.matrix.{name}"]
             self.assertEqual(("available", "exact", "NumSharp.NDMatrix." + name),
                              (row["status"], row["availability"], row["numsharp_target"]), name)
         self.assertEqual("NumSharp.NDMatrix.op_Addition", self.by_id["numpy.matrix.__add__"]["numsharp_target"])
-        # C# compiles `m1 == m2` for NDMaskedArray as reference equality, which is not NumPy's elementwise ==.
         for name in ("__eq__", "__ne__", "__lshift__", "__pos__"):
-            self.assertEqual("missing", self.by_id[f"numpy.ma.MaskedArray.{name}"]["status"], name)
+            row = self.by_id[f"numpy.ma.MaskedArray.{name}"]
+            self.assertEqual(("available", "exact", "NumSharp.NDMaskedArray." + name),
+                             (row["status"], row["availability"], row["numsharp_target"]), name)
         self.assertEqual("NumSharp.NDMaskedArray.op_LessThan", self.by_id["numpy.ma.MaskedArray.__lt__"]["numsharp_target"])
 
     def test_reviewed_protocol_adapters_credit_only_what_numsharp_documents(self):

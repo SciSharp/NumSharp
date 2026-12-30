@@ -59,6 +59,28 @@ namespace NumSharp.Tests.Fuzz
                     "__rlshift__" => left.__rlshift__(right),
                     "__rshift__" => left.__rshift__(right),
                     "__rrshift__" => left.__rrshift__(right),
+                    "__add__" => left + right,
+                    "__radd__" => right + left,
+                    "__sub__" => left - right,
+                    "__rsub__" => right - left,
+                    "__mul__" => left * right,
+                    "__rmul__" => right * left,
+                    "__truediv__" => left / right,
+                    "__rtruediv__" => right / left,
+                    "__mod__" => left % right,
+                    "__rmod__" => right % left,
+                    "__and__" => left & right,
+                    "__rand__" => right & left,
+                    "__or__" => left | right,
+                    "__ror__" => right | left,
+                    "__xor__" => left ^ right,
+                    "__rxor__" => right ^ left,
+                    "__invert__" => ~left,
+                    "__neg__" => -left,
+                    "__lt__" => left < right,
+                    "__le__" => left <= right,
+                    "__gt__" => left > right,
+                    "__ge__" => left >= right,
                     _ => throw new InvalidOperationException("Unknown masked-array operator in the corpus.")
                 };
                 string value = $"{(ReferenceEquals(left, result) ? "self" : "new")}\n{EncodeMaskedOperatorResult(result)}\n{EncodeMaskedOperatorResult(left)}";
@@ -113,10 +135,12 @@ namespace NumSharp.Tests.Fuzz
                 return "NotImplemented";
             if (result is ValueTuple<NDMaskedArray, NDMaskedArray> pair)
                 return $"{EncodeMaskedOperatorResult(pair.Item1)}\n{EncodeMaskedOperatorResult(pair.Item2)}";
+            if (result is NDArray scalar)
+                return EncodeOperatorArray(scalar);
             NDMaskedArray array = (NDMaskedArray)result;
             string name = array is NDMaskedConstant ? nameof(NDMaskedConstant)[2..] : nameof(NDMaskedArray)[2..];
-            string mask = array._mask is null ? "nomask" : EncodeOperatorArray(array._mask);
-            return $"{name}:{(array.sharedmask ? 1 : 0)}:{(array.hardmask ? 1 : 0)}:{EncodeOperatorArray(array._data)}:{mask}";
+            string mask = array._mask is null ? "nomask" : EncodeOperatorArray(array._mask, forceArray: true);
+            return $"{name}:{(array.sharedmask ? 1 : 0)}:{(array.hardmask ? 1 : 0)}:{EncodeOperatorArray(array._data, forceArray: true)}:{mask}";
         }
     }
 }
