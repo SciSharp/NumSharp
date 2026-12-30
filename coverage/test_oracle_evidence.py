@@ -369,6 +369,16 @@ class SyntheticJoinTests(unittest.TestCase):
         self.assertEqual({"V6"}, result.evidence["numpy.ndarray"].layouts, "index contracts use base as their layout")
         self.assertEqual({"int16"}, result.evidence["numpy.ndarray"].dtypes)
 
+    def test_identity_accepts_the_same_bound_method_on_ufunc_aliases_only(self):
+        np = coverage.load_numpy()
+        identical = oe.identity_predicate(np)
+        self.assertTrue(identical("numpy.strings.add.reduce", "numpy.add.reduce"))
+        self.assertTrue(identical("numpy.char.isalpha.at", "numpy.strings.isalpha.at"))
+        self.assertTrue(identical("numpy.divide.outer", "numpy.true_divide.outer"))
+        self.assertFalse(identical("numpy.degrees.at", "numpy.rad2deg.at"))
+        self.assertFalse(identical("numpy.ma.add.reduce", "numpy.add.reduce"))
+        self.assertFalse(identical("numpy.strings.add.at", "numpy.add.reduce"))
+
     def test_specialized_sources_resolve_by_variant(self):
         _, result = self.join({"a.jsonl": [case("add")]}, catalog("numpy.add"), minimal_map())
         self.assertEqual({"npy:npy"}, result.evidence["numpy.save"].keys)

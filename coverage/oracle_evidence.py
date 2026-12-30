@@ -110,6 +110,7 @@ def _chararray_protocol(params: Mapping[str, Any]) -> str | None:
 # not a call of these modules and is left to the sources that verify it on numbers.
 STRINGS_OPS: dict[str, Callable[[Mapping[str, Any]], str | None]] = {
     "str_fn": _named("str_fn", "name"),
+    "str_at": _named("str_at", "name"),
     "strings_add": lambda params: "strings_add",
     "strings_multiply": lambda params: "strings_multiply",
     "strings_multiply_text": lambda params: "strings_multiply",
@@ -865,7 +866,17 @@ def identity_predicate(np: Any) -> Callable[[str, str], bool]:
 
     def identical(a: str, b: str) -> bool:
         left = resolve(a)
-        return left is not None and left is resolve(b)
+        right = resolve(b)
+        if left is not None and left is right:
+            return True
+        # Built-in bound methods are freshly wrapped on each lookup. The same method
+        # on the same ufunc is one contract, independent of the Python export used.
+        owner_a, _, method_a = a.rpartition(".")
+        owner_b, _, method_b = b.rpartition(".")
+        if method_a != method_b or not callable(left) or not callable(right):
+            return False
+        ufunc = resolve(owner_a)
+        return isinstance(ufunc, np.ufunc) and ufunc is resolve(owner_b)
 
     return identical
 

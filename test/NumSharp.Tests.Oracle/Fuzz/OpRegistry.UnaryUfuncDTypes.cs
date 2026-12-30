@@ -81,6 +81,16 @@ namespace NumSharp.Tests.Fuzz
                 "sinh" => np.ufunc.sinh.resolve_dtypes(dtypes, signature, casting, reduction),
                 "spacing" => np.ufunc.spacing.resolve_dtypes(dtypes, signature, casting, reduction),
                 "tanh" => np.ufunc.tanh.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.str_len" => np.ufunc.strings.str_len.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isalnum" => np.ufunc.strings.isalnum.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isalpha" => np.ufunc.strings.isalpha.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isdecimal" => np.ufunc.strings.isdecimal.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isdigit" => np.ufunc.strings.isdigit.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.islower" => np.ufunc.strings.islower.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isnumeric" => np.ufunc.strings.isnumeric.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isspace" => np.ufunc.strings.isspace.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.istitle" => np.ufunc.strings.istitle.resolve_dtypes(dtypes, signature, casting, reduction),
+                "strings.isupper" => np.ufunc.strings.isupper.resolve_dtypes(dtypes, signature, casting, reduction),
                 _ => throw new NotSupportedException(name),
             };
             return string.Join("\n", src.ToString(true), output.ToString(true));

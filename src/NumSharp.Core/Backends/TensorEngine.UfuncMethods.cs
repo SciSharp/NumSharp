@@ -64,6 +64,9 @@ namespace NumSharp
         internal virtual void UpdateAt(NDArray a, object indices, UnaryOp operation, string name = null)
             => throw new NotSupportedException("This tensor engine does not implement this indexed unary operation.");
 
+        internal virtual void UpdateTextAt(NDArray a, object indices, string name)
+            => throw new NotSupportedException("This tensor engine does not implement this indexed text operation.");
+
         internal virtual void UpdateAt(NDArray a, object indices, object b, ComparisonOp operation)
             => throw new NotSupportedException("This tensor engine does not implement this indexed comparison.");
 

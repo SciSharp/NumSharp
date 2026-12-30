@@ -15528,6 +15528,38 @@ def _prop_bytes(texts):
     return [bytes(ord(c) % 256 for c in t) for t in texts]
 
 
+TEXT_UFUNC_NAMES = ("str_len", "isalnum", "isalpha", "isdecimal", "isdigit", "islower", "isnumeric", "isspace", "istitle", "isupper")
+
+
+def _strat_case(name, array, indices, layout):
+    operation = getattr(np.strings, name)
+    selection = tuple(slice(None) if index == ":" else index for index in indices["tuple"]) if isinstance(indices, dict) else indices
+    add("strat", "str_at", params={"name": name, "indices": indices}, operands=[array],
+                call=lambda a: operation.at(a, selection), mutate=0, layout=layout)
+
+
+def gen_strat():
+    for name in TEXT_UFUNC_NAMES:
+        for dtype in ("S1", "S8", "U1", "U3", "U80", "T"):
+            data = ["Title", "Aa", "9", "xy", "\0a", "a\0", "Y1", " ", "  ", ""]
+            if dtype.startswith("U") or dtype == "T":
+                data[3] = "٣𐐀Σ"
+                data[4] = "́é″Ⅵ"
+                data[5] = "long text " * 10
+            factory = lambda: own(np.array(data, dtype=dtype))
+            _strat_case(name, factory(), [0, 0, -1, 4, 2, 8], f"{dtype}:repeat")
+            _strat_case(name, factory(), [], f"{dtype}:empty")
+            _strat_case(name, factory(), [2, 40], f"{dtype}:bad-index")
+            base, _ = factory()
+            _strat_case(name, (base, base[-2::-2]), [0, 0, 1, -1], f"{dtype}:reversed-step-offset")
+            base, _ = factory()
+            _strat_case(name, (base, base.reshape(2, 5).T), {"tuple": [[0, 0, -1], ":"]}, f"{dtype}:advanced-and-slice")
+        for sentinel in (None, np.nan, "False", "long default " * 4):
+            dt = np.dtypes.StringDType(na_object=sentinel)
+            _strat_case(name, own(np.array(["12", sentinel, "a"], dtype=dt)), [0, 1, 1, 2], f"T:NA:{sentinel!r}")
+        _strat_case(name, plain(np.array([1, 2], dtype="i4")), [0, 1], "numeric-refusal")
+
+
 def gen_strprop():
     """Section strprop: numpy.strings' predicate ufuncs over S / U, strict — the nine predicates (S has no isdecimal /
     isnumeric loop) over every layout kind and three widths of both classes; a width sweep of random texts over every
@@ -18108,7 +18140,7 @@ GENERATORS = [gen_dtypes, gen_creation, gen_astype, gen_views, gen_movement, gen
               gen_tmove, gen_tcast, gen_titer, gen_cvtext, gen_promote, gen_storenone, gen_tma, gen_tio,
               gen_strsort, gen_strchar, gen_strsearch, gen_strchararray, gen_strcharops, gen_strcharfn, gen_strcharobj,
               gen_strcharmeth, gen_strcharlist, gen_strsets, gen_tcomp, gen_tarith, gen_treduce, gen_tsort, gen_qfamily, gen_qprec, gen_qprologue, gen_strfn,
-              gen_tfn, gen_strprop, gen_tprop, gen_strcase, gen_tcase, gen_strtrans, gen_ttrans, gen_strmod, gen_tmod,
+              gen_tfn, gen_strprop, gen_tprop, gen_strat, gen_strcase, gen_tcase, gen_strtrans, gen_ttrans, gen_strmod, gen_tmod,
               gen_strcodec, gen_tcodec, gen_strout, gen_strpad, gen_tsurface, gen_evaltext]
 
 

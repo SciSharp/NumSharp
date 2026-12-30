@@ -1203,9 +1203,14 @@ def object_surface_rows(
             np, seen_ids, (("", ""), *ufunc_namespaces),
             signature=signature, documentation_url=documentation_url,
         )
+        ufuncs: dict[str, Any] = {}
+        identity_methods: dict[tuple[Any, str], dict[str, Any]] = {}
         for row in protocol_rows:
             if row["applicability"] == "not_applicable":
                 continue
+            owner_id = row["object_type"]
+            if owner_id not in ufuncs:
+                _, ufuncs[owner_id] = resolve_api_id(np, owner_id)
             owner, _, name = row["id"].removeprefix("numpy.").rpartition(".")
             clr_type = "NumSharp.np+ufunc+" + owner.replace(".", "+")
             members = object_types.get(clr_type, {}).get("methods", [])
@@ -1220,6 +1225,18 @@ def object_surface_rows(
                         "numsharp_signatures": member["signatures"], "numsharp_obsolete": member["obsolete"],
                         "numsharp_source_paths": paths,
                         "numsharp_source_urls": [source_base_url + path for path in paths]})
+            if isinstance(ufuncs[owner_id], np.ufunc):
+                identity_methods.setdefault((ufuncs[owner_id], name), row)
+        alias_fields = ("availability", "support", "status", "numsharp_target", "numsharp_signatures",
+                        "numsharp_obsolete", "numsharp_source_paths", "numsharp_source_urls")
+        for row in protocol_rows:
+            if row["applicability"] == "not_applicable" or row["numsharp_target"] is not None:
+                continue
+            ufunc = ufuncs[row["object_type"]]
+            canonical = identity_methods.get((ufunc, row["id"].rpartition(".")[2])) if isinstance(ufunc, np.ufunc) else None
+            if canonical is not None:
+                row.update({field: canonical[field] for field in alias_fields})
+                row["notes"] += f" This export names the same NumPy ufunc as {canonical['object_type']}."
         rows.extend(protocol_rows)
     finally:
         archive.close()

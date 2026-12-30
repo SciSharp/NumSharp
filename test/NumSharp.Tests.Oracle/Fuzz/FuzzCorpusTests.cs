@@ -1551,6 +1551,7 @@ namespace NumSharp.Tests.Fuzz
             ["unary_dtype_resolution.jsonl"] = 2484,
             ["product_dtype_resolution.jsonl"] = 2404,
             ["ldexp_protocol.jsonl"] = 1031,
+            ["text_ufunc_resolution.jsonl"] = 2900,
             ["unary_at.jsonl"] = 2768,
             ["where.jsonl"] = 75,
             ["windows.jsonl"] = 200,

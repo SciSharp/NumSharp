@@ -311,6 +311,19 @@ class ObjectSurfaceTests(unittest.TestCase):
                 targets[f"numpy.{name}.{method}"] = f"NumSharp.np.ufunc.{name}.{method}"
         for method in ("at", "outer", "reduce", "resolve_dtypes"):
             targets[f"numpy.ldexp.{method}"] = f"NumSharp.np.ufunc.ldexp.{method}"
+        aliases = {
+            "abs": "absolute", "acos": "arccos", "acosh": "arccosh", "asin": "arcsin",
+            "asinh": "arcsinh", "atan": "arctan", "atan2": "arctan2", "atanh": "arctanh",
+            "bitwise_invert": "invert", "bitwise_not": "invert", "bitwise_left_shift": "left_shift",
+            "bitwise_right_shift": "right_shift", "conj": "conjugate", "divide": "true_divide",
+            "mod": "remainder", "pow": "power",
+        }
+        for alias, owner in aliases.items():
+            self.assertIs(getattr(np, alias), getattr(np, owner))
+            for method in ufunc_protocol_methods(np):
+                target = targets.get(f"numpy.{owner}.{method}")
+                if target:
+                    targets[f"numpy.{alias}.{method}"] = target
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:
@@ -347,10 +360,24 @@ class ObjectSurfaceTests(unittest.TestCase):
         # "conditional" means the dtype still decides: a variable-width StringDType reduction
         # concatenates, while fixed-width <U1 fails dtype resolution (the result needs <U2).
         self.assertEqual("conditional", self.by_id["numpy.strings.add.reduce"]["applicability"])
+        for alias in ("numpy.strings.add", "numpy.char.add", "numpy.strings.greater", "numpy.strings.equal"):
+            owner = "numpy." + alias.rpartition(".")[2]
+            for method in ufunc_protocol_methods(np):
+                self.assertEqual(self.by_id[f"{owner}.{method}"]["numsharp_target"],
+                                 self.by_id[f"{alias}.{method}"]["numsharp_target"])
         self.assertEqual("abc", np.strings.add.reduce(np.array(["a", "b", "c"], dtype=np.dtypes.StringDType())))
         with self.assertRaises(TypeError):
             np.strings.add.reduce(np.array(["a", "b", "c"]))
         self.assertEqual("not_applicable", self.by_id["numpy.strings.isalpha.reduce"]["applicability"])
+        for name in ("str_len", "isalnum", "isalpha", "isdecimal", "isdigit", "islower", "isnumeric",
+                     "isspace", "istitle", "isupper"):
+            self.assertIs(getattr(np.strings, name), getattr(np.char, name))
+            for method in ("at", "resolve_dtypes"):
+                target = f"NumSharp.np.ufunc.strings.{name}.{method}"
+                for module in ("strings", "char"):
+                    self.assertEqual(target, self.by_id[f"numpy.{module}.{name}.{method}"]["numsharp_target"])
+        self.assertIsNot(np.char.equal, np.strings.equal)
+        self.assertNotIn("numpy.char.equal.at", self.by_id)
         with self.assertRaises(ValueError):
             np.strings.isalpha.reduce(np.array(["a", "b"]))
 
