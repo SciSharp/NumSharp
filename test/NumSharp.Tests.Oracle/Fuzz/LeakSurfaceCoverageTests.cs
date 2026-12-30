@@ -583,6 +583,8 @@ namespace NumSharp.Tests.Fuzz
                         return ev.BackendRoute(m.Name);
                     return null;
                 case "ndarray":
+                    if (Has("array_operator:ndarray." + m.Name))
+                        return "corpus: ndarray operators";
                     if (Has("ndarray." + m.Name))
                         return "corpus: ndarray";
                     if (OracleSurfaceCoverageTests.NdarrayAliases.TryGetValue(m.Name, out var ndTarget) && Has(ndTarget))

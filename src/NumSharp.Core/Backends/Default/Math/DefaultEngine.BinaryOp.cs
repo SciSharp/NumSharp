@@ -227,14 +227,34 @@ namespace NumSharp.Backends
             }
 
             FloatingPointErrors.State errorState = op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or
-                BinaryOp.Divide or BinaryOp.FloorDivide or BinaryOp.Power
+                BinaryOp.Divide or BinaryOp.FloorDivide or BinaryOp.Mod or BinaryOp.Power
                 ? FloatingPointErrors.Active : null;
             FloatingPointStatus status = errorState is null ? FloatingPointStatus.None
                 : FloatingPointErrors.Scan(lhs, rhs, where, @out, resultType, errorState.Needed, binary: op);
+            using NDArray pending = ErrorWritebackBuffer(status, lhs, rhs, where, @out);
+            if (pending is not null)
+            {
+                // NumPy reports floating-point status before a COPY_IF_OVERLAP temporary
+                // is written back. Direct outputs keep their writes even when it raises.
+                ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, pending, where);
+                errorState.Report(UfuncName(op), status);
+                UnmanagedStorage.Copyto(@out, pending, NPY_CASTING.NPY_NO_CASTING, where);
+                return @out;
+            }
             NDArray resolved = ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
             NDArray answer = @out is null ? resolved.PyArray_Return() : resolved;
             return status == FloatingPointStatus.None ? answer : FloatingPointErrors.ReportResult(errorState, UfuncName(op), status, answer, @out);
         }
+
+        [NDScopedCovered]
+        private static NDArray ErrorWritebackBuffer(FloatingPointStatus status, NDArray lhs, NDArray rhs, NDArray where, NDArray output)
+            => status != FloatingPointStatus.None && output is not null &&
+               (NeedsErrorWriteback(lhs, output) || NeedsErrorWriteback(rhs, output) || NeedsErrorWriteback(where, output))
+                ? output.copy('K') : null;
+
+        private static bool NeedsErrorWriteback(NDArray operand, NDArray output)
+            => operand is not null && !NDMemOverlap.IsElementwiseAlias(operand, output) &&
+               NDMemOverlap.SolveMayShareMemory(operand, output, maxWork: 1) != MemOverlap.No;
 
         /// <summary>
         /// The dispatch half of <see cref="ExecuteBinaryOp"/>: everything after the loop dtype is resolved and the early

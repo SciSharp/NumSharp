@@ -90,7 +90,14 @@ namespace NumSharp.Backends
 
             // An operand without elements leaves the loop none (or does not broadcast, which the ufunc route reports).
             if (loopIsInteger && lhs.size != 0 && IsSignedInteger(rhs.GetTypeCode) && ContainsNegative(rhs, where))
-                throw new ValueError("Integers to negative integer powers are not allowed.");
+            {
+                if (@out is null)
+                    throw new ValueError("Integers to negative integer powers are not allowed.");
+                if (typeCode.HasValue && typeCode.Value != ResolvePowerResultType(lhs, rhs))
+                    ValidateBinaryInputCasts(lhs.typecode, rhs.typecode, promotedLoop, "power");
+                return ExecuteBinaryUfuncInto(lhs, rhs, BinaryOp.Power, lhs.typecode, rhs.typecode,
+                    promotedLoop, @out, where, integerPowerError: true);
+            }
 
             // The float32 / float64 loops branch on the exponent's STEP inside NumPy's inner-loop call, on every
             // route: NumPy's own decision is replayed there (Default.Power.StrideZero.cs).

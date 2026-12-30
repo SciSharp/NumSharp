@@ -119,17 +119,8 @@ namespace NumSharp
                 return null;
             if (!reflected && !IsNumPyScalar)
             {
-                // NumPy's ndarray fast_scalar_power only recognizes exact Python int and float.
-                object literal = other is NDArray marked && marked.WasPythonLiteral ? marked.Nep50Operand : other;
-                if (IsPythonInteger(literal, out BigInteger exponent))
-                {
-                    if (exponent == 2)
-                        return PreserveProtocolDType(TensorEngine.Square(this), this);
-                    if (exponent == -1 && dtype.kind is 'f' or 'c')
-                        return PreserveProtocolDType(TensorEngine.Reciprocal(this), this);
-                }
-                if (literal is 0.5 or 0.5f && dtype.kind is 'f' or 'c')
-                    return PreserveProtocolDType(TensorEngine.Sqrt(this), this);
+                if (FastArrayPowerOperation(other) is { } fast)
+                    return PreserveProtocolDType(ApplyFastArrayPower(fast), this);
             }
             if (IsNumPyScalar)
             {
@@ -149,11 +140,36 @@ namespace NumSharp
             NDArray right = reflected ? this : operand;
             bool scalarMath = UsesScalarMath(operand);
             using FloatingPointErrors.ScalarOperationLabel label = new(scalarMath, "power");
-            DType loop = operand.WasPythonLiteral && operand.typecode == NPTypeCode.Complex &&
-                         typecode is NPTypeCode.Half or NPTypeCode.Single ? DType.Complex64 : null;
+            DType loop = WeakComplexPowerLoop(operand);
             NDArray result = left.TensorEngine.Power(left, right, loop);
             return RetainBinaryProtocolDType(result, scalarMath, left, right);
         }
+
+        private DType WeakComplexPowerLoop(NDArray operand)
+            => operand.WasPythonLiteral && operand.typecode == NPTypeCode.Complex &&
+               typecode is NPTypeCode.Half or NPTypeCode.Single ? DType.Complex64 : null;
+
+        private UnaryOp? FastArrayPowerOperation(object other)
+        {
+            // NumPy's ndarray fast_scalar_power only recognizes exact Python int and float.
+            object literal = other is NDArray marked && marked.WasPythonLiteral ? marked.Nep50Operand : other;
+            if (IsPythonInteger(literal, out BigInteger exponent))
+            {
+                if (exponent == 2)
+                    return UnaryOp.Square;
+                if (exponent == -1 && dtype.kind is 'f' or 'c')
+                    return UnaryOp.Reciprocal;
+            }
+            return literal is 0.5 or 0.5f && dtype.kind is 'f' or 'c' ? UnaryOp.Sqrt : null;
+        }
+
+        private NDArray ApplyFastArrayPower(UnaryOp operation, NDArray output = null) => operation switch
+        {
+            UnaryOp.Square => TensorEngine.Square(this, @out: output),
+            UnaryOp.Reciprocal => TensorEngine.Reciprocal(this, @out: output),
+            UnaryOp.Sqrt => TensorEngine.Sqrt(this, @out: output),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
 
         private bool DeclinesScalarDivision(object other)
         {
@@ -162,7 +178,7 @@ namespace NumSharp
         }
 
         [NDScopedCovered]
-        private NDArray NumericProtocolOperand(object other, bool reflected, string operation)
+        private NDArray NumericProtocolOperand(object other, bool reflected, string operation, bool checkNarrowCast = true)
         {
             if (other is NDArray array)
                 ObjectDisposedException.ThrowIf(array.IsDisposed, array);
@@ -187,7 +203,7 @@ namespace NumSharp
                 string left = reflected ? name : own, right = reflected ? own : name;
                 throw new TypeError($"unsupported operand type(s) for {operation}: '{left}' and '{right}'");
             }
-            if (typecode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Complex64 &&
+            if (checkNarrowCast && typecode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Complex64 &&
                 FloatingPointErrors.Active is { } errors && (errors.Needed & FloatingPointStatus.Overflow) != 0)
             {
                 object literal = other is NDArray python && python.WasPythonLiteral ? python.Nep50Operand : other;
@@ -198,7 +214,8 @@ namespace NumSharp
                 };
                 bool narrowOverflow = double.IsFinite(value) &&
                     (typecode == NPTypeCode.Half ? Half.IsInfinity((Half)value) : OverflowsSingle(value));
-                if (narrowOverflow || operation == "** or pow()" && literal is Complex complex &&
+                bool narrowsComplex = operation is "** or pow()" or "power" or "add" or "subtract" or "multiply" or "divide" or "@";
+                if (narrowOverflow || narrowsComplex && literal is Complex complex &&
                     (OverflowsSingle(complex.Real) || OverflowsSingle(complex.Imaginary)))
                     errors.Report("cast", FloatingPointStatus.Overflow);
             }

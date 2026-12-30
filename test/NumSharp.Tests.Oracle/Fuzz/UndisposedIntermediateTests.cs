@@ -891,6 +891,8 @@ namespace NumSharp.Tests.Fuzz
                 return "grnd:" + method.GetString();
             if (c.Op == "random_api" && c.Params.TryGetValue("member", out var member))
                 return "random_api:" + member.GetString();
+            if (c.Op == "array_operator" && c.Params.TryGetValue("member", out System.Text.Json.JsonElement slot))
+                return "array_operator:" + slot.GetString();
             return null;
         }
 

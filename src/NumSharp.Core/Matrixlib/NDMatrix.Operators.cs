@@ -507,7 +507,7 @@ namespace NumSharp
         /// <remarks>The product is cast to this matrix's dtype with an unsafe cast, as NumPy's assignment does:
         ///     an int matrix times 2.5 keeps truncated integers.</remarks>
         [NDScoped]
-        public NDMatrix __imul__(object other)
+        public override NDMatrix __imul__(object other)
         {
             NDMatrix product = Product(this, AsOperand(other));
             np.copyto(this, product, casting: "unsafe");
@@ -569,11 +569,13 @@ namespace NumSharp
         /// <remarks>The result is cast to this matrix's dtype with an unsafe cast: the inverse of an integer
         ///     matrix is truncated.</remarks>
         [NDScoped]
-        public NDMatrix __ipow__(object other)
+        public override NDMatrix __ipow__(object other)
         {
             NDMatrix power = __pow__(other);
-            // n == 1 returns this matrix itself: nothing to store.
-            if (!ReferenceEquals(power, this))
+            // n == 1 returns this matrix itself. NumPy still checks the slice assignment's writeability.
+            if (ReferenceEquals(power, this))
+                NumSharpException.ThrowIfNotWriteable(Shape, "assignment destination");
+            else
                 np.copyto(this, power, casting: "unsafe");
             return this;
         }

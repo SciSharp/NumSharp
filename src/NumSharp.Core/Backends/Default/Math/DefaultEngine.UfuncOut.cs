@@ -604,7 +604,7 @@ namespace NumSharp.Backends
         private unsafe NDArray ExecuteBinaryUfuncInto(
             NDArray lhs, NDArray rhs, BinaryOp op,
             NPTypeCode lhsType, NPTypeCode rhsType, NPTypeCode resultType,
-            NDArray? @out, NDArray? where, bool hasComplex64 = false)
+            NDArray? @out, NDArray? where, bool hasComplex64 = false, bool integerPowerError = false)
         {
             // A read-only out is rejected FIRST — NumPy reports "output array is read-only"
             // ahead of any where/cast/shape error (probed 2.4.2: the message wins even when the
@@ -620,7 +620,8 @@ namespace NumSharp.Backends
             // A text out= (no input is text — the string guard answered those): the numeric loop's results formatted into it.
             if (@out is not null && @out.typecode == NPTypeCode.String)
                 return IntoTextOut(name, resultType, BroadcastUfuncInputs(lhs, rhs, @out, where).LeftShape, new[] { lhs, rhs },
-                    @out, where, w => ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, null, w, hasComplex64));
+                    @out, where, w => ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, null, w,
+                        hasComplex64, integerPowerError));
             if (@out is not null)
                 ValidateOutCast(resultType, @out.typecode, name);
 
@@ -653,6 +654,21 @@ namespace NumSharp.Backends
 
             if (target.size == 0)
                 return target;
+
+            if (integerPowerError)
+            {
+                try
+                {
+                    RunIntegerPowerUntilError(lhs, rhs, target, resultType, where);
+                    return target;
+                }
+                catch
+                {
+                    if (@out is null)
+                        target.Dispose();
+                    throw;
+                }
+            }
 
             if (hasComplex64)
             {

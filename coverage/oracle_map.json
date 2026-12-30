@@ -178,6 +178,7 @@
       "ndarray.bit_count": {"param": "member", "ids": ["numpy.{value}"], "note": "Scalar integer population counts over all signed and unsigned widths, including their extremes."},
       "ndarray.numerator": {"param": "member", "ids": ["numpy.{value}"], "note": "The integer scalar numerator returns the original scalar by identity."},
       "ndarray.__abs__": {"param": "member", "ids": ["numpy.{value}"], "note": "The direct absolute-value slot on ndarray or the specified scalar class."},
+      "array_operator": {"param": "member", "ids": ["numpy.{value}"], "note": "Direct array operator calls, including output identity, shared storage, and the receiver after writeback."},
       "ndarray.__floordiv__": {"param": "member", "ids": ["numpy.{value}"], "note": "The direct floor-division slot on ndarray or the specified scalar class."},
       "ndarray.__rfloordiv__": {"param": "member", "ids": ["numpy.{value}"], "note": "Reflected floor division on ndarray or the specified scalar class."},
       "ndarray.__divmod__": {"param": "member", "ids": ["numpy.{value}"], "note": "Both divmod results on ndarray or the specified scalar class."},

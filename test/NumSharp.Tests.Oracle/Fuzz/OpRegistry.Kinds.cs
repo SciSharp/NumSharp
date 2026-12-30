@@ -623,6 +623,7 @@ namespace NumSharp.Tests.Fuzz
                 return PolyClassText(op, p, ops);
             switch (op)
             {
+                case "array_operator": return ApplyArrayOperator(p, ops);
                 case "ndarray.__abs__":
                 case "ndarray.__floordiv__":
                 case "ndarray.__rfloordiv__":

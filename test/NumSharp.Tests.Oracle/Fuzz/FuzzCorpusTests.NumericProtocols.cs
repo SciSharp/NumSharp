@@ -12,6 +12,9 @@ namespace NumSharp.Tests.Fuzz
         [TestMethod, TestCategory("FuzzMatrix")]
         public void NumericProtocols() => RunCorpus("numeric_protocols.jsonl");
 
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void ArrayOperators() => RunCorpus("array_operators.jsonl");
+
         private sealed class NumericProtocolExpected
         {
             public string Value { get; set; }
