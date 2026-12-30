@@ -131,8 +131,9 @@ dimensions, so `np.empty(x.Shape)` must not hand the allocator the view's addres
   is always writeable.
 - A zero-size allocation gets ALL-ZERO strides, whatever layout was asked for (`PyArray_NewFromDescr_int`: "Make sure all
   the strides are 0"): `np.zeros((2, 0, 3))`, an empty ufunc result, an empty keepdims reduction. A VIEW of extent 0
-  is not an allocation and keeps the strides its slicing computed in NumPy (`a[:0]` of a (4, 3) int64 array has
-  `(24, 8)`; NumSharp zeroes the empty axis's stride there, `OpenBugs.EmptyStrides.cs`). The buffer export recomputes
+  is not an allocation and keeps the strides its slicing computed (`a[:0]` of a (4, 3) int64 array has `(24, 8)`).
+  On an empty indexed axis NumPy resets the step to 1 and start to 0, so `Shape.Slice` uses the parent's stride.
+  The buffer export recomputes
   strides for every contiguous array (`MemoryView.strides`, NumPy's `_buffer_info_new`), so
   `np.empty((0, 3)).data.strides` is `(24, 8)`.
 - A shape used only for its dimensions (NumPy's `size` tuple, every `np.random` sampler) goes through the stricter

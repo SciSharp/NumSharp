@@ -70,23 +70,21 @@ namespace NumSharp.Backends
             if (offset > oldSize - newSize)
                 throw new ValueError("new type plus offset is larger than original type");
 
-            var dims = _shape.dimensions;
+            long[] dims = _shape.dimensions;
             int ndim = dims.Length;
 
-            // Empty array: no bytes to alias. Keep the dims, change only the dtype (validation already
-            // ran, since NumPy rejects an oversized field even on an empty array). A C-order empty storage of
-            // the new dtype that is still a VIEW of this one (EmptyFieldView) is the observable result.
+            // Element strides (old dtype) -> new-dtype element strides, keeping the BYTE stride constant.
+            long[] oldStrides = _shape.strides;
+            long[] newStrides = new long[ndim];
+            for (int i = 0; i < ndim; i++)
+                newStrides[i] = oldStrides[i] * oldSize / newSize;
+
+            // No bytes to alias. The empty view retains the dimensions and byte strides.
             if (_shape.size == 0 || InternalArray == null)
             {
-                var emptyShape = ndim == 0 ? Shape.NewScalar() : new Shape(dims, 'C', copy: false);
+                Shape emptyShape = ndim == 0 ? Shape.NewScalar() : new Shape(dims, newStrides, 0, 0);
                 return EmptyFieldView(ArraySlice.Allocate(InfoOf<T>.NPTypeCode, emptyShape.size, false), emptyShape);
             }
-
-            // Element strides (old dtype) -> new-dtype element strides, keeping the BYTE stride constant.
-            var oldStrides = _shape.strides;
-            var newStrides = new long[ndim];
-            for (int i = 0; i < ndim; i++)
-                newStrides[i] = oldStrides[i] * oldSize / newSize; // == oldByteStride / newSize, always exact
 
             // Byte position of logical element [0,…,0] from the buffer base. _shape.offset*oldSize is a whole
             // multiple of newSize (newSize | oldSize), so the sub-element remainder is exactly offset % newSize.
@@ -213,7 +211,7 @@ namespace NumSharp.Backends
             NPTypeCode fieldCode = descr.GetTypeCode();
             int ndim = dims.Length;
             bool emptyField = _shape.size == 0 || InternalArray == null;
-            long[] newStrides = subarrayField ? new long[ndim] : null;
+            long[] newStrides = new long[ndim];
             if (subarrayField)
             {
                 AllocationGuard.CheckDimensions(dims, newSize);
@@ -225,16 +223,18 @@ namespace NumSharp.Backends
                     emptyField |= length == 0;
                     stride *= Math.Max(1, length);
                 }
-                for (int axis = 0; axis < outerRank; axis++)
-                    newStrides[axis] = FieldStride(axis, dims[axis], newSize, descr, emptyField);
             }
+
+            // Even an empty field view keeps the parent's byte strides where they can be expressed
+            // in whole field elements. A reversed slice of a record array still has negative strides.
+            for (int axis = 0; axis < outerRank; axis++)
+                newStrides[axis] = FieldStride(axis, dims[axis], newSize, descr, emptyField);
 
             // Empty array: no bytes to alias - an empty storage of the field dtype with the same dims that is still a VIEW
             // of this one (the numeric path's answer, EmptyFieldView; NumPy's empty view addresses nothing either).
             if (emptyField)
             {
-                Shape emptyShape = subarrayField ? new Shape(dims, newStrides, 0, 0)
-                    : ndim == 0 ? Shape.NewScalar() : new Shape(dims, 'C', copy: false);
+                Shape emptyShape = ndim == 0 ? Shape.NewScalar() : new Shape(dims, newStrides, 0, 0);
                 IArraySlice emptySlice = voidField ? VoidArraySlice.Allocate(descr, emptyShape.size, false)
                     : stringField ? StringArraySlice.Allocate(descr, emptyShape.size, false)
                         : ArraySlice.Allocate(fieldCode, emptyShape.size, false);
@@ -242,16 +242,6 @@ namespace NumSharp.Backends
                 empty.WriteProtected = WriteProtected;
                 empty.SetLaneDescr(descr);
                 return empty;
-            }
-
-            // Element strides (old dtype) -> field strides with the BYTE stride kept. An axis longer than 1 whose byte
-            // stride is not a whole number of field items cannot be expressed in NumSharp's element strides; a length-1
-            // axis is only read at index 0, so its stride is free (the truncated quotient is as good as any).
-            if (!subarrayField)
-            {
-                newStrides = new long[ndim];
-                for (int axis = 0; axis < ndim; axis++)
-                    newStrides[axis] = FieldStride(axis, dims[axis], newSize, descr, empty: false);
             }
 
             // Byte position of element [0,...,0] from the buffer base; its remainder modulo the field size goes into the

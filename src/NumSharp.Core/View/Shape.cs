@@ -1519,9 +1519,9 @@ namespace NumSharp
                 long count = Math.Abs(slice_def.Count);
                 sliced_axes[kept] = count;
 
-                // new_stride = parent.stride * step
-                // Negative step produces negative stride (for reversed iteration)
-                sliced_strides_list[kept] = strides[i] * slice_def.Step;
+                // NumPy's get_view_from_index uses step 1 for an empty selection, even when the
+                // requested slice had a different step. Keep the parent byte stride for that axis.
+                sliced_strides_list[kept] = count == 0 ? strides[i] : strides[i] * slice_def.Step;
                 kept++;
             }
 
