@@ -66,8 +66,26 @@ namespace NumSharp.Backends
         }
 
         private TypedSlices _slices;
-        public IArraySlice InternalArray;
-        public unsafe byte* Address;
+        private IArraySlice _buffer;
+        private unsafe byte* _address;
+        internal bool UsesByteStrides { get; private set; }
+
+        public IArraySlice InternalArray
+        {
+            get => UsesByteStrides ? throw ByteStrideAccessError() : _buffer;
+            set => _buffer = value;
+        }
+
+        public unsafe byte* Address
+        {
+            get => UsesByteStrides ? throw ByteStrideAccessError() : _address;
+            set => _address = value;
+        }
+
+        internal IArraySlice BufferOwner => _buffer;
+        internal unsafe byte* BufferAddress => _address;
+        internal int StrideUnit => UsesByteStrides ? 1 : ItemBytes;
+        internal unsafe byte* DataAddress => _address + _shape.offset * StrideUnit;
         public long Count;
 
         protected Type _dtype;
@@ -235,7 +253,7 @@ namespace NumSharp.Backends
 
                 // A storage without a known descriptor has no alignment requirement to check.
                 int alignment = Descr?.alignment ?? 1;
-                return ((nuint)Address & (nuint)(alignment - 1)) == 0;
+                return UsesByteStrides ? IsByteLayoutAligned(alignment) : ((nuint)_address & (nuint)(alignment - 1)) == 0;
             }
         }
 
@@ -393,6 +411,8 @@ namespace NumSharp.Backends
                 // A string element's width is a property of the DESCRIPTOR (S5 is 5 bytes, U5 is 20), not of the lane.
                 if (_typecode == NPTypeCode.String)
                 {
+                    if (UsesByteStrides)
+                        return Descr.itemsize;
                     if (InternalArray is StringArraySlice strings)
                         return strings.ItemSize;
                     // The loud refusal of every raw route (docs/plans/strings-phase1-completion.md §3, rule 2): a StringDType
@@ -417,7 +437,7 @@ namespace NumSharp.Backends
         ///     overlap test). A route that copies or reinterprets elements must read <see cref="DTypeSize"/>, which refuses a
         ///     <c>StringDType</c> storage.
         /// </remarks>
-        public int ItemBytes => InternalArray is VStringArraySlice ? VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING : DTypeSize;
+        public int ItemBytes => _buffer is VStringArraySlice ? VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING : DTypeSize;
 
         /// <summary>
         ///     The shape representing the data in this storage.
@@ -2164,6 +2184,12 @@ namespace NumSharp.Backends
         [MethodImpl(Optimize)]
         public unsafe T[] ToArray<T>() where T : unmanaged
         {
+            if (UsesByteStrides)
+            {
+                if (typeof(T).GetTypeCode() != _typecode)
+                    throw new ArrayTypeMismatchException($"The given type argument '{typeof(T).Name}' doesn't match the type of the internal data '{_typecode}'");
+                return CopyByteLayoutToArray<T>();
+            }
             if (typeof(T).GetTypeCode() != InternalArray.TypeCode)
                 throw new ArrayTypeMismatchException($"The given type argument '{typeof(T).Name}' doesn't match the type of the internal data '{InternalArray.TypeCode}'");
 

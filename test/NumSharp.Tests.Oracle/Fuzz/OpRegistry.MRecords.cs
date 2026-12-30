@@ -21,8 +21,15 @@ namespace NumSharp.Tests.Fuzz
                 NDMaskedRecords result = np.ma.mrecords.MaskedRecords(Shape.Vector(2), np.dtype("i2,i2"),
                     buf: new byte[8], mask: ReadOptionalRecordArgument(parameters, "mask"),
                     hard_mask: true, fill_value: 12, copy: parameters.ContainsKey("copy"));
-                return DescribeMRecords(result) + ":" + NDPyObject.Repr(result.hardmask) + ":" +
-                    PyLiteral.Repr(new PyTuple(new List<object>((object[])result.fill_value)));
+                try
+                {
+                    return DescribeMRecords(result) + ":" + NDPyObject.Repr(result.hardmask) + ":" +
+                        PyLiteral.Repr(new PyTuple(new List<object>((object[])result.fill_value)));
+                }
+                finally
+                {
+                    result._fill_value?.Dispose();
+                }
             }
             if (member == "fromtextfile")
             {
@@ -79,7 +86,8 @@ namespace NumSharp.Tests.Fuzz
                 case "__len__":
                     return records.__len__().ToString(CultureInfo.InvariantCulture);
                 case "__repr__":
-                    return records.__repr__();
+                    try { return records.__repr__(); }
+                    finally { records._fill_value?.Dispose(); }
                 case "__str__":
                     return records.__str__();
                 case "harden_mask":

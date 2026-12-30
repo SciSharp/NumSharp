@@ -137,7 +137,8 @@ namespace NumSharp
             int width = target.dtypesize;
             if (width == 0 || target.size == 0)
                 return;
-            if (!normalize && sameShape && target.Storage.Address + target.Shape.offset * width == mask.Storage.Address + mask.Shape.offset * width &&
+            if (!normalize && sameShape && target.Storage.DataAddress == mask.Storage.DataAddress &&
+                target.Storage.StrideUnit == mask.Storage.StrideUnit &&
                 target.Shape.strides.AsSpan().SequenceEqual(mask.Shape.strides))
                 return;
 
@@ -181,7 +182,7 @@ namespace NumSharp
 
         internal static unsafe bool RecordItemTruth(NDArray source)
         {
-            bool value = IsTrue(source.dtype, source.Storage.Address + source.Shape.offset * source.dtypesize);
+            bool value = IsTrue(source.dtype, source.Storage.DataAddress);
             GC.KeepAlive(source);
             return value;
         }

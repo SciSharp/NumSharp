@@ -92,7 +92,7 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">The storage has no element type.</exception>
         public unsafe object GetAtIndex(long index)
         {
-            long off = _shape.TransformOffsetChecked(index);
+            long off = FlatStorageOffset(index);
             return ElementAt(off);
         }
 
@@ -119,6 +119,8 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">The storage has no element type.</exception>
         private unsafe object ElementAt(long off)
         {
+            if (UsesByteStrides)
+                return Descr.Meta.getitem(Descr, _address + off, _buffer);
             switch (TypeCode)
             {
                 case NPTypeCode.Boolean: return *((bool*)Address + off);
@@ -181,7 +183,7 @@ namespace NumSharp.Backends
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
         public unsafe T GetAtIndex<T>(long index) where T : unmanaged
-            => ReadAs<T>(_shape.TransformOffsetChecked(index));
+            => ReadAs<T>(FlatStorageOffset(index));
 
         /// <summary>
         /// Gets a sub-array based on the given indices, returning a view that shares memory.
@@ -218,6 +220,8 @@ namespace NumSharp.Backends
         [MethodImpl(OptimizeAndInline)]
         public UnmanagedStorage GetData(int[] indices)
         {
+            if (UsesByteStrides)
+                return indices.Length == 0 ? this : GetView(Array.ConvertAll(indices, static index => Slice.Index(index)));
             var this_shape = Shape;
 
             // ReSharper disable once ConvertIfStatementToReturnStatement
@@ -296,6 +300,8 @@ namespace NumSharp.Backends
         [MethodImpl(OptimizeAndInline)]
         public UnmanagedStorage GetData(params long[] indices)
         {
+            if (UsesByteStrides)
+                return indices.Length == 0 ? this : GetView(Array.ConvertAll(indices, static index => Slice.Index(index)));
             var this_shape = Shape;
 
             // ReSharper disable once ConvertIfStatementToReturnStatement

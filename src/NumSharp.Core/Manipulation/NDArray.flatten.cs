@@ -26,6 +26,17 @@ namespace NumSharp
 
         private NDArray FlattenCore(char order)
         {
+            if (Storage.UsesByteStrides)
+            {
+                // CopyAs lays the cells out in reading order and preserves the byte order of the descriptor.
+                // Relabel the fresh buffer so flatten still returns an owning array.
+                NDArray copy = this.copy(order);
+                int step = copy.Storage.UsesByteStrides ? copy.dtypesize : 1;
+                Shape vector = new(new long[] { size }, new long[] { size == 0 ? 0 : step }, 0, copy.Shape.bufferSize);
+                copy.Storage.SetShapeUnsafe(vector);
+                return copy;
+            }
+
             // 'K' reads the elements in NpyIter's KEEPORDER sequence (PyArray_Flatten -> PyArray_CopyAsFlat), which is C or F
             // for a C- or F-contiguous array and the input's own axis order otherwise.
             if (order == 'K' || order == 'k')

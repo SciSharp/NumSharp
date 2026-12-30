@@ -94,9 +94,9 @@ namespace NumSharp.Backends
             try
             {
                 iterator.Run(o, outputSize,
-                    ComparisonTransfer(output.dtype, DType.Boolean, output.Storage.VStringSlice?.Allocator, null),
-                    ComparisonTransfer(DType.Boolean, output.dtype, null, output.Storage.VStringSlice?.Allocator),
-                    x, inputSize, ComparisonTransfer(input.dtype, DType.Boolean, input.Storage.VStringSlice?.Allocator, null),
+                    ResolveReductionTransfer(output.dtype, DType.Boolean, output.Storage.VStringSlice?.Allocator, null),
+                    ResolveReductionTransfer(DType.Boolean, output.dtype, null, output.Storage.VStringSlice?.Allocator),
+                    x, inputSize, ResolveReductionTransfer(input.dtype, DType.Boolean, input.Storage.VStringSlice?.Allocator, null),
                     skip, NumPyMinMaxLoops.Seq<byte, TRule>(), m);
             }
             finally

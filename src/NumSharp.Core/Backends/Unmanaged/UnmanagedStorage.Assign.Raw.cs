@@ -62,17 +62,16 @@ namespace NumSharp.Backends
             long* ob = stackalloc long[rank];
             long* om = stackalloc long[rank];
 
-            // Byte strides: a string's width and a StringDType cell's 16 bytes are the descriptor's item size (ItemBytes),
-            // never the lane's.
-            int dItem = dst.ItemBytes, sItem = src.ItemBytes;
+            // Convert each operand's layout units to bytes before preparing the walk.
+            int dItem = dst.StrideUnit, sItem = src.StrideUnit;
             for (int d = 0; d < ndim; d++)
             {
                 shape[d] = ds.dimensions[d];
                 sa[d] = ds.strides[d] * dItem;
             }
             BroadcastRawStrides(src.Shape, ndim, sItem, sb);
-            byte* a = dst.Address + ds.offset * dItem;
-            byte* b = src.Address + src.Shape.offset * sItem;
+            byte* a = dst.BufferAddress + ds.offset * dItem;
+            byte* b = src.BufferAddress + src.Shape.offset * sItem;
             byte* m;
             if (mask is null)
             {
@@ -84,7 +83,7 @@ namespace NumSharp.Backends
             else
             {
                 BroadcastRawStrides(mask.Shape, ndim, 1, sm);
-                m = mask.Address + mask.Shape.offset;
+                m = mask.BufferAddress + mask.Shape.offset;
             }
 
             int n = RawArrayIter.PrepareThree(ndim, shape, ref a, sa, ref b, sb, ref m, sm, oShape, oa, ob, om);

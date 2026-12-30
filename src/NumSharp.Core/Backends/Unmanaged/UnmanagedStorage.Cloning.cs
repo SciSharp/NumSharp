@@ -34,6 +34,8 @@ namespace NumSharp.Backends
         /// <seealso cref="Clone"/>
         public UnmanagedStorage Alias()
         {
+            if (UsesByteStrides)
+                return ByteStrideView(Descr, _shape);
             var r = new UnmanagedStorage();
             // A fresh view re-reports ALIGNED even when the source was setflags(align: false)-cleared:
             // NumPy recomputes alignment for every new array object from the data pointer, and NumSharp
@@ -78,6 +80,8 @@ namespace NumSharp.Backends
         /// <seealso cref="Clone"/>
         public unsafe UnmanagedStorage Alias(Shape shape)
         {
+            if (UsesByteStrides)
+                return ByteStrideView(Descr, shape);
             var r = new UnmanagedStorage();
             r._typecode = _typecode;
             r._dtype = _dtype;
@@ -151,6 +155,8 @@ namespace NumSharp.Backends
         /// <seealso cref="Clone"/>
         public UnmanagedStorage Alias(ref Shape shape)
         {
+            if (UsesByteStrides)
+                return ByteStrideView(Descr, shape);
             var r = new UnmanagedStorage();
             // A view inherits writeability from what it aliases, and re-reports ALIGNED (see Alias(Shape));
             // the broadcast-writeable override re-inherits the same way (see Alias(Shape)).

@@ -70,11 +70,12 @@ namespace NumSharp.Backends
             {
                 Shape target = ExpandedByteLayout(destination, destinationType, destinationOffset, out DType element);
                 Shape original = source.Shape;
+                int sourceUnit = source.Storage.StrideUnit;
                 long[] strides = new long[target.NDim];
                 for (int axis = 0; axis < original.NDim; axis++)
-                    strides[axis] = original.strides[axis] * source.dtypesize;
-                Shape values = new(target.dimensions, strides, original.offset * source.dtypesize + sourceOffset,
-                    original.bufferSize * source.dtypesize);
+                    strides[axis] = original.strides[axis] * sourceUnit;
+                Shape values = new(target.dimensions, strides, original.offset * sourceUnit + sourceOffset,
+                    original.bufferSize * sourceUnit);
                 using NDArray targetBytes = ByteAlias(destination, target);
                 using NDArray sourceBytes = ByteAlias(source, values);
                 CopyRecordFields(targetBytes, element, 0, sourceBytes, sourceType, 0, matchNames: false, zeroMissing: false);
@@ -263,17 +264,17 @@ namespace NumSharp.Backends
             Shape original = array.Shape;
             long[] dims = SubarrayDTypeLayout.ExpandDimensions(original.dimensions, dtype, out element);
             AllocationGuard.CheckDimensions(dims, element.itemsize);
-            long width = array.dtypesize;
+            int unit = array.Storage.StrideUnit;
             long[] strides = new long[dims.Length];
             for (int axis = 0; axis < original.NDim; axis++)
-                strides[axis] = original.strides[axis] * width;
+                strides[axis] = original.strides[axis] * unit;
             long stride = element.itemsize;
             for (int axis = dims.Length - 1; axis >= original.NDim; axis--)
             {
                 strides[axis] = stride;
                 stride *= dims[axis];
             }
-            return new Shape(dims, strides, original.offset * width + offset, original.bufferSize * width);
+            return new Shape(dims, strides, original.offset * unit + offset, original.bufferSize * unit);
         }
 
         private static NDArray ByteAlias(NDArray array, Shape shape)
@@ -296,8 +297,9 @@ namespace NumSharp.Backends
             Span<long> scratch = stackalloc long[rank * 4];
             NDAtIndex iterator = new(array.Shape, sequence.Shape, index,
                 scratch[..rank], scratch.Slice(rank, rank), scratch.Slice(rank * 2, rank), scratch[(rank * 3)..]);
-            byte* indexed = array.Storage.Address;
-            byte* values = sequence.Storage.Address;
+            byte* indexed = array.Storage.BufferAddress;
+            byte* values = sequence.Storage.BufferAddress;
+            int indexedUnit = array.Storage.StrideUnit, valueUnit = sequence.Storage.StrideUnit;
             long capacity = array.Shape.bufferSize;
             DType dtype = array.dtype;
             bool copyPadding = !scatter || CellsArePacked(dtype);
@@ -305,8 +307,8 @@ namespace NumSharp.Backends
             {
                 if ((ulong)offset >= (ulong)capacity)
                     throw new IndexError("record index points outside the array buffer");
-                byte* element = indexed + offset * width;
-                byte* ordered = values + sequenceOffset * width;
+                byte* element = indexed + offset * indexedUnit;
+                byte* ordered = values + sequenceOffset * valueUnit;
                 if (scatter && !copyPadding)
                     CopyRecordPayload(dtype, element, ordered);
                 else if (scatter)
@@ -316,7 +318,7 @@ namespace NumSharp.Backends
             }
         }
 
-        private static bool CellsArePacked(DType type)
+        internal static bool CellsArePacked(DType type)
         {
             if (type.SubarrayLayout is { } subarray)
                 return CellsArePacked(subarray.BaseType);
@@ -345,7 +347,13 @@ namespace NumSharp.Backends
             NumSharpException.ThrowIfNotWriteable(target.Shape);
             Shape.AssignmentBroadcastStrides(target.Shape.dimensions, source.Shape.dimensions, source.Shape.strides,
                 "input array", stripLeadingUnitAxes: true);
-            UnmanagedStorage.RawArrayAssignArray(target.Storage, source.Storage, null, (pointers, strides, count, _) =>
+            CopyRecordPayloadRuns(target.Storage, source.Storage);
+        }
+
+        internal static unsafe void CopyRecordPayloadRuns(UnmanagedStorage target, UnmanagedStorage source, UnmanagedStorage mask = null)
+        {
+            DType type = target.Descr;
+            UnmanagedStorage.RawArrayAssignArray(target, source, mask, (pointers, strides, count, _) =>
             {
                 byte* from = (byte*)pointers[0];
                 byte* into = (byte*)pointers[1];
@@ -428,69 +436,75 @@ namespace NumSharp.Backends
         internal static unsafe void CopyField(NDArray destination, FieldElement into, NDArray source, FieldElement from,
             int components = 1)
         {
-            if (destination.size == 0 || into.DType.itemsize == 0)
-                return;
-
-            DType input = from.DType;
-            DType output = into.DType;
             try
             {
-                if (input == output && input.Meta is not VStringDTypeMeta)
-                {
-                    CopyMatchingFields(destination, into, source, from, components, swap: false);
-                    return;
-                }
-                if (output.Meta is VoidDTypeMeta && output.RecordLayout is null)
-                {
-                    CopyOpaqueField(destination, into, source, from, components);
-                    return;
-                }
-
-                DType nativeInput = input.isnative ? input : input.newbyteorder("=");
-                DType nativeOutput = output.isnative ? output : output.newbyteorder("=");
-                if (nativeInput == nativeOutput && input.Meta is not VStringDTypeMeta)
-                {
-                    CopyMatchingFields(destination, into, source, from, components, swap: input.isnative != output.isnative);
-                    return;
-                }
-
-                NDCastInfo cast = DTypeCasting.GetDTypeTransferFunction(aligned: false, -1, -1, nativeInput, nativeOutput,
-                    moveReferences: false, out _, srcAllocator: source.Storage.VStringSlice?.Allocator,
-                    dstAllocator: destination.Storage.VStringSlice?.Allocator);
-                if (input.isnative)
-                {
-                    UnmanagedStorage.RawArrayAssignArray(destination.Storage, source.Storage, null, (pointers, strides, count, _) =>
-                    {
-                        byte* current = (byte*)pointers[0] + from.Offset;
-                        byte* target = (byte*)pointers[1] + into.Offset;
-                        if (components == 1)
-                        {
-                            RunNativeCast(cast, current, strides[0], output, target, strides[1], count);
-                            return;
-                        }
-                        int inputWidth = input.itemsize;
-                        int outputWidth = output.itemsize;
-                        if (strides[0] == (long)components * inputWidth && strides[1] == (long)components * outputWidth)
-                        {
-                            RunNativeCast(cast, current, inputWidth, output, target, outputWidth, count * components);
-                            return;
-                        }
-                        for (long row = 0; row < count; row++)
-                        {
-                            RunNativeCast(cast, current, inputWidth, output, target, outputWidth, components);
-                            current += strides[0];
-                            target += strides[1];
-                        }
-                    });
-                }
-                else
-                    CopyByteSwappedField(destination, into, source, from, cast, components);
+                CopyField(destination.Storage, into, source.Storage, from, components);
             }
             finally
             {
                 GC.KeepAlive(source);
                 GC.KeepAlive(destination);
             }
+        }
+
+        internal static unsafe void CopyField(UnmanagedStorage destination, FieldElement into, UnmanagedStorage source,
+            FieldElement from, int components = 1, UnmanagedStorage mask = null)
+        {
+            if (destination.Shape.size == 0 || into.DType.itemsize == 0)
+                return;
+
+            DType input = from.DType;
+            DType output = into.DType;
+            if (input == output && input.Meta is not VStringDTypeMeta)
+            {
+                CopyMatchingFields(destination, into, source, from, components, swap: false, mask);
+                return;
+            }
+            if (output.Meta is VoidDTypeMeta && output.RecordLayout is null)
+            {
+                CopyOpaqueField(destination, into, source, from, components, mask);
+                return;
+            }
+
+            DType nativeInput = input.isnative ? input : input.newbyteorder("=");
+            DType nativeOutput = output.isnative ? output : output.newbyteorder("=");
+            if (nativeInput == nativeOutput && input.Meta is not VStringDTypeMeta)
+            {
+                CopyMatchingFields(destination, into, source, from, components, swap: input.isnative != output.isnative, mask);
+                return;
+            }
+
+            NDCastInfo cast = DTypeCasting.GetDTypeTransferFunction(aligned: false, -1, -1, nativeInput, nativeOutput,
+                moveReferences: false, out _, srcAllocator: source.VStringSlice?.Allocator,
+                dstAllocator: destination.VStringSlice?.Allocator);
+            if (input.isnative)
+            {
+                UnmanagedStorage.RawArrayAssignArray(destination, source, mask, (pointers, strides, count, _) =>
+                {
+                    byte* current = (byte*)pointers[0] + from.Offset;
+                    byte* target = (byte*)pointers[1] + into.Offset;
+                    if (components == 1)
+                    {
+                        RunNativeCast(cast, current, strides[0], output, target, strides[1], count);
+                        return;
+                    }
+                    int inputWidth = input.itemsize;
+                    int outputWidth = output.itemsize;
+                    if (strides[0] == (long)components * inputWidth && strides[1] == (long)components * outputWidth)
+                    {
+                        RunNativeCast(cast, current, inputWidth, output, target, outputWidth, count * components);
+                        return;
+                    }
+                    for (long row = 0; row < count; row++)
+                    {
+                        RunNativeCast(cast, current, inputWidth, output, target, outputWidth, components);
+                        current += strides[0];
+                        target += strides[1];
+                    }
+                });
+            }
+            else
+                CopyByteSwappedField(destination, into, source, from, cast, components, mask);
         }
 
         private static unsafe void RunNativeCast(NDCastInfo cast, byte* source, long sourceStride, DType output,
@@ -501,12 +515,12 @@ namespace NumSharp.Backends
                 output.Meta.copyswapn(output, target, targetStride, null, 0, count, swap: true);
         }
 
-        private static unsafe void CopyMatchingFields(NDArray destination, FieldElement into, NDArray source,
-            FieldElement from, int components, bool swap)
+        private static unsafe void CopyMatchingFields(UnmanagedStorage destination, FieldElement into, UnmanagedStorage source,
+            FieldElement from, int components, bool swap, UnmanagedStorage mask)
         {
             DType type = from.DType;
             int width = type.itemsize;
-            UnmanagedStorage.RawArrayAssignArray(destination.Storage, source.Storage, null, (pointers, strides, count, _) =>
+            UnmanagedStorage.RawArrayAssignArray(destination, source, mask, (pointers, strides, count, _) =>
             {
                 byte* input = (byte*)pointers[0] + from.Offset;
                 byte* output = (byte*)pointers[1] + into.Offset;
@@ -530,8 +544,8 @@ namespace NumSharp.Backends
             });
         }
 
-        private static unsafe void CopyOpaqueField(NDArray destination, FieldElement into, NDArray source, FieldElement from,
-            int components)
+        private static unsafe void CopyOpaqueField(UnmanagedStorage destination, FieldElement into, UnmanagedStorage source,
+            FieldElement from, int components, UnmanagedStorage mask)
         {
             int inputWidth = from.DType.itemsize;
             int outputWidth = into.DType.itemsize;
@@ -543,7 +557,7 @@ namespace NumSharp.Backends
             {
                 fixed (byte* scratchBytes = scratch)
                 {
-                    UnmanagedStorage.RawArrayAssignArray(destination.Storage, source.Storage, null,
+                    UnmanagedStorage.RawArrayAssignArray(destination, source, mask,
                         (pointers, strides, count, state) =>
                         {
                             byte* input = (byte*)pointers[0] + from.Offset;
@@ -575,8 +589,8 @@ namespace NumSharp.Backends
             }
         }
 
-        private static unsafe void CopyByteSwappedField(NDArray destination, FieldElement into, NDArray source,
-            FieldElement from, NDCastInfo cast, int components)
+        private static unsafe void CopyByteSwappedField(UnmanagedStorage destination, FieldElement into, UnmanagedStorage source,
+            FieldElement from, NDCastInfo cast, int components, UnmanagedStorage mask)
         {
             const int stackBytes = 256;
             int width = from.DType.itemsize;
@@ -588,7 +602,7 @@ namespace NumSharp.Backends
             {
                 fixed (byte* buffer = scratch)
                 {
-                    UnmanagedStorage.RawArrayAssignArray(destination.Storage, source.Storage, null, (pointers, strides, count, state) =>
+                    UnmanagedStorage.RawArrayAssignArray(destination, source, mask, (pointers, strides, count, state) =>
                     {
                         byte* input = (byte*)pointers[0] + from.Offset;
                         byte* output = (byte*)pointers[1] + into.Offset;

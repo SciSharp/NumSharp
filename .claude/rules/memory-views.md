@@ -83,6 +83,12 @@ A view keeps its source's engine (`UnmanagedStorage.Engine`: `Alias`, the new-st
   `NDArray.Greater.cs` / `NDArray.Lower.cs` (comparisons returning `NDArray<bool>`). Indexing is
   `Selection/NDArray.Indexing*.cs` (`selection-indexing.md`).
 
+- A packed record field can start an `int32` every five bytes, and a non-native field retains its byte order.
+  These views keep the same counted buffer and use byte units for `Shape.offset`, `Shape.strides` and the buffer extent.
+  Use `UnmanagedStorage.StrideUnit` to scale a layout quantity, `ItemBytes` for the size of a cell, and `DataAddress`
+  for the first cell's address in a byte-aware path. `Address` and `InternalArray` guard paths that assume offsets
+  are typed element indices. Typed element access and descriptor transfers read and write the underlying bytes directly.
+
 A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
 - Every NDArray holds one counted reference on its storage's slice (`TryAddRef` at construction, `Release` on `Dispose`),
   and an ordinary view shares the owner's slice.

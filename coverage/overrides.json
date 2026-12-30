@@ -37,7 +37,7 @@
     },
     "numpy.ma.fromflex": {
       "status": "partial",
-      "notes": "Shares the data and mask fields when their byte strides are representable as whole elements. Packed multi-element fields with fractional element strides and non-native numeric field aliases are unsupported."
+      "notes": "Shares packed and byte-swapped data fields and Boolean masks, including strided and read-only views. Merges structured masks into independent storage, as NumPy does. Supports basic indexing, assignment, fills, copies, and buffered sum and product over those fields. Other kernels still require element-strided storage."
     }
   },
   "stray_allowlist": {}

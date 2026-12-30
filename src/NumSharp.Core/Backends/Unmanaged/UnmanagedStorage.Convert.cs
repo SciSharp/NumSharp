@@ -174,7 +174,7 @@ namespace NumSharp.Backends
             {
                 unsafe
                 {
-                    var addr = src.Storage.Address;
+                    byte* addr = src.Storage.BufferAddress;
                     long len = checked((long)src.size * src.dtypesize);
 
                     // Allocate uninitialized: every byte is overwritten by the copy below, so the CLR's

@@ -60,7 +60,7 @@ namespace NumSharp.Backends
         public unsafe void SetAtIndex<T>(T value, long index) where T : unmanaged
         {
             ThrowIfNotWriteable();
-            WriteAs(value, _shape.TransformOffsetChecked(index));
+            WriteAs(value, FlatStorageOffset(index));
         }
 
         /// <summary>
@@ -81,7 +81,7 @@ namespace NumSharp.Backends
         public unsafe void SetAtIndex(object value, long index)
         {
             ThrowIfNotWriteable();
-            StoreBoxedAt(value, _shape.TransformOffsetChecked(index));
+            StoreBoxedAt(value, FlatStorageOffset(index));
         }
 
         /// <summary>
@@ -97,6 +97,11 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">The storage has no element type.</exception>
         private unsafe void StoreBoxedAt(object value, long off)
         {
+            if (UsesByteStrides)
+            {
+                Descr.Meta.setitem(Descr, value, _address + off, _buffer);
+                return;
+            }
             if (_typecode == NPTypeCode.Void)
             {
                 InternalArray.SetIndex(off, value);
@@ -346,7 +351,7 @@ namespace NumSharp.Backends
             // this class and re-enters with it, where the coordinates are checked). StringDType's setitem stores it in
             // SetDataVString below, and a numeric storage converts it in PackForStore below — both AFTER the coordinates'
             // bounds check, as NumPy's integer-index assignment checks the index before it converts the value.
-            if (ReferenceEquals(value, null) && _typecode == NPTypeCode.String && !IsVString && TrySetTextScalar(null, indices))
+            if (ReferenceEquals(value, null) && _typecode == NPTypeCode.String && !UsesByteStrides && !IsVString && TrySetTextScalar(null, indices))
                 return;
 
             // Wrap negative coordinates to [0, dim) and bounds-check each axis, exactly as the
@@ -356,6 +361,24 @@ namespace NumSharp.Backends
             // assigns the last element). InferNegativeCoordinates also raises NumPy's IndexError
             // for a genuinely out-of-range index.
             indices = Shape.InferNegativeCoordinates(_shape.dimensions, indices);
+
+            if (_typecode == NPTypeCode.String && UsesByteStrides)
+            {
+                UnmanagedStorage target = GetData(indices);
+                if (target.Shape.IsScalar && (value is null || value.ndim == 0))
+                {
+                    target.StoreBoxedAt(value?.item(), target.Shape.offset);
+                    return;
+                }
+                using NDArray text = value is null ? NDArray.asanyarray("None", Descr, 'K') : null;
+                NDArray input = text ?? value;
+                Shape.AssignmentBroadcastStrides(target.Shape.dimensions, input.Shape.dimensions, input.Shape.strides,
+                    "input array", stripLeadingUnitAxes: true);
+                UnmanagedStorage inputStorage = input.Storage;
+                CopyByteLayout(target, inputStorage);
+                GC.KeepAlive(input);
+                return;
+            }
 
             // A StringDType storage takes NumPy's StringDType setitem (NDArray.PackForVStringStore, SetDataVString).
             if (IsVString)
@@ -389,7 +412,7 @@ namespace NumSharp.Backends
 
             // Strings take their own assignment (NumPy's string setitem / copy rules); the numeric fast paths below
             // convert through Converts.ChangeType and raw CopyTo, which have no text semantics.
-            if (_typecode == NPTypeCode.String || value.typecode == NPTypeCode.String)
+            if ((_typecode == NPTypeCode.String || value.typecode == NPTypeCode.String) && !value.Storage.UsesByteStrides)
             {
                 SetDataString(value, indices);
                 return;
@@ -399,7 +422,7 @@ namespace NumSharp.Backends
             bool valueIsScalary = valueshape.IsScalar || valueshape.NDim == 1 && valueshape.size == 1;
 
             //incase lhs or rhs are broadcasted or sliced (noncontagious)
-            if (_shape.IsBroadcasted || _shape.IsSliced || valueshape.IsBroadcasted || valueshape.IsSliced)
+            if (UsesByteStrides || value.Storage.UsesByteStrides || _shape.IsBroadcasted || _shape.IsSliced || valueshape.IsBroadcasted || valueshape.IsSliced)
             {
                 var targetView = GetData(indices);
                 // NumPy's view assignment is PyArray_AssignArray: the value's leading extent-1 axes beyond the region's

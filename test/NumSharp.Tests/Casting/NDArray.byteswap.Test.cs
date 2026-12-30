@@ -18,6 +18,48 @@ namespace NumSharp.Tests.Casting
     {
         private static string Hex(NDArray a) => Convert.ToHexString(a.tobytes()).ToLowerInvariant();
 
+        [TestMethod]
+        [DataRow("<i4")]
+        [DataRow(">i4")]
+        public void PackedRecordField_ByteswapKeepsDescriptorAndRecordNeighbors(string format)
+        {
+            DType dtype = np.dtype(format);
+            DType recordType = np.dtype([new DTypeField("value", dtype), new DTypeField("tag", DType.Byte)]);
+            using NDArray records = np.zeros(3, recordType);
+            using NDArray field = records["value"];
+            using NDArray tag = records["tag"];
+            for (int i = 0; i < 3; i++)
+            {
+                field.SetAtIndex(i + 1, i);
+                tag.SetAtIndex((byte)(91 + i), i);
+            }
+
+            using NDArray view = field["::-1"];
+            using NDArray copy = view.byteswap();
+            Assert.AreEqual(dtype, copy.dtype);
+            CollectionAssert.AreEqual(new[] { 50331648, 33554432, 16777216 }, copy.ToArray<int>());
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, field.ToArray<int>());
+            Assert.IsFalse(np.shares_memory(copy, records));
+            Assert.AreSame(view, view.byteswap(inplace: true));
+            CollectionAssert.AreEqual(new[] { 16777216, 33554432, 50331648 }, field.ToArray<int>());
+            CollectionAssert.AreEqual(new byte[] { 91, 92, 93 }, tag.ToArray<byte>());
+        }
+
+        [TestMethod]
+        public void ContiguousSwappedField_ByteswapKeepsItsDescriptor()
+        {
+            DType dtype = np.dtype(">i4");
+            using NDArray owner = np.zeros(2, DType.Int32);
+            using NDArray field = owner.getfield(dtype);
+            field.SetAtIndex(1, 0);
+            field.SetAtIndex(2, 1);
+            using NDArray copy = field.byteswap();
+            Assert.AreEqual(dtype, copy.dtype);
+            Assert.AreEqual("0100000002000000", Hex(copy));
+            Assert.AreSame(field, field.byteswap(inplace: true));
+            Assert.AreEqual(Hex(copy), Hex(field));
+        }
+
         // ---- value parity (results from NumPy 2.4.2) ---------------------------------------------
 
         [TestMethod]

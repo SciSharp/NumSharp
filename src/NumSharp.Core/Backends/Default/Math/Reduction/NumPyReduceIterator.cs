@@ -34,8 +34,8 @@ using NumSharp.Backends.Unmanaged.Pooling;
 // walks the fills and calls the way npyiter_copy_to_buffers / npyiter_buffered_reduce_iternext / reduce_loop do. The
 // element work of each call is a caller-supplied loop: the min / max family hands in NumPy's own loop rules (the SIMD
 // schedule of loops_minmax for float32 / float64 / integers, the sequential BINARY_LOOPs for float16, complex, bool).
-// Strides are in ELEMENTS of each operand (NumPy's are bytes; every comparison and coalescing test is per operand, so the
-// unit cancels).
+// Strides keep each operand's Shape units, elements for ordinary arrays and bytes for packed field views. Every comparison
+// and coalescing test is per operand, so the unit cancels. The caller supplies each step's byte multiplier.
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -102,6 +102,9 @@ namespace NumSharp.Backends
         internal long[] InnerStride;
 
         internal bool HasStationaryInput => InnerStride[OpIn] == 0;
+
+        internal bool BuffersInput => Buffered[OpIn];
+        internal bool BuffersOutput => Buffered[OpOut];
 
         /// <summary>Per operand, the advance from one core's call to the next in reduce mode (array or buffer elements).</summary>
         private long[] ReduceOuterStride;
@@ -626,34 +629,33 @@ namespace NumSharp.Backends
         /// <typeparam name="TOut">The accumulator type.</typeparam>
         /// <typeparam name="TIn">The input type.</typeparam>
         /// <param name="outBase">The out array's logical element 0.</param>
-        /// <param name="outItemSize">The out array's element size in bytes (a text out's itemsize, 16 for a <c>StringDType</c>
-        ///     cell).</param>
+        /// <param name="outStrideUnit">Bytes per unit of the out array's stored strides.</param>
         /// <param name="outToLoop">The out to loop conversion (used when the out is buffered: built with <c>outCast</c>).</param>
         /// <param name="loopToOut">The loop to out conversion (used when the out is buffered).</param>
         /// <param name="inBase">The input's logical element 0.</param>
-        /// <param name="inItemSize">The input's element size in bytes.</param>
+        /// <param name="inStrideUnit">Bytes per unit of the input array's stored strides.</param>
         /// <param name="inToLoop">The input to loop conversion (used when the input is buffered: built with <c>inCast</c>).</param>
         /// <param name="skipFirst">NumPy's skip count (see the other overload).</param>
         /// <param name="loop">The loop's forms.</param>
         /// <exception cref="ArgumentNullException">A buffered operand's conversion is null.</exception>
         /// <exception cref="Exception">Whatever a conversion raises (a text that does not parse into the loop dtype), at the
         ///     fill NumPy's iterator raises it in; the fills before it are written back already.</exception>
-        internal void Run<TOut, TIn>(byte* outBase, int outItemSize, Transfer outToLoop, Transfer loopToOut, byte* inBase,
-            int inItemSize, Transfer inToLoop, long skipFirst, in Loop<TOut, TIn> loop, byte* maskBase = null)
+        internal void Run<TOut, TIn>(byte* outBase, int outStrideUnit, Transfer outToLoop, Transfer loopToOut, byte* inBase,
+            int inStrideUnit, Transfer inToLoop, long skipFirst, in Loop<TOut, TIn> loop, byte* maskBase = null)
             where TOut : unmanaged where TIn : unmanaged
         {
             if (IterSize == 0)
                 return;
             var toLoopIn = Buffered[OpIn]
-                ? new Conversion(inToLoop ?? throw new ArgumentNullException(nameof(inToLoop)), inItemSize, sizeof(TIn))
+                ? new Conversion(inToLoop ?? throw new ArgumentNullException(nameof(inToLoop)))
                 : null;
             var toLoopOut = Buffered[OpOut]
-                ? new Conversion(outToLoop ?? throw new ArgumentNullException(nameof(outToLoop)), outItemSize, sizeof(TOut))
+                ? new Conversion(outToLoop ?? throw new ArgumentNullException(nameof(outToLoop)))
                 : null;
             var fromLoopOut = Buffered[OpOut]
-                ? new Conversion(loopToOut ?? throw new ArgumentNullException(nameof(loopToOut)), sizeof(TOut), outItemSize)
+                ? new Conversion(loopToOut ?? throw new ArgumentNullException(nameof(loopToOut)))
                 : null;
-            RunCore(outBase, outItemSize, toLoopOut, fromLoopOut, inBase, inItemSize, toLoopIn, maskBase, skipFirst, loop);
+            RunCore(outBase, outStrideUnit, toLoopOut, fromLoopOut, inBase, inStrideUnit, toLoopIn, maskBase, skipFirst, loop);
         }
 
         /// <summary>
@@ -663,11 +665,11 @@ namespace NumSharp.Backends
         /// <typeparam name="TOut">The accumulator type.</typeparam>
         /// <typeparam name="TIn">The input type.</typeparam>
         /// <param name="outBase">The out array's logical element 0.</param>
-        /// <param name="outSz">The out array's element size in bytes.</param>
+        /// <param name="outSz">Bytes per unit of the out array's stored strides.</param>
         /// <param name="toLoopOut">The out to loop conversion, or null when the out is not buffered.</param>
         /// <param name="fromLoopOut">The loop to out conversion, or null when the out is not buffered.</param>
         /// <param name="inBase">The input's logical element 0.</param>
-        /// <param name="inSz">The input's element size in bytes.</param>
+        /// <param name="inSz">Bytes per unit of the input array's stored strides.</param>
         /// <param name="toLoopIn">The input to loop conversion, or null when the input is not buffered.</param>
         /// <param name="maskBase">The mask's logical element 0, or null without a mask.</param>
         /// <param name="skipFirst">NumPy's skip count.</param>
@@ -697,6 +699,18 @@ namespace NumSharp.Backends
                     maskBuf = (byte*)SizeBucketedBufferPool.Take(maskBytes);
 
                 var copyMask = masked && Buffered[OpMask] ? new Conversion(NPTypeCode.Boolean, NPTypeCode.Boolean) : null;
+
+                long os = InnerStride[OpOut];
+                long xsI = InnerStride[OpIn];
+                long inputOuter = ReduceOuterStride[OpIn];
+                // Typed loops take element strides. An unbuffered byte-strided operand has whole-item steps.
+                if (outBuf == null && outSz != loopOutSz)
+                    os = os * outSz / loopOutSz;
+                if (inBuf == null && inSz != loopInSz)
+                {
+                    xsI = xsI * inSz / loopInSz;
+                    inputOuter = inputOuter * inSz / loopInSz;
+                }
 
                 Span<long> coords = nd <= 32 ? stackalloc long[32] : new long[nd];
                 coords = coords[..nd];
@@ -764,10 +778,9 @@ namespace NumSharp.Backends
                         TIn* x = inBuf != null ? inBuf + q * ReduceOuterStride[OpIn] : (TIn*)(inBase + (offIn + q * ReduceOuterStride[OpIn]) * inSz);
                         byte* m = !masked ? null : maskBuf != null ? maskBuf + q * ReduceOuterStride[OpMask] : maskBase + offMask + q * ReduceOuterStride[OpMask];
                         long count = callSize;
-                        long os = InnerStride[OpOut], xsI = InnerStride[OpIn];
                         if (fuseRows && skipFirst == 0)
                         {
-                            loop.BinaryRows(o, os, x, xsI, ReduceOuterStride[OpIn], reduceOuterSize - q, count);
+                            loop.BinaryRows(o, os, x, xsI, inputOuter, reduceOuterSize - q, count);
                             break;
                         }
 
@@ -1138,13 +1151,9 @@ namespace NumSharp.Backends
 
             /// <summary>Wraps a caller's conversion: every run, contiguous or not, goes through it.</summary>
             /// <param name="custom">The conversion.</param>
-            /// <param name="srcSize">The source element size in bytes.</param>
-            /// <param name="dstSize">The destination element size in bytes.</param>
-            internal Conversion(Transfer custom, int srcSize, int dstSize)
+            internal Conversion(Transfer custom)
             {
                 _custom = custom;
-                _srcSize = srcSize;
-                _dstSize = dstSize;
             }
 
             /// <summary>Picks the kernels for one direction.</summary>

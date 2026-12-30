@@ -344,8 +344,8 @@ namespace NumSharp
             {
                 unsafe
                 {
-                    byte* item = (byte*)view.Address + view.Shape.offset * view.Descr.itemsize;
-                    view.Descr.Meta.setitem(view.Descr, value, item, view.InternalArray);
+                    byte* item = view.BufferAddress + view.Shape.offset * view.StrideUnit;
+                    view.Descr.Meta.setitem(view.Descr, value, item, view.BufferOwner);
                 }
                 return;
             }

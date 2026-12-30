@@ -22,6 +22,14 @@ namespace NumSharp.Interop
                     "(supported by newer DLPack version).");
             if (array.ndim > MaxDimensions)
                 throw new BufferError("maxdims of DLPack tensor is higher than the supported maxdims.");
+            if (!copy && array.Storage.UsesByteStrides && !array.Shape.IsContiguous && array.size != 1)
+            {
+                Shape sourceLayout = array.Shape;
+                int itemSize = array.dtypesize;
+                for (int axis = 0; axis < sourceLayout.NDim; axis++)
+                    if (sourceLayout.dimensions[axis] != 1 && sourceLayout.strides[axis] % itemSize != 0)
+                        throw new BufferError("DLPack only supports strides which are a multiple of itemsize.");
+            }
             if (!array.dtype.isnative)
                 throw new BufferError("DLPack only supports native byte order.");
             DLDataType dtype = ExportDType(array.dtype);
@@ -30,7 +38,7 @@ namespace NumSharp.Interop
             using NDArray copied = copy ? CopyForExport(array) : null;
             NDArray source = copied ?? array;
             Shape layout = source.Shape;
-            IArraySlice lease = source.Storage.InternalArray;
+            IArraySlice lease = source.Storage.BufferOwner;
             if (lease is null || !lease.TryAddRef())
                 throw new ObjectDisposedException(nameof(array));
             GCHandle handle = default;
@@ -47,11 +55,11 @@ namespace NumSharp.Interop
                 for (int i = 0; i < ndim; i++)
                 {
                     dims[i] = layout.dimensions[i];
-                    strides[i] = layout.strides[i];
+                    strides[i] = source.Storage.UsesByteStrides ? layout.strides[i] / (dtype.Bits / 8) : layout.strides[i];
                 }
                 DLTensor tensor = new()
                 {
-                    Data = layout.size == 0 ? null : (byte*)lease.Address + layout.offset * (dtype.Bits / 8),
+                    Data = layout.size == 0 ? null : source.Storage.DataAddress,
                     Device = new DLDevice { Type = Cpu, Id = 0 },
                     NDim = ndim,
                     DType = dtype,
@@ -84,7 +92,7 @@ namespace NumSharp.Interop
 
         private static NDArray CopyForExport(NDArray array)
         {
-            IArraySlice source = array.Storage.InternalArray;
+            IArraySlice source = array.Storage.BufferOwner;
             if (source is null || !source.TryAddRef())
                 throw new ObjectDisposedException(nameof(array));
             NDArray copied = null;

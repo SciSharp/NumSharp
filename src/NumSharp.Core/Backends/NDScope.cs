@@ -439,7 +439,7 @@ namespace NumSharp
             List<(NDScope Scope, int Index, GCHandle Array, bool IsCounted)> taken = null;
             for (var s = Current; s is not null; s = s._parent)
                 for (int i = 0; i < s._tracked.Count; i++)
-                    if (s._tracked[i] is { } nd && ReferenceEquals(nd.Storage?.InternalArray?.Owner, owner))
+                    if (s._tracked[i] is { } nd && ReferenceEquals(nd.Storage?.BufferOwner?.Owner, owner))
                     {
                         (taken ??= new()).Add((s, i, GCHandle.Alloc(nd, GCHandleType.Weak), !nd.IsDisposed));
                         s._tracked[i] = null;

@@ -35,8 +35,8 @@ namespace NumSharp
         private static unsafe void PackContiguousFlex(NDArray data, NDArray mask, NDArray packed)
         {
             int width = data.dtypesize;
-            byte* source = data.Storage.Address + data.Shape.offset * width;
-            byte* flags = mask is null ? null : mask.Storage.Address + mask.Shape.offset;
+            byte* source = data.Storage.BufferAddress + data.Shape.offset * data.Storage.StrideUnit;
+            byte* flags = mask is null ? null : mask.Storage.BufferAddress + mask.Shape.offset * mask.Storage.StrideUnit;
             byte* output = packed.Storage.Address;
             long count = packed.size;
             switch (width)
@@ -128,9 +128,8 @@ namespace NumSharp
             return converted;
         }
 
-        /// <summary>Builds a masked array over the data and mask fields of a structured array.</summary>
-        /// <exception cref="NotSupportedException">A non-singleton axis has a byte stride that is not a whole field element,
-        /// or a numeric field requires a non-native byte order.</exception>
+        /// <summary>Builds a masked array over the data field of a flexible array. A Boolean mask is shared;
+        /// NumPy merges a structured mask into the array's own mask.</summary>
         public NDMaskedArray fromflex(NDArray fxarray)
         {
             ArgumentNullException.ThrowIfNull(fxarray);

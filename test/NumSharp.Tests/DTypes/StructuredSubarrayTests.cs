@@ -137,13 +137,19 @@ namespace NumSharp.Tests.DTypes
             Assert.AreEqual(7f, last.GetAtIndex<float>(5));
             CollectionAssert.AreEqual(new long[] { 3, 0, 2 }, zeroField.shape);
             Assert.IsFalse(zeroField.flags.owndata);
-            DType nonRepresentable = np.dtype(new DTypeField[] { new("a", inner), new("tail", DType.Byte) });
-            using NDArray packed = np.empty(2, nonRepresentable);
-            Assert.ThrowsExactly<NotSupportedException>(() => _ = packed["a"]);
+            DType packedType = np.dtype(new DTypeField[] { new("a", inner), new("tail", DType.Byte) });
+            using NDArray packed = np.empty(2, packedType);
+            using NDArray packedView = packed["a"];
+            CollectionAssert.AreEqual(new long[] { 2, 2 }, packedView.shape);
+            CollectionAssert.AreEqual(new long[] { 9, 4 }, packedView.strides);
+            Assert.IsFalse(packedView.flags.aligned);
+            Assert.IsTrue(np.shares_memory(packedView, packed));
             packed.SetAtIndex((new[] { 4.5f, -1f }, (byte)7), 1);
+            Assert.AreEqual(-1f, packedView.GetAtIndex<float>(3));
+            packedView[1, 1] = 3.5f;
             object[] packedRow = (object[])packed.GetAtIndex(1);
             using NDArray packedField = (NDArray)packedRow[0];
-            CollectionAssert.AreEqual(new[] { 4.5f, -1f }, packedField.ToArray<float>());
+            CollectionAssert.AreEqual(new[] { 4.5f, 3.5f }, packedField.ToArray<float>());
             Assert.AreEqual((byte)7, packedRow[1]);
 
             using NDArray standalone = np.zeros(2, nested, order: 'F');

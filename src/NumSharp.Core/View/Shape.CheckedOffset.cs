@@ -74,7 +74,10 @@ namespace NumSharp
         ///     of bounds for axis 0 with size 3</c> for a 1-D shape and <c>index 10 is out of bounds for size 6</c> for any
         ///     other rank (the index as given).</exception>
         [MethodImpl(Inline)]
-        public readonly long TransformOffsetChecked(long index)
+        public readonly long TransformOffsetChecked(long index) => TransformOffsetChecked(index, 1);
+
+        [MethodImpl(Inline)]
+        internal readonly long TransformOffsetChecked(long index, int contiguousStride)
         {
             long n = size;
             long i = index < 0 ? index + n : index;
@@ -83,7 +86,17 @@ namespace NumSharp
                 throw new IndexError(dimensions.Length == 1
                     ? string.Create(CultureInfo.InvariantCulture, $"index {index} is out of bounds for axis 0 with size {n}")
                     : string.Create(CultureInfo.InvariantCulture, $"index {index} is out of bounds for size {n}"));
-            return TransformOffset(i);
+            if (IsContiguous)
+                return offset + i * contiguousStride;
+
+            long position = offset;
+            for (int axis = dimensions.Length - 1; axis >= 0 && i != 0; axis--)
+            {
+                long length = dimensions[axis];
+                position += (i % length) * strides[axis];
+                i /= length;
+            }
+            return position;
         }
 
         /// <summary>

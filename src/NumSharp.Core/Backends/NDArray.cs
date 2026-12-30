@@ -103,7 +103,7 @@ namespace NumSharp
         private void InitializeArc()
         {
             NDScope.Track(this);   // ambient-scope registration (a thread-static read when no scope is open)
-            var arr = Storage?.InternalArray;
+            IArraySlice arr = Storage?.BufferOwner;
             if (arr is null) return;
             arr.TryAddRef();
         }
@@ -128,7 +128,7 @@ namespace NumSharp
         {
             // Idempotent: only the first call performs the Release.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            Storage?.InternalArray?.Release();
+            Storage?.BufferOwner?.Release();
             // For a subclass that has a finalizer: this class has none.
             GC.SuppressFinalize(this);
         }
@@ -712,7 +712,7 @@ namespace NumSharp
             get
             {
                 long[] elementStrides = Storage.Shape.strides;
-                int itemsize = Storage.ItemBytes; // a StringDType cell is 16 bytes (NumPy's itemsize), never copied raw here
+                int itemsize = Storage.StrideUnit;
                 var byteStrides = new long[elementStrides.Length];
                 for (int i = 0; i < elementStrides.Length; i++)
                     byteStrides[i] = elementStrides[i] * itemsize;
@@ -742,7 +742,8 @@ namespace NumSharp
                 // for combinable layouts (NumPy reshape parity), which would both write through
                 // and break the linear walks.
                 if (!Shape.IsContiguous)
-                    return new NDArray(new UnmanagedStorage(Storage.CloneData(), Shape.Vector(size))) { TensorEngine = TensorEngine };
+                    return Storage.UsesByteStrides ? flatten('C')
+                        : new NDArray(new UnmanagedStorage(Storage.CloneData(), Shape.Vector(size))) { TensorEngine = TensorEngine };
                 return this.reshape(new Shape(size));
             }
         }
@@ -875,8 +876,8 @@ namespace NumSharp
             // (a view) or frees the internal copy (the copy path), so either branch leaves the pool balanced.
             using var reshaped = ReshapeCore(requested, 'C');
 
-            byte* mine = (byte*)Storage.Address + Shape.offset * dtypesize;
-            byte* theirs = (byte*)reshaped.Storage.Address + reshaped.Shape.offset * reshaped.dtypesize;
+            byte* mine = Storage.DataAddress;
+            byte* theirs = reshaped.Storage.DataAddress;
             if (mine != theirs)
                 throw new AttributeError("Incompatible shape for in-place modification. Use " +
                                          "`.reshape()` to make a copy with the desired shape.");
@@ -1117,7 +1118,8 @@ namespace NumSharp
         /// internal storage is also cloned into 2nd memory area
         /// </summary>
         /// <returns>Cloned NDArray</returns>
-        public virtual NDArray Clone() => new NDArray(this.Storage.Clone()) { TensorEngine = TensorEngine };
+        public virtual NDArray Clone() => Storage.UsesByteStrides
+            ? copy('K') : new NDArray(Storage.Clone()) { TensorEngine = TensorEngine };
 
         /// <summary>
         /// Returns an enumerator that iterates along the first axis.

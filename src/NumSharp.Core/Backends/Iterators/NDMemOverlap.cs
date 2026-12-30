@@ -69,13 +69,13 @@ namespace NumSharp.Backends.Iteration
                 return false;
             Shape sa = a.Shape;
             Shape sb = b.Shape;
-            int itemsize = a.Storage.ItemBytes;
+            int aUnit = a.Storage.StrideUnit, bUnit = b.Storage.StrideUnit;
             if (sa.NDim != sb.NDim ||
-                (byte*)a.Address + sa.offset * itemsize != (byte*)b.Address + sb.offset * itemsize)
+                a.Storage.BufferAddress + sa.offset * aUnit != b.Storage.BufferAddress + sb.offset * bUnit)
                 return false;
             for (int d = 0; d < sa.NDim; d++)
             {
-                if (sa.dimensions[d] != sb.dimensions[d] || sa.strides[d] != sb.strides[d])
+                if (sa.dimensions[d] != sb.dimensions[d] || sa.strides[d] * aUnit != sb.strides[d] * bUnit)
                     return false;
             }
             return SolveMayHaveInternalOverlap(a, maxWork: 1) == MemOverlap.No;
@@ -220,35 +220,7 @@ namespace NumSharp.Backends.Iteration
         /// (mem_overlap.c:659-710). An empty array yields start == end.
         /// </summary>
         internal static void GetMemoryExtents(NDArray arr, out ulong start, out ulong end)
-        {
-            var shape = arr.Shape;
-            int itemsize = arr.Storage.ItemBytes;
-            // First-element address of the view: buffer base + element offset.
-            ulong baseAddr = (ulong)arr.Address + (ulong)((long)shape.offset * itemsize);
-
-            long lower = 0, upper = 0;
-            int nd = shape.NDim;
-            var dims = shape.dimensions;
-            var strides = shape.strides;
-            for (int i = 0; i < nd; i++)
-            {
-                if (dims[i] == 0)
-                {
-                    // Zero-size array occupies no bytes.
-                    start = 0;
-                    end = 0;
-                    return;
-                }
-                long maxAxisOffset = (long)strides[i] * itemsize * (dims[i] - 1);
-                if (maxAxisOffset > 0)
-                    upper += maxAxisOffset;
-                else
-                    lower += maxAxisOffset;
-            }
-            upper += itemsize; // half-open
-            start = baseAddr + (ulong)lower;
-            end = baseAddr + (ulong)upper;
-        }
+            => StorageExtent(arr.Storage, out start, out end);
 
         /// <summary>
         /// Bounds-only overlap test for two storages — the cheap NPY_MAY_SHARE_BOUNDS
@@ -270,7 +242,8 @@ namespace NumSharp.Backends.Iteration
         {
             var shape = st.Shape;
             int itemsize = st.ItemBytes;
-            ulong baseAddr = (ulong)st.Address + (ulong)((long)shape.offset * itemsize);
+            int unit = st.StrideUnit;
+            ulong baseAddr = (ulong)st.BufferAddress + (ulong)(shape.offset * unit);
 
             long lower = 0, upper = 0;
             int nd = (int)shape.NDim;
@@ -284,7 +257,7 @@ namespace NumSharp.Backends.Iteration
                     end = 0;
                     return;
                 }
-                long maxAxisOffset = (long)strides[i] * itemsize * (dims[i] - 1);
+                long maxAxisOffset = strides[i] * unit * (dims[i] - 1);
                 if (maxAxisOffset > 0)
                     upper += maxAxisOffset;
                 else
@@ -303,14 +276,14 @@ namespace NumSharp.Backends.Iteration
         private static bool StridesToTerms(NDArray arr, Span<DiophantineTerm> terms, ref int nterms, bool skipEmpty)
         {
             var shape = arr.Shape;
-            int itemsize = arr.Storage.ItemBytes;
+            int unit = arr.Storage.StrideUnit;
             int nd = shape.NDim;
             var dims = shape.dimensions;
             var strides = shape.strides;
 
             for (int i = 0; i < nd; i++)
             {
-                long byteStride = (long)strides[i] * itemsize;
+                long byteStride = strides[i] * unit;
                 if (skipEmpty)
                 {
                     if (dims[i] <= 1 || byteStride == 0)

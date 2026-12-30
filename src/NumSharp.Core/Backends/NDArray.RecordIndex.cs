@@ -136,9 +136,9 @@ namespace NumSharp
         [NDAnchored]
         private unsafe NDArray ReadStructuredScalarField(DType field, int offset)
         {
-            byte* item = Storage.Address + Shape.offset * dtype.itemsize + offset;
+            byte* item = Storage.DataAddress + offset;
             if (field.Meta is StringDTypeMeta)
-                return Scalar(field.Meta.getitem(field, item, Storage.InternalArray));
+                return Scalar(field.Meta.getitem(field, item, Storage.BufferOwner));
             DType descriptor = field;
             if (field.Meta is not DatetimeDTypeMeta)
                 descriptor = ScalarDescr(field);

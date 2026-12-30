@@ -17,9 +17,55 @@ def value_text(a):
     return array_text(a._data) + '/' + array_text(np.ma.getmaskarray(a))
 
 
+def packed_field_case(source, p):
+    dtype = {'packed-int32': 'i4', 'packed-swapped': '>i4', 'packed-bytes': 'S3', 'packed-unicode': 'U1'}[source]
+    packed = np.ma.array(np.array([5, 7, 9, 11], dtype=dtype).reshape(2, 2), mask=[[True, False], [False, True]]).toflex()
+    view = packed.T[::-1] if p.get('reverse') else packed
+    if p.get('readonly'):
+        view.flags.writeable = False
+    rebuilt = np.ma.fromflex(view)
+    data, mask = rebuilt.data, rebuilt.mask
+    info = ':'.join((repr(list(data.strides)), repr(list(mask.strides)), str(data.flags.aligned),
+                     str(data.flags.writeable), str(mask.flags.writeable), str(np.shares_memory(data, packed)),
+                     str(np.shares_memory(mask, packed)), str(np.shares_memory(data, mask))))
+    if p.get('readonly'):
+        np.copyto(data, np.array(6, dtype=dtype))
+    data[1, 1] = 3
+    mask[0, 0] = False
+    return (info + ':' + value_text(rebuilt) + ':' + array_text(packed) + ':' + array_text(data.copy('K')) + ':' +
+            array_text(rebuilt.filled(8)))
+
+
+def packed_nested_case(source):
+    if source == 'packed-nested':
+        dtype = [('a', 'i4'), ('b', [('x', '>i2'), ('y', 'u1')])]
+        data = np.array([(11, (22, 33)), (44, (55, 66))], dtype=dtype)
+        mask = np.array([(False, (True, False)), (True, (False, False))], dtype=np.ma.make_mask_descr(dtype))
+    else:
+        dtype = [('tile', 'i4', (2,)), ('tag', 'i2')]
+        data = np.array([([11, 22], 33), ([44, 55], 66)], dtype=dtype)
+        mask = np.array([([False, True], False), ([True, False], False)], dtype=np.ma.make_mask_descr(dtype))
+    packed = np.ma.array(data, mask=mask).toflex()
+    rebuilt = np.ma.fromflex(packed[::-1])
+    if source == 'packed-nested':
+        leaf = rebuilt.data['b']['x']
+        leaf[1] = 91
+        rebuilt.mask['b']['x'][0] = True
+    else:
+        leaf = rebuilt.data['tile']
+        leaf[1, 1] = 91
+        rebuilt.mask['tile'][0, 0] = False
+    return (repr(list(leaf.strides)) + ':' + str(np.shares_memory(leaf, packed)) + ':' + value_text(rebuilt) + ':' +
+            array_text(packed) + ':' + array_text(leaf.copy('K')))
+
+
 def run(member, p):
     section, name = member.split('.', 1)
     source = p['source']
+    if source in ('packed-nested', 'packed-subarray'):
+        return packed_nested_case(source)
+    if source.startswith('packed-'):
+        return packed_field_case(source, p)
     if source == 'vector':
         a = np.ma.array([5, 7], dtype='u1', mask=[True, False])
     elif source == 'scalar':
@@ -137,6 +183,12 @@ def generate():
     case('mvoid.__setitem__', 'hard', key='f0', hard=True)
     case('MaskedArray.__setmask__', 'record-mask-clear', value=False)
     case('MaskedArray.__setmask__', 'record-mask-hard', value=True, hard=True)
+    for source in ('packed-int32', 'packed-swapped', 'packed-bytes', 'packed-unicode'):
+        case('ma.fromflex', source, source)
+        case('ma.fromflex', source + '-reverse', source, reverse=True)
+        case('ma.fromflex', source + '-readonly', source, readonly=True)
+    case('ma.fromflex', 'packed-nested', 'packed-nested')
+    case('ma.fromflex', 'packed-subarray', 'packed-subarray')
 
 
 if __name__ == '__main__':

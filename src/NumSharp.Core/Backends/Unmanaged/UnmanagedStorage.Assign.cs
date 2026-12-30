@@ -419,6 +419,16 @@ namespace NumSharp.Backends
         [SkipLocalsInit]
         internal static unsafe void CopytoAssignArray(NDArray dst, NDArray src, NDArray @where, NPY_CASTING casting)
         {
+            if (dst.Storage.UsesByteStrides || src.Storage.UsesByteStrides || @where?.Storage.UsesByteStrides == true)
+            {
+                if (src.ndim != 0 && src.dtype == dst.dtype && NDMemOverlap.IsElementwiseAlias(src, dst))
+                    return;
+                NumSharpException.ThrowIfNotWriteable(dst.Shape);
+                if (!DTypeCasting.CanCastTypeTo(src.dtype, dst.dtype, casting))
+                    throw DTypeCasting.InvalidCastError(src.dtype, dst.dtype, casting, src.ndim == 0);
+                CopyByteLayout(dst.Storage, src.Storage, @where?.Storage);
+                return;
+            }
             if (src.dtype.Meta is DatetimeDTypeMeta || dst.dtype.Meta is DatetimeDTypeMeta)
             {
                 CopytoAssignTemporal(dst, src, @where, casting);
@@ -600,6 +610,14 @@ namespace NumSharp.Backends
         internal static unsafe void CopytoAssignRawScalar(NDArray dst, byte* srcData, NPTypeCode srcType, NDArray @where, NPY_CASTING casting)
         {
             NumSharpException.ThrowIfNotWriteable(dst.Shape);
+            if (dst.Storage.UsesByteStrides || @where?.Storage.UsesByteStrides == true)
+            {
+                using NDArray scalar = NDArray.ForOverwrite((DType)srcType, Shape.Scalar);
+                int width = srcType.SizeOf();
+                Buffer.MemoryCopy(srcData, scalar.Storage.Address, width, width);
+                CopytoAssignArray(dst, scalar, @where, casting);
+                return;
+            }
 
             // A number into a StringDType array: StringDType holds references (PyDataType_REFCHK), so NumPy converts the
             // value per selected element rather than once up front; the StringDType copy does exactly that over a 0-d array

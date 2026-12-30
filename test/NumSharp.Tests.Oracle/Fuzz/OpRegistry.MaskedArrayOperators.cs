@@ -25,8 +25,9 @@ namespace NumSharp.Tests.Fuzz
             NDArray otherData = operands.Length != 2 ? null : CoerceMaskedOperatorData(operands[1], dtype, strict);
             object right = same ? left : rightMask is not null ? new NDMaskedArray(otherData, rightMask, fill_value: null)
                 : otherData is not null ? otherData : ReadNumericProtocolLiteral(parameters["literal"]);
-            if (parameters.ContainsKey("readonly"))
-                left._data.setflags(write: false);
+            bool freeze = parameters.ContainsKey("readonly");
+            if (freeze)
+                left.setflags(write: false);
             try
             {
                 object result = parameters["slot"].GetString() switch
@@ -104,6 +105,8 @@ namespace NumSharp.Tests.Fuzz
                 // The in-place methods detach a new mask or fill from the ambient scope.
                 if (!ReferenceEquals(left._mask, initialMask) && !ReferenceEquals(left._mask, rightMask))
                     left._mask?.Dispose();
+                if (freeze && left._data is { } flaggedData && !ReferenceEquals(flaggedData, data))
+                    flaggedData.Dispose();
                 left._fill_value?.Dispose();
             }
         }

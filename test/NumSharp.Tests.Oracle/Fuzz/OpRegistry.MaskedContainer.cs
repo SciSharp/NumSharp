@@ -114,9 +114,18 @@ namespace NumSharp.Tests.Fuzz
                         : parameters.ContainsKey("nomask") ? np.ma.nomask : ReadOptionalRecordArgument(parameters, "value");
                     if (parameters.ContainsKey("value_mask"))
                         next = np.ma.array(next, mask: ReadOptionalRecordArgument(parameters, "value_mask"));
-                    array.__setmask__(next, copy: parameters.ContainsKey("copy"));
-                    NDArray result = array.mask;
-                    return $"{NDPyObject.Repr(result.tolist())}:{NDPyObject.Repr(ReferenceEquals(result, np.ma.nomask))}";
+                    NDArray originalMask = array._mask;
+                    try
+                    {
+                        array.__setmask__(next, copy: parameters.ContainsKey("copy"));
+                        NDArray result = array.mask;
+                        return $"{NDPyObject.Repr(result.tolist())}:{NDPyObject.Repr(ReferenceEquals(result, np.ma.nomask))}";
+                    }
+                    finally
+                    {
+                        if (!ReferenceEquals(originalMask, array._mask))
+                            array._mask?.Dispose();
+                    }
                 }
                 case "get_real":
                 case "get_imag":

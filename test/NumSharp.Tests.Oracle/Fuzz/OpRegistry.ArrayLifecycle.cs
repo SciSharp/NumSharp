@@ -84,8 +84,10 @@ namespace NumSharp.Tests.Fuzz
         {
             NDMaskedArray masked = source as NDMaskedArray;
             NDArray array = masked?._data ?? (NDArray)source;
-            if (parameters.ContainsKey("check_fill"))
+            bool checkFill = parameters.ContainsKey("check_fill");
+            if (checkFill)
                 masked.fill_value = 19d;
+            using NDArray sourceFill = checkFill ? masked._fill_value : null;
             object result;
             object origin = source;
             switch (member)
@@ -128,9 +130,10 @@ namespace NumSharp.Tests.Fuzz
                 default:
                     throw new InvalidOperationException($"Unknown array protocol: {member}.");
             }
-            if (parameters.ContainsKey("check_fill"))
+            if (checkFill)
             {
                 NDMaskedArray copied = (NDMaskedArray)result;
+                using NDArray copiedFill = copied._fill_value;
                 copied.fill_value = 42d;
                 return FormattableString.Invariant($"{Convert.ToInt64(masked.fill_value)}:{Convert.ToInt64(copied.fill_value)}");
             }
@@ -202,7 +205,17 @@ namespace NumSharp.Tests.Fuzz
                 "bad-operands" => (function, 1, 0),
                 _ => (function, operands, 0),
             };
-            NDMaskedArray result = a.__array_wrap__(output, context, kind is "zero-masked" or "zero-nan");
+            NDArray originalMask = a._mask;
+            NDMaskedArray result;
+            try
+            {
+                result = a.__array_wrap__(output, context, kind is "zero-masked" or "zero-nan");
+            }
+            finally
+            {
+                if (outputIsMasked && a._mask is { TrackingScope: null } replacement && !ReferenceEquals(originalMask, replacement))
+                    NDScope.Track(replacement);
+            }
             if (kind == "wide-output")
                 _ = result.ToString();
             using NDArray mask = result._mask?.view();

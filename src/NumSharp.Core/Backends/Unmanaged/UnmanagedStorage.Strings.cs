@@ -24,10 +24,10 @@ namespace NumSharp.Backends
         public bool IsString => _typecode == NPTypeCode.String;
 
         /// <summary>True when this storage holds fixed-width strings (<c>S</c> or <c>U</c>, a <see cref="StringArraySlice"/>).</summary>
-        public bool IsFixedString => InternalArray is StringArraySlice;
+        public bool IsFixedString => _typecode == NPTypeCode.String && (_buffer is StringArraySlice || UsesByteStrides);
 
         /// <summary>True when this storage holds NEP 55 <c>StringDType</c> text (<c>T</c>, a <see cref="VStringArraySlice"/>).</summary>
-        public bool IsVString => InternalArray is VStringArraySlice;
+        public bool IsVString => _buffer is VStringArraySlice;
 
         /// <summary>
         ///     The <see cref="StringArraySlice"/> of a fixed-width string storage (null for a numeric lane) — the bytes plus the
@@ -45,7 +45,7 @@ namespace NumSharp.Backends
         /// <remarks>The route from an array to its texts: <c>.Cells</c> are the 16-byte cells of the whole buffer (a view's
         ///     elements start at its <see cref="Shape"/>'s offset), and <c>.Allocator</c> is the one allocator that may read or
         ///     write them.</remarks>
-        public VStringArraySlice VStringSlice => InternalArray as VStringArraySlice;
+        public VStringArraySlice VStringSlice => _buffer as VStringArraySlice;
 
         /// <summary>
         ///     The loud refusal of a raw or fixed-width route reached by a <c>StringDType</c> operand: a

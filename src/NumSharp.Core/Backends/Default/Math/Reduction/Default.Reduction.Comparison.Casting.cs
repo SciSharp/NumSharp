@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Strings;
 
 namespace NumSharp.Backends
@@ -62,7 +63,7 @@ namespace NumSharp.Backends
             }
 
             // Conversions are resolved once for the entire raw-array walk.
-            NumPyReduceIterator.Transfer transfer = ComparisonTransfer(source.dtype, output.dtype,
+            NumPyReduceIterator.Transfer transfer = ResolveReductionTransfer(source.dtype, output.dtype,
                 source.Storage.VStringSlice?.Allocator, output.Storage.VStringSlice?.Allocator);
             UnmanagedStorage.RawArrayAssignArray(output.Storage, source.Storage, null, (pointers, strides, count, _) =>
                 transfer((byte*)pointers[0], strides[0], (byte*)pointers[1], strides[1], count));
@@ -95,8 +96,8 @@ namespace NumSharp.Backends
             return result.size;
         }
 
-        private static unsafe NumPyReduceIterator.Transfer ComparisonTransfer(DType source, DType destination,
-            VStringAllocator sourceAllocator, VStringAllocator destinationAllocator)
+        private static unsafe NumPyReduceIterator.Transfer ResolveReductionTransfer(DType source, DType destination,
+            VStringAllocator sourceAllocator = null, VStringAllocator destinationAllocator = null)
         {
             if (source == destination && source.Meta is not VStringDTypeMeta)
                 return (s, ss, d, ds, n) => source.Meta.copyswapn(source, d, ds, s, ss, n, swap: false);
@@ -130,7 +131,7 @@ namespace NumSharp.Backends
                     if (subarray.Count > 1)
                     {
                         int width = subarray.BaseType.itemsize;
-                        NumPyReduceIterator.Transfer broadcast = ComparisonTransfer(source, subarray.BaseType,
+                        NumPyReduceIterator.Transfer broadcast = ResolveReductionTransfer(source, subarray.BaseType,
                             sourceAllocator, destinationAllocator);
                         return (s, ss, d, ds, n) =>
                         {
@@ -162,9 +163,12 @@ namespace NumSharp.Backends
             bool swapDestination = !destination.isnative;
             DType nativeSource = swapSource ? source.WithByteOrder(DType.NPY_NATIVE) : source;
             DType nativeDestination = swapDestination ? destination.WithByteOrder(DType.NPY_NATIVE) : destination;
-            NumPyReduceIterator.Transfer native = NativeComparisonTransfer(nativeSource, nativeDestination, sourceAllocator, destinationAllocator);
+            if (swapSource != swapDestination && nativeSource == nativeDestination)
+                return (s, ss, d, ds, n) => source.Meta.copyswapn(source, d + destinationOffset, ds,
+                    s + sourceOffset, ss, n, swap: true);
+            NumPyReduceIterator.Transfer native = ResolveNativeReductionTransfer(nativeSource, nativeDestination, sourceAllocator, destinationAllocator);
             if (swapSource)
-                return (s, ss, d, ds, n) => TransferSwappedComparisonData(s + sourceOffset, ss, d + destinationOffset,
+                return (s, ss, d, ds, n) => TransferSwappedReductionData(s + sourceOffset, ss, d + destinationOffset,
                     ds, n, source, destination, swapDestination, native);
             if (swapDestination)
                 return (s, ss, d, ds, n) =>
@@ -178,7 +182,7 @@ namespace NumSharp.Backends
             return (s, ss, d, ds, n) => native(s + sourceOffset, ss, d + destinationOffset, ds, n);
         }
 
-        private static unsafe NumPyReduceIterator.Transfer NativeComparisonTransfer(DType source, DType destination,
+        private static unsafe NumPyReduceIterator.Transfer ResolveNativeReductionTransfer(DType source, DType destination,
             VStringAllocator sourceAllocator, VStringAllocator destinationAllocator)
         {
             if (destination.typecode == NPTypeCode.Void)
@@ -209,12 +213,13 @@ namespace NumSharp.Backends
             return cast.Run;
         }
 
-        private static unsafe void TransferSwappedComparisonData(byte* src, long srcStride, byte* dst, long dstStride, long count,
+        private static unsafe void TransferSwappedReductionData(byte* src, long srcStride, byte* dst, long dstStride, long count,
             DType source, DType destination, bool swapDestination, NumPyReduceIterator.Transfer transfer)
         {
             const int stackBytes = 256;
             int width = source.itemsize;
             int elements = Math.Max(1, stackBytes / width);
+            bool packWords = source.Meta is LegacyBuiltinDTypeMeta && width is 2 or 4 or 8 && srcStride != width;
             byte[] rental = width > stackBytes ? ArrayPool<byte>.Shared.Rent(width) : null;
             Span<byte> scratch = rental is null ? stackalloc byte[elements * width] : rental.AsSpan(0, width);
             try
@@ -224,7 +229,15 @@ namespace NumSharp.Backends
                     for (long done = 0; done < count; done += elements)
                     {
                         int chunk = (int)Math.Min(elements, count - done);
-                        source.Meta.copyswapn(source, buffer, width, src + done * srcStride, srcStride, chunk, swap: true);
+                        byte* first = src + done * srcStride;
+                        if (packWords)
+                        {
+                            // Pack the unaligned words into an independent tile and swap it with the contiguous kernel.
+                            DirectILKernelGenerator.AssignRaw1D(buffer, width, first, srcStride, chunk, width);
+                            source.Meta.copyswapn(source, buffer, width, null, 0, chunk, swap: true);
+                        }
+                        else
+                            source.Meta.copyswapn(source, buffer, width, first, srcStride, chunk, swap: true);
                         transfer(buffer, width, dst + done * dstStride, dstStride, chunk);
                     }
                 }

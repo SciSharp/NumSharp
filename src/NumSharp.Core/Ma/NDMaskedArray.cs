@@ -2351,8 +2351,7 @@ namespace NumSharp
         /// <exception cref="ValueError"><see cref="NDArray.getfield"/>'s refusals: a negative offset (<c>offset is
         ///     negative</c>), a field past the element (<c>new type plus offset is larger than original type</c>).</exception>
         /// <exception cref="TypeError"><see cref="NDArray.getfield"/>'s <c>Cannot get/set field of an object array</c>.</exception>
-        /// <exception cref="NotSupportedException"><see cref="NDArray.getfield"/>'s refusal of a non-native field
-        ///     descriptor.</exception>
+        /// <exception cref="NotSupportedException">A zero-width string or void field descriptor.</exception>
         /// <remarks>
         ///     The stored fill is copied at THIS array's dtype and read back at the field's (a float64 fill 7.0 reads
         ///     <c>np.float32(7.0)</c> on a float32 field, as NumPy's getter converts it); setting the field's fill leaves this
@@ -3104,14 +3103,22 @@ namespace NumSharp
                 // Case 2, a mask in input: OR it with the data's own mask (keep_mask), or let it replace that mask.
                 NDArray given = MaskArgument(mask, d, copyMask, out bool sameShape);
                 bool merge = existing is not null && keep_mask;
-                if (merge && given.dtype.RecordLayout is not null)
+                bool initialRecordMask = existing is null && keep_mask && d.dtype.RecordLayout is not null;
+                if (initialRecordMask)
+                {
+                    // NumPy's __array_finalize__ gives a structured data view an all-false mask.
+                    // __new__ merges the supplied mask into it instead of adopting the supplied buffer.
+                    m = np.zeros(DimsOf(d), given.dtype);
+                    NDRecordMask.OrPackedMask(m, given, normalize: true);
+                }
+                else if (merge && given.dtype.RecordLayout is not null)
                 {
                     m = given.copy();
                     NDRecordMask.OrPackedMask(m, existing);
                 }
                 else
                     m = merge ? np.logical_or(given, existing) : given;
-                shared = !merge && sameShape && !copyMask;
+                shared = !initialRecordMask && !merge && sameShape && !copyMask;
             }
             // NumPy 2.5.4's `__new__`: a given fill_value is checked (and may raise); an inherited one
             // (`getattr(data, '_fill_value', None)`) is checked when the dtype is the data's, and converted with its errors

@@ -26,7 +26,9 @@ namespace NumSharp.Backends
         private unsafe T ReadAs<T>(long offset) where T : unmanaged
         {
             if (typeof(T) == _dtype)
-                return *((T*)Address + offset);
+                return UsesByteStrides ? ReadByteStrideItem<T>(offset) : *((T*)_address + offset);
+            if (UsesByteStrides)
+                return Converts.ChangeType<T>(ElementAt(offset));
             return ReadConverted<T>(offset);
         }
 
@@ -50,7 +52,15 @@ namespace NumSharp.Backends
         {
             if (typeof(T) == _dtype)
             {
-                *((T*)Address + offset) = value;
+                if (UsesByteStrides)
+                    WriteByteStrideItem(value, offset);
+                else
+                    *((T*)_address + offset) = value;
+                return;
+            }
+            if (UsesByteStrides)
+            {
+                Descr.Meta.setitem(Descr, value, _address + offset, _buffer);
                 return;
             }
 

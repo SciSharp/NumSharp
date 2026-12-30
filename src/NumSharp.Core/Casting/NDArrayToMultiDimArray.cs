@@ -98,6 +98,8 @@ namespace NumSharp
         public unsafe T[] ToArray<T>() where T : unmanaged
         {
             var storage = Storage;
+            if (storage.UsesByteStrides && InfoOf<T>.NPTypeCode != NPTypeCode.Empty)
+                return storage.CopyByteLayoutToArray<T>();
             // T ≠ dtype — a T that is no NumSharp dtype at all included — leaves through the conversion frame, whole.
             if (InfoOf<T>.NPTypeCode != storage.TypeCode)
                 return ToArrayConverted<T>();

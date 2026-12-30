@@ -81,6 +81,13 @@ namespace NumSharp.Backends
             if (self.size == 0)
                 return;
 
+            if (self.Storage.UsesByteStrides)
+            {
+                using NDArray item = NDArray.Scalar(scalar);
+                NDIter.Copy(self, item);
+                return;
+            }
+
             // A C- or F-contiguous (non-broadcast) array occupies exactly [offset, offset+size) contiguous
             // slots, so — order-independent for a constant — the whole window can be splatted with the
             // vectorized fill (reaches NumPy's fill speed at cache-resident sizes). A view whose INNERMOST
@@ -142,7 +149,7 @@ namespace NumSharp.Backends
         private static unsafe void FillTextFrom(NDArray self, UnmanagedStorage value)
         {
             var shape = self.Shape;
-            if (!(shape.IsContiguous || shape.IsFContiguous) || shape.IsBroadcasted)
+            if (self.Storage.UsesByteStrides || !(shape.IsContiguous || shape.IsFContiguous) || shape.IsBroadcasted)
             {
                 NDIter.Copy(self.Storage, value);
                 return;

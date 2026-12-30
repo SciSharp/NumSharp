@@ -116,7 +116,7 @@ namespace NumSharp.Backends
             // identity, so such a call is the plain call below.
             if (IsTrueScalarMask(@where))
                 @where = null;
-            if (initial is not null || @where is not null)
+            if (initial is not null || @where is not null || NeedsByteStrideAddMul(arr, @out, dtype))
                 return AddMulNumPy(arr, axis_, keepdims, dtype, @out, initial, @where, multiply: false);
             if (HasComplex64ReductionOperand(arr, dtype, @out) && !arr.Shape.IsEmpty)
             {

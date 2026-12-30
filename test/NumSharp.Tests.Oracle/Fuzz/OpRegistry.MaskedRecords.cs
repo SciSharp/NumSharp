@@ -16,6 +16,10 @@ namespace NumSharp.Tests.Fuzz
             string name = member[(member.LastIndexOf('.') + 1)..];
             string source = parameters["source"].GetString();
             using NDScope scope = NDScope.Open();
+            if (source is "packed-nested" or "packed-subarray")
+                return PackedNestedFlexCase(source);
+            if (source.StartsWith("packed-", StringComparison.Ordinal))
+                return PackedFlexFieldCase(source, parameters);
             if (source == "subarray-fill")
             {
                 DType descriptor = np.dtype([new DTypeField("samples", np.dtype(DType.Int16, [2L]))]);
@@ -86,6 +90,75 @@ namespace NumSharp.Tests.Fuzz
                 default:
                     throw new InvalidOperationException($"Unknown masked record protocol: {member}.");
             }
+        }
+
+        private static string PackedFlexFieldCase(string source, IReadOnlyDictionary<string, JsonElement> parameters)
+        {
+            DType dtype = np.dtype(source switch
+            {
+                "packed-swapped" => ">i4",
+                "packed-bytes" => "S3",
+                "packed-unicode" => "U1",
+                _ => "i4",
+            });
+            DType descriptor = np.dtype([new DTypeField("_data", dtype), new DTypeField("_mask", DType.Boolean)]);
+            NDArray packed = np.rec.fromrecords(new[] { (5, true), (7, false), (9, false), (11, true) }, descriptor).reshape(2, 2);
+            NDArray view = parameters.ContainsKey("reverse") ? packed.T["::-1"] : packed;
+            bool readOnly = parameters.ContainsKey("readonly");
+            if (readOnly)
+                view.flags.writeable = false;
+
+            NDMaskedArray rebuilt = np.ma.fromflex(view);
+            using NDArray data = rebuilt.data;
+            using NDArray mask = rebuilt.mask;
+            string info = $"{NDPyObject.Repr(data.strides)}:{NDPyObject.Repr(mask.strides)}:{NDPyObject.Repr(data.flags.aligned)}:" +
+                $"{NDPyObject.Repr(data.flags.writeable)}:{NDPyObject.Repr(mask.flags.writeable)}:" +
+                $"{NDPyObject.Repr(np.shares_memory(data, packed))}:{NDPyObject.Repr(np.shares_memory(mask, packed))}:" +
+                NDPyObject.Repr(np.shares_memory(data, mask));
+            if (readOnly)
+                np.copyto(data, 6);
+            data[1, 1] = 3;
+            mask[0, 0] = false;
+            return $"{info}:{MaskedRecordState(rebuilt)}:{PackedRecordText(packed)}:{PackedRecordText(data.copy('K'))}:" +
+                PackedRecordText(rebuilt.filled(8));
+        }
+
+        private static string PackedNestedFlexCase(string source)
+        {
+            NDArray data;
+            NDArray mask;
+            if (source == "packed-nested")
+            {
+                DType inner = np.dtype([new DTypeField("x", np.dtype(">i2")), new DTypeField("y", DType.Byte)]);
+                DType dtype = np.dtype([new DTypeField("a", DType.Int32), new DTypeField("b", inner)]);
+                data = np.rec.fromrecords(new[] { (11, (22, 33)), (44, (55, 66)) }, dtype);
+                mask = np.rec.fromrecords(new[] { (false, (true, false)), (true, (false, false)) }, NDRecordMask.MaskRecordType(dtype));
+            }
+            else
+            {
+                DType dtype = np.dtype([new DTypeField("tile", np.dtype(DType.Int32, [2L])), new DTypeField("tag", DType.Int16)]);
+                data = np.rec.fromrecords(new[] { (new[] { 11, 22 }, 33), (new[] { 44, 55 }, 66) }, dtype);
+                mask = np.rec.fromrecords(new[] { (new[] { false, true }, false), (new[] { true, false }, false) },
+                    NDRecordMask.MaskRecordType(dtype));
+            }
+
+            NDArray packed = np.ma.array(data, mask: mask).toflex();
+            NDMaskedArray rebuilt = np.ma.fromflex(packed["::-1"]);
+            NDArray leaf;
+            if (source == "packed-nested")
+            {
+                leaf = rebuilt._data["b"]["x"];
+                leaf[1] = 91;
+                rebuilt._mask["b"]["x"][0] = true;
+            }
+            else
+            {
+                leaf = rebuilt._data["tile"];
+                leaf[1, 1] = 91;
+                rebuilt._mask["tile"][0, 0] = false;
+            }
+            return $"{NDPyObject.Repr(leaf.strides)}:{NDPyObject.Repr(np.shares_memory(leaf, packed))}:" +
+                $"{MaskedRecordState(rebuilt)}:{PackedRecordText(packed)}:{PackedRecordText(leaf.copy('K'))}";
         }
 
         private static NDArray PaddedFlex()

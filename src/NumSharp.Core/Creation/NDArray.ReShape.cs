@@ -224,7 +224,9 @@ namespace NumSharp
         {
             var srcShape = source.Shape;
             var dimsClone = (long[])dims.Clone();
-            var viewShape = new Shape(dimsClone, Shape.ContiguousStridesFor(dimsClone, order == 'F'),
+            long[] strides = source.Storage.UsesByteStrides ? Shape.FillByteStrides(dimsClone, source.dtypesize, order == 'F')
+                : Shape.ContiguousStridesFor(dimsClone, order == 'F');
+            Shape viewShape = new(dimsClone, strides,
                 srcShape.offset, srcShape.bufferSize > 0 ? srcShape.bufferSize : srcShape.size);
             UnmanagedStorage storage = source.Storage.Alias(viewShape);
             if (this is NDMemmap && !ReferenceEquals(source, this))

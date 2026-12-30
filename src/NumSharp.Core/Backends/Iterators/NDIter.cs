@@ -5003,7 +5003,11 @@ namespace NumSharp.Backends.Iteration
             dst.TensorEngine = engine;
             try
             {
-                if (!MatrixCopy.TryFresh(dst, src) && (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src)))
+                if (src.Storage.UsesByteStrides && dst.dtype != dstType && !dstType.isnative)
+                    dst.Storage.SetByteOrderForCopy(dstType);
+                if (src.Storage.UsesByteStrides || dst.Storage.UsesByteStrides)
+                    UnmanagedStorage.CopyByteLayout(dst.Storage, src.Storage, preserveDestinationPadding: false);
+                else if (!MatrixCopy.TryFresh(dst, src) && (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src)))
                     Copy(dst, src);
             }
             catch
@@ -5124,6 +5128,12 @@ namespace NumSharp.Backends.Iteration
         {
             if (dst is null) throw new ArgumentNullException(nameof(dst));
             if (src is null) throw new ArgumentNullException(nameof(src));
+
+            if (dst.UsesByteStrides || src.UsesByteStrides)
+            {
+                UnmanagedStorage.CopyByteLayout(dst, src);
+                return;
+            }
 
             if (dst.Descr?.Meta is DatetimeDTypeMeta && dst.TypeCode == src.TypeCode
                 && dst.Descr.DatetimeMetadata != src.Descr.DatetimeMetadata)

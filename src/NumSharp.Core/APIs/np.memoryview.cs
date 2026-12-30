@@ -159,8 +159,9 @@ namespace NumSharp
                     }
                     else
                     {
+                        int unit = _arr.Storage.StrideUnit;
                         for (int i = 0; i < st.Length; i++)
-                            ret[i] = st[i] * isz;
+                            ret[i] = st[i] * unit;
                     }
 
                     return ret;
@@ -180,7 +181,19 @@ namespace NumSharp
             ///     reports NumPy's character-count codes: <c>"3w"</c> for <c>&lt;U3</c> (three UCS-4 code points) and
             ///     <c>"2s"</c> for <c>|S2</c> (two bytes) — the struct codes NumPy's <c>buffer.c</c> emits.
             /// </summary>
-            public string format => _arr.typecode == NPTypeCode.String ? StringFormatCode(_arr.dtype) : FormatCode(_arr.dtype);
+            public string format
+            {
+                get
+                {
+                    DType dtype = _arr.dtype;
+                    string code = _arr.typecode == NPTypeCode.String ? StringFormatCode(dtype) : FormatCode(dtype);
+                    if (!_arr.Storage.UsesByteStrides || dtype.itemsize <= 1)
+                        return code;
+                    if (!dtype.isnative)
+                        return dtype.byteorder + code;
+                    return _arr.Storage.IsDataAligned ? code : "=" + code;
+                }
+            }
 
             /// <summary><c>true</c> if the array is C-contiguous (NumPy's <c>memoryview.c_contiguous</c>).</summary>
             public bool c_contiguous => _arr.Shape.IsContiguous;
@@ -200,7 +213,7 @@ namespace NumSharp
             ///     <c>a.data</c> pointer / <c>PyArray_DATA(self)</c>. Reads and writes through it hit the
             ///     underlying buffer directly (subject to <see cref="@readonly"/>).
             /// </summary>
-            public void* Pointer => (byte*)_arr.Storage.Address + _arr.Shape.Offset * _arr.dtypesize;
+            public void* Pointer => _arr.Storage.DataAddress;
 
             /// <summary>
             ///     <see cref="Pointer"/> as an <see cref="IntPtr"/> — equal to NumPy's

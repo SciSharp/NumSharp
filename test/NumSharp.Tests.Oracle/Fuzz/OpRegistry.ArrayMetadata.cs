@@ -76,6 +76,7 @@ namespace NumSharp.Tests.Fuzz
             else if (member == "unshare_mask")
                 values = values.view();
             NDArray prior = values.mask;
+            NDArray originalMask = values._mask;
             NDMaskedArray result = member switch
             {
                 "harden_mask" => values.harden_mask(),
@@ -84,6 +85,7 @@ namespace NumSharp.Tests.Fuzz
                 "unshare_mask" => values.unshare_mask(),
                 _ => throw new InvalidOperationException($"Unknown array metadata: {member}."),
             };
+            using NDArray ownedMask = member == "unshare_mask" && !ReferenceEquals(originalMask, result._mask) ? result._mask : null;
             return $"{PythonBool(ReferenceEquals(result, values))}:{PythonBool(values.hardmask)}:" +
                 $"{PythonBool(!ReferenceEquals(prior, np.ma.nomask) && !ReferenceEquals(values.mask, np.ma.nomask) && np.shares_memory(prior, values.mask))}:" +
                 NDPyObject.Repr(values.mask.tolist());
