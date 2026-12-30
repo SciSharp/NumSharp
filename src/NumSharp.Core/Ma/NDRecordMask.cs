@@ -113,7 +113,7 @@ namespace NumSharp
             GC.KeepAlive(mask);
         }
 
-        internal static unsafe void OrPackedMask(NDArray target, NDArray mask)
+        internal static unsafe void OrPackedMask(NDArray target, NDArray mask, bool normalize = false)
         {
             NumSharpException.ThrowIfNotWriteable(target.Shape, "output array");
             if (target.dtype != mask.dtype)
@@ -137,7 +137,7 @@ namespace NumSharp
             int width = target.dtypesize;
             if (width == 0 || target.size == 0)
                 return;
-            if (sameShape && target.Storage.Address + target.Shape.offset * width == mask.Storage.Address + mask.Shape.offset * width &&
+            if (!normalize && sameShape && target.Storage.Address + target.Shape.offset * width == mask.Storage.Address + mask.Shape.offset * width &&
                 target.Shape.strides.AsSpan().SequenceEqual(mask.Shape.strides))
                 return;
 
@@ -146,9 +146,18 @@ namespace NumSharp
             {
                 byte* input = (byte*)pointers[0];
                 byte* output = (byte*)pointers[1];
-                for (long row = 0; row < count; row++, input += strides[0], output += strides[1])
-                    for (int field = 0; field < width; field++)
-                        output[field] |= input[field];
+                if (normalize)
+                {
+                    for (long row = 0; row < count; row++, input += strides[0], output += strides[1])
+                        for (int field = 0; field < width; field++)
+                            output[field] = (output[field] | input[field]) == 0 ? (byte)0 : (byte)1;
+                }
+                else
+                {
+                    for (long row = 0; row < count; row++, input += strides[0], output += strides[1])
+                        for (int field = 0; field < width; field++)
+                            output[field] |= input[field];
+                }
             });
         }
 

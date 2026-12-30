@@ -5734,16 +5734,13 @@ namespace NumSharp
         }
 
         // ── Domain predicates (ports of NumPy's _Domain* classes) ──────────────────────
-        // Built from greater/greater_equal/less_equal/logical_not (np.less has a 0-D-scalar
-        // broadcasting quirk we route around). NaN differences between `less(x,v)` and
-        // `!(x>=v)` are absorbed by the NonFiniteMask term that every domained op also ORs in.
         // The critical values are NumPy's Python floats (WEAK under NEP 50): literal-marked operands, so a float16 /
         // float32 operand compares at its own width (a plain NDArray.Scalar would be a strong float64 NumPy scalar).
 
         /// <summary>DomainGreaterEqual(v): masks where <c>x &lt; v</c> (used by sqrt at 0, arccosh at 1).</summary>
         /// <param name="x">Data.</param><param name="v">Critical value.</param>
         /// <returns>Boolean mask, True where <c>x &lt; v</c>.</returns>
-        private static NDArray DomainGreaterEqual(NDArray x, double v) => np.logical_not(np.greater_equal(x, NDArray.PythonLiteral(v)));
+        private static NDArray DomainGreaterEqual(NDArray x, double v) => np.less(x, NDArray.PythonLiteral(v));
 
         /// <summary>DomainGreater(v): masks where <c>x &lt;= v</c> (used by log/log2/log10 at 0).</summary>
         /// <param name="x">Data.</param><param name="v">Critical value.</param>
@@ -5754,13 +5751,13 @@ namespace NumSharp
         /// <param name="x">Data.</param><param name="a">Lower bound.</param><param name="b">Upper bound.</param>
         /// <returns>Boolean mask, True outside <c>[a, b]</c>.</returns>
         private static NDArray DomainCheckInterval(NDArray x, double a, double b)
-            => np.logical_not(np.greater_equal(x, NDArray.PythonLiteral(a))) | np.greater(x, NDArray.PythonLiteral(b));
+            => np.logical_or(np.less(x, NDArray.PythonLiteral(a)), np.greater(x, NDArray.PythonLiteral(b)));
 
         /// <summary>DomainTan(eps): masks where <c>|cos(x)| &lt; eps</c> (tan's poles).</summary>
         /// <param name="x">Data.</param><param name="eps">Pole tolerance.</param>
         /// <returns>Boolean mask, True near the poles.</returns>
         private static NDArray DomainTan(NDArray x, double eps)
-            => np.logical_not(np.greater_equal(np.abs(np.cos(x)), NDArray.PythonLiteral(eps)));
+            => np.less(np.abs(np.cos(x)), NDArray.PythonLiteral(eps));
 
         /// <summary>DomainSafeDivide: masks where <c>|a|·tiny ≥ |b|</c>, i.e. the denominator is (near) zero.</summary>
         /// <param name="a">Numerator data.</param><param name="b">Denominator data.</param>

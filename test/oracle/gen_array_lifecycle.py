@@ -64,6 +64,8 @@ def run_protocol(member, p, value, path):
         kw = {key: p[key] for key in ('copy', 'dtype') if key in p}
         return describe(call(**kw), value)
     if member == '__array_wrap__':
+        if 'ufunc' in p:
+            return wrap_context(p)
         kind = p.get('result', 'number')
         if kind == 'map':
             argument = np.memmap(path, dtype='f8', shape=(1, 2), mode='r')
@@ -82,6 +84,64 @@ def run_protocol(member, p, value, path):
         return f'{int(value.fill_value)}:{int(result.fill_value)}'
     result = call({}) if member == '__deepcopy__' else call()
     return str(result is value) if p.get('masked_constant') else describe(result, value)
+
+
+def wrap_context(p):
+    f = getattr(np, p['ufunc'])
+    case = p['context_case']
+    a = np.ma.array([-1., .5, 4., 1., np.nan], mask=[False, True, False, True, False],
+                    hard_mask=True, fill_value=17.)
+    b = np.ma.array([1., 1., 0., 1., 1.], mask=[False, False, False, False, True])
+    out = np.full(a.shape, 8.)
+    if case == 'plain':
+        a, b = a.data, b.data
+    elif case in ('zero-masked', 'zero-nan'):
+        a = np.ma.array(2. if case == 'zero-masked' else np.nan, mask=case == 'zero-masked')
+        out = np.array(8.)
+    elif case == 'in-place':
+        out = a
+    elif case == 'read-only':
+        out.flags.writeable = False
+    elif case == 'broadcast':
+        a = a[::-2, None]
+        b = b[1:4]
+        out = np.full((3, 3), 8.)
+    elif case == 'wide-output':
+        a = a[0:2, None]
+        out = np.full((2, 3), 8.)
+    elif case in ('structured', 'unusual-bool-bytes'):
+        out = np.zeros(2, dtype=[('p', 'i4'), ('q', 'f4')])
+        a = np.ma.array(out.copy(), mask=[(True, False), (False, False)])
+        b = np.ma.array(out.copy(), mask=[(False, False), (False, True)])
+        if case == 'unusual-bool-bytes':
+            a._mask.view(np.uint8)[0] = 2
+            b._mask.view(np.uint8)[3] = 4
+    elif case == 'masked-constant':
+        a = out = np.ma.masked
+
+    owner = a if isinstance(a, np.ma.MaskedArray) else np.ma.array(a, fill_value=17., hard_mask=True)
+    before = np.ma.getmaskarray(a)
+    operands = (np.array(0.) if case == 'masked-constant' else a, b)[:f.nin]
+    context = (f, operands + (np.ma.array(np.asarray(out), mask=True),), 0)
+    if case == 'short-context':
+        context = (f, operands)
+    elif case == 'no-inputs':
+        context = (f, (), 0)
+    elif case == 'bad-operands':
+        context = (f, 1, 0)
+    raw = np.asarray(out)
+    result = owner.__array_wrap__(out, context, p.get('return_scalar', False))
+    result_mask = result.mask
+    if case == 'wide-output':
+        # Compare the logically repeated mask. NumSharp stores the expanded shape so every output
+        # element has a mask address even when the inputs were smaller than out.
+        result_mask = np.broadcast_to(result_mask, result.shape).copy()
+    record = result_mask.dtype.names is not None
+    fill = '-' if result is np.ma.masked or record else f'{result.fill_value:g}'
+    mask = result_mask.tobytes().hex() if record else repr(result_mask.tolist())
+    return (f'{int(result is np.ma.masked)}:{int(result is out)}:{raw.tobytes().hex()}:'
+            f'{mask}:{int(result.sharedmask)}:{int(result.hardmask)}:'
+            f'{int(np.shares_memory(result_mask, before))}:{fill}')
 
 
 def run(owner, member, p, fn):
@@ -133,6 +193,20 @@ def generate_protocols():
             ('complex-alternate-default', 'complex', '#'),
             ('complex-grouped-default', 'complex_large', ',')):
         emit('array_protocol', 'ndarray', '__format__', label, protocol, format_kind=kind, spec=spec)
+
+
+def generate_wrap_contexts():
+    for name in ('negative', 'sqrt', 'tan', 'log', 'log2', 'log10', 'log1p', 'arcsin', 'arccos', 'arccosh', 'arctanh',
+                 'divide', 'floor_divide', 'remainder', 'fmod', 'add', 'divmod'):
+        emit('array_protocol', 'ma.MaskedArray', '__array_wrap__', name, protocol, ufunc=name, nin=getattr(np, name).nin,
+             context_case='masked')
+    for name, case in (('negative', 'plain'), ('add', 'plain'), ('sqrt', 'zero-masked'), ('sqrt', 'zero-nan'),
+                       ('sqrt', 'in-place'), ('negative', 'in-place'), ('sqrt', 'read-only'), ('divide', 'broadcast'),
+                       ('add', 'short-context'), ('add', 'no-inputs'), ('add', 'bad-operands'), ('equal', 'structured'),
+                       ('negative', 'masked-constant'), ('sqrt', 'wide-output'), ('negative', 'wide-output'),
+                       ('equal', 'unusual-bool-bytes')):
+        emit('array_protocol', 'ma.MaskedArray', '__array_wrap__', f'{name}-{case}', protocol,
+             ufunc=name, nin=getattr(np, name).nin, context_case=case, return_scalar=case.startswith('zero'))
 
 
 def metadata(owner, member, p, path):
@@ -320,3 +394,5 @@ if __name__ == '__main__':
         write_file('array_metadata')
         generate_mutations()
         write_file('array_mutations')
+        generate_wrap_contexts()
+        write_file('masked_array_wrap')

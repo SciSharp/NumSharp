@@ -100,6 +100,8 @@ namespace NumSharp.Tests.Fuzz
                 }
                 case "__array_wrap__":
                 {
+                    if (parameters.ContainsKey("ufunc"))
+                        return RunArrayWrapContext(parameters);
                     string kind = parameters["result"].GetString();
                     origin = kind switch
                     {
@@ -135,6 +137,83 @@ namespace NumSharp.Tests.Fuzz
             if (parameters.ContainsKey("masked_constant"))
                 return PythonBool(ReferenceEquals(source, result));
             return LifecycleDescription(result, origin);
+        }
+
+        private static string RunArrayWrapContext(IReadOnlyDictionary<string, JsonElement> parameters)
+        {
+            string name = parameters["ufunc"].GetString();
+            int count = parameters["nin"].GetInt32();
+            string kind = parameters["context_case"].GetString();
+            double nan = BitConverter.Int64BitsToDouble(0x7ff8_0000_0000_0000);
+            NDMaskedArray a = np.ma.array(np.array(new[] { -1d, .5, 4d, 1d, nan }),
+                mask: new[] { false, true, false, true, false }, hard_mask: true, fill_value: 17d);
+            NDMaskedArray b = np.ma.array(np.array(new[] { 1d, 1d, 0d, 1d, 1d }),
+                mask: new[] { false, false, false, false, true });
+            NDArray data = np.full(a.Shape, 8d);
+            if (kind is "zero-masked" or "zero-nan")
+            {
+                a = np.ma.array(np.array(kind == "zero-masked" ? 2d : nan), mask: kind == "zero-masked");
+                data = np.array(8d);
+            }
+            else if (kind == "read-only")
+                data.flags.writeable = false;
+            else if (kind == "broadcast")
+            {
+                a = (NDMaskedArray)a["::-2", Slice.NewAxis];
+                b = (NDMaskedArray)b["1:4"];
+                data = np.full(new Shape(3, 3), 8d);
+            }
+            else if (kind == "wide-output")
+            {
+                a = (NDMaskedArray)a["0:2", Slice.NewAxis];
+                data = np.full(new Shape(2, 3), 8d);
+            }
+            else if (kind is "structured" or "unusual-bool-bytes")
+            {
+                DType type = np.dtype([new DTypeField("p", DType.Int32), new DTypeField("q", DType.Single)]);
+                DType maskType = NDRecordMask.MaskRecordType(type);
+                data = np.zeros(Shape.Vector(2), type);
+                a = np.ma.array(data.copy(), mask: np.rec.fromrecords((object)new object[] { (true, false), (false, false) }, maskType));
+                b = np.ma.array(data.copy(), mask: np.rec.fromrecords((object)new object[] { (false, false), (false, true) }, maskType));
+                if (kind == "unusual-bool-bytes")
+                {
+                    using NDArray leftBytes = a._mask.view(DType.Byte);
+                    using NDArray rightBytes = b._mask.view(DType.Byte);
+                    leftBytes[0] = (byte)2;
+                    rightBytes[3] = (byte)4;
+                }
+            }
+            else if (kind == "masked-constant")
+                a = np.ma.masked;
+
+            bool outputIsMasked = kind is "in-place" or "masked-constant";
+            object output = outputIsMasked ? (object)a : data;
+            NDArray raw = outputIsMasked ? a._data : data;
+            object first = kind == "masked-constant" ? (object)np.array(0d) : kind == "plain" ? (object)a._data : a;
+            object second = kind == "plain" ? (object)b._data : b;
+            NDArray before = np.ma.getmaskarray(kind == "masked-constant" ? a : first);
+            NDMaskedArray ignoredOut = np.ma.array(raw, mask: true);
+            object[] operands = count == 1 ? [first, ignoredOut] : [first, second, ignoredOut];
+            (string, int) function = (name, count);
+            object context = kind switch
+            {
+                "short-context" => (function, operands),
+                "no-inputs" => (function, Array.Empty<object>(), 0),
+                "bad-operands" => (function, 1, 0),
+                _ => (function, operands, 0),
+            };
+            NDMaskedArray result = a.__array_wrap__(output, context, kind is "zero-masked" or "zero-nan");
+            if (kind == "wide-output")
+                _ = result.ToString();
+            using NDArray mask = result._mask?.view();
+            NDArray exposedMask = mask ?? np.ma.nomask;
+            bool record = exposedMask.dtype.RecordLayout is not null;
+            string fill = ReferenceEquals(result, np.ma.masked) || record ? "-"
+                : Convert.ToDouble(result.fill_value).ToString("g", System.Globalization.CultureInfo.InvariantCulture);
+            string maskText = record ? Convert.ToHexString(exposedMask.tobytes()).ToLowerInvariant() : NDPyObject.Repr(exposedMask.tolist());
+            return $"{(ReferenceEquals(result, np.ma.masked) ? 1 : 0)}:{(ReferenceEquals(result, output) ? 1 : 0)}:" +
+                $"{Convert.ToHexString(raw.tobytes()).ToLowerInvariant()}:{maskText}:" +
+                $"{(result.sharedmask ? 1 : 0)}:{(result.hardmask ? 1 : 0)}:{(np.shares_memory(exposedMask, before) ? 1 : 0)}:{fill}";
         }
 
         private static string LifecycleDescription(object value, object origin)
