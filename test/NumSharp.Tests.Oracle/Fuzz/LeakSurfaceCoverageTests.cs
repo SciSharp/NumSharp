@@ -651,6 +651,8 @@ namespace NumSharp.Tests.Fuzz
                 case "NDMatrix":
                     // The matrix tier keys every member as matrix.<name> (gen_matrix_oracle.py).
                     return Has("matrix." + m.Name) ? "corpus: matrix" : null;
+                case "NDMaskedArray":
+                    return Has("array_operator:ma.MaskedArray." + m.Name) ? "corpus: masked operators" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
                 // every success needs LAPACK (fit: lstsq) is measured by the backend pass.
                 case "NDPolynomial":

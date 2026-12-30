@@ -45,7 +45,7 @@ namespace NumSharp
     ///     NumPy's MaskedArray holds views over its base — so the caller keeps the source arrays alive.
     ///     </para>
     /// </summary>
-    public class NDMaskedArray
+    public partial class NDMaskedArray
     {
         /// <summary>The underlying data buffer. Never null. Masked positions still hold a data value
         /// (whatever the producing op left there); that value is semantically hidden but observable via
@@ -4788,11 +4788,12 @@ namespace NumSharp
         /// <exception cref="IncorrectShapeException">The operands do not broadcast together.</exception>
         /// <remarks>Scoped by hand: the operands' full masks, the OR and the domain predicate are reclaimed; only the
         /// result's data and mask leave.</remarks>
-        internal NDMaskedArray UfuncOperator(object a, object b, Func<NDArray, NDArray, NDArray> f, bool remainderDomain = false)
+        internal NDMaskedArray UfuncOperator(object a, object b, Func<NDArray, NDArray, NDArray> f,
+            bool remainderDomain = false, bool weakScalars = false)
         {
             using var scope = NDScope.Open();
-            var da = AsData(a);
-            var db = AsData(b);
+            NDArray da = weakScalars ? AsPassThroughOperand(a) : AsData(a);
+            NDArray db = weakScalars ? AsPassThroughOperand(b) : AsData(b);
             var result = f(da, db);
             var mo = mask_or(getmaskarray(a), getmaskarray(b));
             NDArray m = ReferenceEquals(mo, nomask) ? null : mo;
@@ -4855,6 +4856,8 @@ namespace NumSharp
             // `mask = mask_or(smask, omask, copy=True)`: the comparison's mask is a copy, never an operand's own mask object.
             var mo = mask_or(self._mask is null ? nomask : self._mask, getmask(other), copy: true);
             NDArray mask = ReferenceEquals(mo, nomask) ? null : mo;
+            if (mask is not null && ReferenceEquals(mask, self._mask) && op is (ComparisonOp.Equal or ComparisonOp.NotEqual))
+                mask = mask.copy();
             var sdata = self._data;
             // `getdata(other)`: a C# number becomes NumPy's strong default-width array, promoted with the data; None stays None.
             var odata = other is null ? null : AsData(other);
@@ -4864,6 +4867,11 @@ namespace NumSharp
             // `if isinstance(check, (np.bool, bool)): return masked if mask else check`.
             if (check.ndim == 0)
                 return Yield(scope, mask is not null && mask.GetBoolean() ? NDMasked : new NDMaskedArray(check, null));
+            if (mask is not null && op is (ComparisonOp.Equal or ComparisonOp.NotEqual))
+            {
+                NDArray sameMask = NDArray.Comparison(op, self._mask ?? nomask, getmask(other));
+                np.copyto(check, sameMask, where: mask);
+            }
             if (mask is not null && !mask.Shape.Equals(check.Shape))
                 mask = np.broadcast_to(mask, check.Shape).copy();
             var r = new NDMaskedArray(check, mask).UpdateFrom(self);
@@ -5690,6 +5698,7 @@ namespace NumSharp
                 case NPTypeCode.Half:
                 case NPTypeCode.Single:
                 case NPTypeCode.Double:
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex:
                     return !np.isfinite(result); // NaN/±inf ⇒ True
                 default:

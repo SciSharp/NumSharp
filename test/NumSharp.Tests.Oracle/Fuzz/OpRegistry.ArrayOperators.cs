@@ -10,6 +10,8 @@ namespace NumSharp.Tests.Fuzz
         {
             NDArray source = operands[0].MarkExplicitZeroDimArray();
             string owner = parameters["owner"].GetString();
+            if (owner == "ma.MaskedArray")
+                return ApplyMaskedArrayOperator(parameters, operands);
             using NDArray subclass = owner == "matrix" ? np.asmatrix(source) : null;
             DType requested = parameters.TryGetValue("dtype", out JsonElement dtype) ? np.dtype(dtype.GetString()) : null;
             using NDArray cast = requested is null ? null : requested.kind == 'V'

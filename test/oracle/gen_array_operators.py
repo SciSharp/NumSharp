@@ -11,6 +11,8 @@ import gen_surface_oracle as surface
 IN_PLACE = ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow",
             "and", "or", "xor", "lshift", "rshift")
 PRODUCTS = ("__matmul__", "__rmatmul__", "__imatmul__")
+MASKED_ORDINARY = ("__abs__", "__pos__", "__floordiv__", "__rfloordiv__", "__divmod__", "__rdivmod__",
+                   "__eq__", "__ne__", "__pow__", "__rpow__", "__lshift__", "__rlshift__", "__rshift__", "__rrshift__")
 
 
 def encode(value):
@@ -63,6 +65,75 @@ def record(owner, method, label, first, other=None, *, literal=None, layout="c",
     descs = [surface.operand(first, layout)[1]]
     if other is not None:
         descs.append(surface.operand(other, "c")[1])
+    surface.emit("array_operators", "array_operator", label, descs, params, "text", run)
+
+
+def masked_result(value):
+    if isinstance(value, tuple):
+        return "\n".join(masked_result(item) for item in value)
+    if value is NotImplemented:
+        return "NotImplemented"
+    if not isinstance(value, np.ma.MaskedArray):
+        return encode(value)
+    mask = value._mask
+    encoded_mask = "nomask" if mask is np.ma.nomask else encode(mask)
+    return f"{type(value).__name__}:{int(value._sharedmask)}:{int(value.hardmask)}:{encode(value._data)}:{encoded_mask}"
+
+
+def record_masked(method, label, first, second=None, *, left_mask=None, right_mask=None,
+                  literal=None, hard=False, readonly=False, observe_failure=False, dtype=None, same=False):
+    params = {"member": f"ma.MaskedArray.{method}", "owner": "ma.MaskedArray", "slot": method}
+    if left_mask is not None:
+        params["left_mask"] = left_mask
+    if right_mask is not None:
+        params["right_mask"] = right_mask
+    if second is None:
+        params["literal"] = literal
+    if hard:
+        params["hard"] = True
+    if readonly:
+        params["readonly"] = True
+    if observe_failure:
+        params["observe_failure"] = True
+    if dtype is not None:
+        params["masked_dtype"] = dtype
+    if same:
+        params["same"] = True
+
+    def run(arrays):
+        def mask(values, arr):
+            return np.ma.nomask if values is None else np.array(values, dtype=bool).reshape(arr.shape)
+        if dtype == "strict:T":
+            dtype_arg = np.dtypes.StringDType(coerce=False)
+            data = arrays[0].astype("U").astype(dtype_arg)
+        else:
+            dtype_arg = dtype
+            data = arrays[0] if dtype is None else arrays[0].astype(dtype_arg)
+        left = np.ma.array(data, mask=mask(left_mask, data), hard_mask=hard, copy=False)
+        right = arrays[1] if second is not None else literal
+        if dtype is not None and second is not None:
+            right = right.astype("U").astype(dtype_arg) if dtype == "strict:T" else right.astype(dtype_arg)
+        if right_mask is not None:
+            right = np.ma.array(right, mask=mask(right_mask, right), copy=False)
+        if same:
+            right = left
+        if readonly:
+            left.setflags(write=False)
+        try:
+            args = () if method in ("__abs__", "__pos__") else (right,)
+            result = getattr(left, method)(*args)
+        except (ValueError, TypeError) as error:
+            if not observe_failure:
+                raise
+            return f"{type(error).__name__}:{error}\n{masked_result(left)}"
+        value = f"{'self' if result is left else 'new'}\n{masked_result(result)}\n{masked_result(left)}"
+        if same:
+            outputs = result if isinstance(result, tuple) else (result,)
+            sharing = [str(int(np.shares_memory(output._mask, left._mask))) for output in outputs]
+            value += "\n" + ",".join(sharing)
+        return value
+
+    descs = [surface.operand(arr, "c")[1] for arr in (first, second) if arr is not None]
     surface.emit("array_operators", "array_operator", label, descs, params, "text", run)
 
 
@@ -150,6 +221,50 @@ def generate():
                np.array([0, 2, 3], dtype=dtype), errors="raise", observe_failure=True)
     record("matrix", "__ipow__", "identity-readonly", np.array([[2]], dtype="i4"), literal=1, readonly=True)
     record("matrix", "__ipow__", "reject-modulus", np.array([[2]], dtype="i4"), literal=2, modulo=7)
+    generate_masked()
+
+
+def generate_masked():
+    lm, rm = [True, False, False, False], [False, True, False, False]
+    for method in (*[f"__i{slot}__" for slot in IN_PLACE], *PRODUCTS, *MASKED_ORDINARY):
+        integral = np.array([[2, 3], [4, 6]], dtype="i4")
+        other = np.array([[1, 2], [3, 1]], dtype="i4")
+        for dtype in ("i4", "f8"):
+            a, b = integral.astype(dtype), other.astype(dtype)
+            record_masked(method, f"masked:{dtype}:nomask", a, b)
+            record_masked(method, f"masked:{dtype}:two-masks", a, b, left_mask=lm, right_mask=rm)
+            record_masked(method, f"masked:{dtype}:hard", a, b, left_mask=lm, right_mask=rm, hard=True)
+            record_masked(method, f"masked:{dtype}:weak", a, literal=1, left_mask=lm)
+    a = np.array([5, 4, 3, 2], dtype="f8")
+    b = np.array([2, 0, 0, 2], dtype="f8")
+    for method in ("__ifloordiv__", "__itruediv__", "__imod__"):
+        record_masked(method, "masked:zero-domain", a, b, left_mask=lm, right_mask=rm)
+    record_masked("__itruediv__", "masked:integer-cast-updates-mask", a.astype("i4"), b.astype("i4"),
+                  left_mask=lm, right_mask=rm, observe_failure=True)
+    record_masked("__iadd__", "masked:readonly-updates-mask", a, b,
+                  left_mask=lm, right_mask=rm, readonly=True, observe_failure=True)
+    record_masked("__ipow__", "masked:nonfinite-power", np.array([-1., 0., 4., 16.]),
+                  np.array([0.5, -1., 0.5, 0.5]), right_mask=rm)
+    record_masked("__matmul__", "masked:vector-product-keeps-mask-shape", np.eye(2, dtype="i4"),
+                  np.ones(2, dtype="i4"), left_mask=lm)
+    for method in ("__matmul__", "__rmatmul__"):
+        vector = np.array([1, 1], dtype="i4")
+        record_masked(method, "masked:scalar-product-vector-mask", vector, vector, left_mask=[True, True])
+        record_masked(method, "masked:scalar-product-nomask", vector, vector)
+    for method in ("__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__",
+                   "__ipow__", "__divmod__", "__rdivmod__"):
+        record_masked(method, "masked:object-operand", np.array([2, 3], dtype="i4"),
+                      literal=None, left_mask=[True, False])
+    for method in ("__iadd__", "__isub__"):
+        for dtype in ("S4", "m8[D]", "M8[D]"):
+            record_masked(method, f"masked:{dtype}:fill", np.array([1, 2], dtype="i4"),
+                          np.array([3, 4], dtype="i4"), left_mask=[True, False], dtype=dtype)
+    for method in ("__divmod__", "__eq__", "__ne__"):
+        record_masked(method, "masked:same-mask-alias", np.array([1, 2], dtype="i4"), left_mask=[True, False], same=True)
+    record_masked("__iadd__", "masked:strict-string-fill", np.array([1, 2], dtype="i4"),
+                  np.array([3, 4], dtype="i4"), left_mask=[True, False], dtype="strict:T")
+    record_masked("__ipow__", "masked:complex64-nonfinite", np.array([0j, 2+0j], dtype="c8"),
+                  np.array([-1+0j, -1+0j], dtype="c8"))
 
 
 if __name__ == "__main__":
