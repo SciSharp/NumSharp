@@ -1727,11 +1727,14 @@ namespace NumSharp
 
         /// <summary>Complex conjugate (real data passes through); mask preserved (NumPy's <c>conj</c>).</summary>
         /// <returns>A masked array of conj(data).</returns>
-        public NDMaskedArray conj() => np.ma.conjugate(this);
+        public NDMaskedArray conj() => conjugate();
 
         /// <summary>Alias of <see cref="conj"/> (NumPy's <c>conjugate</c>).</summary>
         /// <returns>A masked array of conj(data).</returns>
-        public NDMaskedArray conjugate() => np.ma.conjugate(this);
+        public NDMaskedArray conjugate()
+            => typecode is NPTypeCode.Complex64 or NPTypeCode.Complex ? np.ma.conjugate(this) :
+                typecode is NPTypeCode.String or NPTypeCode.Void or NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64
+                    ? throw new TypeError("cannot conjugate non-numeric dtype") : this;
 
         /// <summary>Dot product with masked slots treated as 0 — NumPy's <c>MaskedArray.dot(b, out=None, strict=False)</c>;
         /// with <paramref name="strict"/> the mask is propagated along the contracted axes first (see
@@ -2397,7 +2400,7 @@ namespace NumSharp
         ///     Footgun: it is the stored data object itself, not a view of it (identity is NumPy's point): disposing it
         ///     releases this masked array's data. API-parity batch 12.
         /// </remarks>
-        public NDArray @base => _dataOwner;
+        public NDArray @base => ProtocolOwnsData ? null : _dataOwner;
 
         /// <summary>The device the masked array lives on: always <c>"cpu"</c> (NumPy's <c>MaskedArray.device</c>, inherited
         ///     from ndarray; NumSharp is single-device and CPU-resident). API-parity batch 12.</summary>

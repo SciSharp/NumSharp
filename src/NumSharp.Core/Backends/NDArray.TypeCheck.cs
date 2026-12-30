@@ -36,7 +36,7 @@ namespace NumSharp
             // Complex: a strided float64 view onto the real lane (writes through, shares memory) — the
             // same strided complex->real lane read the FFT driver relies on, exposed as a view.
             if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
-                return new NDArray(val.Storage.AliasComplexLane(imaginary: false));
+                return val.WrapStorageView(val.Storage.AliasComplexLane(imaginary: false));
 
             // Real / int / bool: NumPy's `val.real` IS `val` for a real array (same object, shared memory,
             // dtype preserved). Return it unchanged.
@@ -63,7 +63,7 @@ namespace NumSharp
         {
             // Complex: a strided float64 view onto the imaginary lane (writes through, shares memory).
             if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
-                return new NDArray(val.Storage.AliasComplexLane(imaginary: true));
+                return val.WrapStorageView(val.Storage.AliasComplexLane(imaginary: true));
 
             // Real / int / bool: NumPy returns a READ-ONLY all-zeros array of the SAME shape and dtype
             // (probed: `np.imag(real).flags.writeable` is False, dtype preserved — and it OWNS its zeros:
@@ -85,7 +85,7 @@ namespace NumSharp
             // part is a scalar (np.float64(2.5).imag is np.float64(0.0)).
             if (zeros.ndim == 0 && !(val.IsNumPyScalar && !val.Shape.IsWriteable))
                 zeros.MarkExplicitZeroDimArray();
-            return zeros;
+            return val.TakeDetachedResult(zeros);
         }
 
         /// <summary>

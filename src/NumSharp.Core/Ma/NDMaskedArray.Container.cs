@@ -197,7 +197,7 @@ namespace NumSharp
         {
             NDArray data = _data;
             ObjectDisposedException.ThrowIf(data.IsDisposed, data);
-            if (!ReferenceEquals(data, _dataOwner) || IsPlainArrayWrapper || (write is null && align is null && uic != true))
+            if (!ReferenceEquals(data, _dataOwner) || IsPlainArrayWrapper || ProtocolOwnsData || (write is null && align is null && uic != true))
             {
                 data.setflags(write, align, uic);
                 return;

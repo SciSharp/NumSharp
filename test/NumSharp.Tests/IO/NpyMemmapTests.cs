@@ -572,7 +572,7 @@ namespace NumSharp.Tests.IO
             string p = Write("c.npy", np.array(new[] { 'A', 'B', 'C' }));
             using (var mapped = (NDArray)np.load(p, mmap_mode: "r"))
             {
-                mapped.ToString(true).Should().Be("array(['A', 'B', 'C'], dtype='<U1')");
+                mapped.ToString(true).Should().Be("memmap(['A', 'B', 'C'], dtype='<U1')");
                 mapped.flags.owndata.Should().BeFalse();
                 mapped.flags.writeable.Should().BeFalse();
             }

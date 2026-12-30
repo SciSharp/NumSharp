@@ -25,6 +25,11 @@ namespace NumSharp
         /// <summary>The byte offset of the original array in the file.</summary>
         public long? offset => _mapping?.Offset;
 
+        /// <summary>The root file mapping or the array whose memory this view shares.</summary>
+        /// <remarks>For a root mapping, this exposes its identity token. Hold a live mapped array or view
+        /// to keep the underlying mapping and buffer alive.</remarks>
+        public new object @base => (object)base.@base ?? _mapping;
+
         internal bool HasMapping => _mapping != null;
 
         /// <inheritdoc />

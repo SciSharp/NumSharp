@@ -2163,7 +2163,7 @@ namespace NumSharp
                 return np.conjugate(self, @out);
 
             // PyArray_Conjugate accepts numbers only: text is "non-numeric" (NumPy's TypeError, verbatim).
-            if (self.typecode == NPTypeCode.String)
+            if (self.typecode is NPTypeCode.String or NPTypeCode.Void or NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64)
                 throw new TypeError("cannot conjugate non-numeric dtype");
 
             // Non-complex: PyArray_Conjugate returns `self` (out==NULL) or copies self into `out` under

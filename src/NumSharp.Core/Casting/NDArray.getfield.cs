@@ -59,7 +59,7 @@ namespace NumSharp
             if (this.dtype.hasobject || dtype.hasobject)
             {
                 if (offset == 0 && ReferenceEquals(dtype, this.dtype))
-                    return new NDArray(Storage.Alias()) { TensorEngine = TensorEngine };
+                    return WrapStorageView(Storage.Alias());
                 throw new TypeError("Cannot get/set field of an object array");
             }
 
@@ -69,9 +69,9 @@ namespace NumSharp
             // NumPy's three size / offset checks it refuses the byte order NumSharp cannot store (NotSupportedException),
             // where the lane route below read the field in native order (258 for NumPy's 33619968: parity QA-38).
             if (this.dtype.Meta._parametric || dtype.Meta._parametric || !dtype.isnative)
-                return new NDArray(Storage.GetFieldAliasDescr(dtype, offset)) { TensorEngine = TensorEngine };
+                return WrapStorageView(Storage.GetFieldAliasDescr(dtype, offset));
 
-            return new NDArray(Storage.GetFieldAlias(dtype.GetTypeCode(), offset)) { TensorEngine = TensorEngine };
+            return WrapStorageView(Storage.GetFieldAlias(dtype.GetTypeCode(), offset));
         }
 
         /// <summary>

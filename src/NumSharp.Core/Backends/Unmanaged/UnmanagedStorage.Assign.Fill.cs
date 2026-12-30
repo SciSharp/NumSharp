@@ -35,7 +35,7 @@ namespace NumSharp.Backends
         ///     NumPy's order: the writeability first (a bad value into a read-only array reports the read-only error), the pack
         ///     second (before any element is written), the assignment last.
         /// </remarks>
-        internal static void FillWithScalar(NDArray self, object value)
+        internal static unsafe void FillWithScalar(NDArray self, object value)
         {
             // NumPy (convert.c :: PyArray_FillWithScalar): writeability is checked FIRST, through the same
             // guard every other write path uses.
@@ -53,6 +53,23 @@ namespace NumSharp.Backends
             if (self.typecode == NPTypeCode.String)
             {
                 FillText(self, value);
+                return;
+            }
+            if (self.dtype.Meta is VoidDTypeMeta)
+            {
+                using NDArray item = np.zeros(Shape.Scalar, self.dtype);
+                if (value is NDArray input)
+                {
+                    if (input.ndim != 0)
+                        throw new ValueError("setting an array element with a sequence.");
+                    if (NDRecordMask.IncompatibleField(input.dtype, self.dtype) is { } incompatible)
+                        throw new TypeError($"Cannot cast array data from {input.dtype.ToString(true)} to {incompatible.ToString(true)}.");
+                    RecordFieldTransfer.CopyRecordFields(item, self.dtype, 0, input, input.dtype, 0,
+                        matchNames: false, zeroMissing: false);
+                }
+                else
+                    self.dtype.Meta.setitem(self.dtype, value, item.Storage.Address, item.Storage.InternalArray);
+                RecordFieldTransfer.AssignRecordSelection(self, item);
                 return;
             }
 

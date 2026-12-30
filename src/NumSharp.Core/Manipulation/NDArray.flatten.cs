@@ -22,6 +22,9 @@ namespace NumSharp
         ///     NumPy: flatten() ALWAYS returns a copy. Use ravel() for a view when possible.
         /// </remarks>
         public NDArray flatten(char order = 'C')
+            => TakeDetachedResult(FlattenCore(order));
+
+        private NDArray FlattenCore(char order)
         {
             // 'K' reads the elements in NpyIter's KEEPORDER sequence (PyArray_Flatten -> PyArray_CopyAsFlat), which is C or F
             // for a C- or F-contiguous array and the input's own axis order otherwise.

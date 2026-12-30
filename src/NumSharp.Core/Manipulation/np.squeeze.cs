@@ -179,6 +179,8 @@ namespace NumSharp
         // Retain write protection on a borrowed view, including a read-only array.
         private static NDArray SqueezeIdentity(NDArray a)
         {
+            if (a is NDRecArray or NDMemmap)
+                return a;
             var view = a.view();
             return a.ndim == 0 && (a.IsExplicitZeroDimArray || a.Shape.IsWriteable)
                 ? view.MarkExplicitZeroDimArray() : view;

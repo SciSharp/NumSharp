@@ -90,11 +90,7 @@ namespace NumSharp
             }
 
             // PyArray_Flatten: a copy, read in the resolved order.
-            NDArray copy = a.flatten(o);
-            if (mapped is null)
-                return copy;
-            using (copy)
-                return new NDMemmap(copy.Storage, null);
+            return a.flatten(o);
         }
     }
 }

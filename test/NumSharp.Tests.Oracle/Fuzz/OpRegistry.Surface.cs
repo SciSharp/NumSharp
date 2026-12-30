@@ -748,6 +748,10 @@ namespace NumSharp.Tests.Fuzz
                     return ApplyMaskedContainer(p);
                 case "masked_records":
                     return ApplyMaskedRecords(p);
+                case "array_metadata":
+                case "array_mutation":
+                case "array_protocol":
+                    return ApplyArrayLifecycle(op, p);
                 case "mrecords":
                     return ApplyMRecords(p);
                 case "fromregex":

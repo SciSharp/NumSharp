@@ -65,6 +65,8 @@ namespace NumSharp
             _masked = masked;
             NDArray data = masked._data;
             _maskedFlags = data.Storage.IsDataAligned ? data.Shape.Flags : data.Shape.Flags & ~ArrayFlags.ALIGNED;
+            if (!masked.ProtocolOwnsData)
+                _maskedFlags &= ~ArrayFlags.OWNDATA;
         }
 
         // ALIGNED is the Shape's bit AND the memory's real alignment. The bit is set on every fresh Shape and
@@ -81,7 +83,7 @@ namespace NumSharp
         // OWNDATA bit — the stored mirror of UnmanagedStorage.OwnsData maintained by OnReshaped()
         // at every storage funnel — so the flags oracle gates the mirror itself: a funnel that drops or
         // fails to set the bit turns the corpus red instead of leaving Shape.OwnsData silently wrong.
-        private bool O => _masked is null && _arr.Shape.OwnsData;
+        private bool O => _masked is null ? _arr.Shape.OwnsData : (_maskedFlags & ArrayFlags.OWNDATA) != 0;
 
         /// <summary>The data is in a single, C-style contiguous segment (<c>C_CONTIGUOUS</c>).</summary>
         public bool c_contiguous => C;

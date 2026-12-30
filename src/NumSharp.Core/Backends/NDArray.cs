@@ -213,6 +213,24 @@ namespace NumSharp
             return new NDArray(storage) { TensorEngine = TensorEngine };
         }
 
+        // An allocated subclass result takes the new buffer and drops any metadata for a mapped file.
+        internal NDArray TakeDetachedResult(NDArray result)
+        {
+            if (ReferenceEquals(this, result) || result is NDRecArray or NDMemmap)
+                return result;
+            if (this is NDRecArray records)
+            {
+                using (result)
+                    return new NDRecArray(result.Storage) { IsPlainVoidView = records.IsPlainVoidView }.MarkExplicitZeroDimArray();
+            }
+            if (this is NDMemmap)
+            {
+                using (result)
+                    return new NDMemmap(result.Storage, mapping: null);
+            }
+            return result;
+        }
+
         /// <summary>
         ///     Creates a new <see cref="NDArray"/> with this storage.
         /// </summary>
@@ -966,6 +984,9 @@ namespace NumSharp
         /// </remarks>
         [SuppressMessage("ReSharper", "ParameterHidesMember")]
         public NDArray astype(DType dtype, char order = 'K', string casting = "unsafe", bool copy = true)
+            => TakeDetachedResult(CastTo(dtype, order, casting, copy));
+
+        private NDArray CastTo(DType dtype, char order, string casting, bool copy)
         {
             // NumPy's astype(None): PyArray_DescrConverter reads None as the default descriptor, float64 (the same rule
             // np.dtype(None) follows), so a null dtype is a cast to float64, not an error.
@@ -978,7 +999,8 @@ namespace NumSharp
                 NPY_CASTING recordCasting = DTypeCasting.ParseCastingSameValue(casting, out _);
                 if (!DTypeCasting.CanCastTypeTo(this.dtype, dtype, recordCasting))
                     throw DTypeCasting.InvalidCastError(this.dtype, dtype, recordCasting, scalar: ndim == 0);
-                if (!copy && (order is 'K' or 'k' || (recordOrder == 'F' ? Shape.IsFContiguous : Shape.IsContiguous)))
+                if (!copy && this.dtype == dtype &&
+                    (order is 'K' or 'k' || (recordOrder == 'F' ? Shape.IsFContiguous : Shape.IsContiguous)))
                     return this;
                 return NDIter.CopyAs(dtype, this, order, TensorEngine);
             }
@@ -1304,7 +1326,7 @@ namespace NumSharp
             if (!typeof(NDArray).IsAssignableFrom(type))
                 throw new ValueError("Type must be a sub-type of ndarray type");
             if (type == typeof(NDArray))
-                return this is NDMemmap ? ViewCore(dtype, subok: false).MarkExplicitZeroDimArray() : view(dtype);
+                return this is NDMemmap or NDRecArray ? ViewCore(dtype, subok: false).MarkExplicitZeroDimArray() : view(dtype);
             if (type == typeof(NDMemmap))
             {
                 if (this is NDMemmap)
