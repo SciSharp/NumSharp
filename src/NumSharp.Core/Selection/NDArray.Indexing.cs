@@ -106,7 +106,9 @@ namespace NumSharp
                     UnmanagedStorage storage = Storage.GetView(slices);
                     NDArray view = this is NDMemmap { HasMapping: true } mapped && storage.Shape.size != 0
                         ? mapped.WrapView(storage)
-                        : new NDArray(storage);
+                        : this is NDRecArray && storage.Descr.RecordLayout is not null
+                            ? new NDRecArray(storage)
+                            : new NDArray(storage);
                     // Only an item index gives NumPy's scalar: a 0-d result of any other basic index (a[...] of a 0-d array,
                     // a[0, ...] of a 1-D one) is a 0-d ndarray VIEW, an explicit array.
                     return view.ndim == 0 ? view.MarkExplicitZeroDimArray() : view;

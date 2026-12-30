@@ -180,8 +180,12 @@ namespace NumSharp
             return fields;
         }
 
-        internal string Format(bool repr)
-            => PyLiteral.Repr(Construction(alignedDictionary: !repr)) + (Aligned && repr ? ", align=True" : string.Empty);
+        internal string Format(bool repr, bool compact = false)
+        {
+            object specification = Construction(alignedDictionary: !repr);
+            return PyLiteral.Repr(specification, compact && specification is Dictionary<string, object>) +
+                (Aligned && repr ? ", align=True" : string.Empty);
+        }
 
         private object Construction(bool alignedDictionary = false)
         {

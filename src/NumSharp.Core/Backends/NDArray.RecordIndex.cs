@@ -12,6 +12,11 @@ namespace NumSharp
             {
                 if (projection)
                 {
+                    if (this is NDRecord)
+                    {
+                        result = new NDRecord(Storage.AliasAsDescr(field));
+                        return true;
+                    }
                     NDArray projected = view(field);
                     projected.IsStructuredScalar = IsStructuredScalar;
                     result = projected;
@@ -23,6 +28,16 @@ namespace NumSharp
                     return true;
                 }
                 UnmanagedStorage fieldStorage = Storage.GetFieldAliasDescr(field, offset);
+                if (this is NDRecord && field.RecordLayout is not null)
+                {
+                    result = new NDRecord(fieldStorage);
+                    return true;
+                }
+                if (this is NDRecArray && fieldStorage.Descr.RecordLayout is not null)
+                {
+                    result = new NDRecArray(fieldStorage).MarkExplicitZeroDimArray();
+                    return true;
+                }
                 bool keepMapping = field.SubarrayLayout is not null && fieldStorage.Shape.size != 0 &&
                     this is NDMemmap { HasMapping: true };
                 NDArray fieldView = WrapStorageView(fieldStorage, subok: keepMapping);

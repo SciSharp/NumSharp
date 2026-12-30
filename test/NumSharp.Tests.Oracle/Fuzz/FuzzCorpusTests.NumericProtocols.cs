@@ -24,6 +24,9 @@ namespace NumSharp.Tests.Fuzz
         [TestMethod, TestCategory("FuzzMatrix")]
         public void RecordConstructors() => RunCorpus("record_constructors.jsonl", minimumSelected: 55);
 
+        [TestMethod, TestCategory("FuzzMatrix")]
+        public void RecordProtocols() => RunCorpus("record_protocols.jsonl", minimumSelected: 40);
+
         private sealed class NumericProtocolExpected
         {
             public string Value { get; set; }

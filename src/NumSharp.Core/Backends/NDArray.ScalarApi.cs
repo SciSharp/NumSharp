@@ -19,7 +19,7 @@ namespace NumSharp
     // ---------------------------------------------------------------------------------------------------------------------
     public partial class NDArray
     {
-        private bool IsStructuredScalar { get; set; }
+        private protected bool IsStructuredScalar { get; set; }
 
         /// <summary>
         ///     True when this array stands for a NumPy SCALAR (<c>numpy.generic</c>): a 0-d array that was not built as an
@@ -253,7 +253,12 @@ namespace NumSharp
         [NDAnchored]
         private unsafe NDArray ItemScalar(Slice[] slices)
         {
-            if (Storage.TypeCode == NPTypeCode.String || Storage.TypeCode == NPTypeCode.Void && Storage.Descr.RecordLayout is not null)
+            if (Storage.TypeCode == NPTypeCode.Void && Storage.Descr.RecordLayout is not null)
+            {
+                UnmanagedStorage item = Storage.GetView(slices);
+                return this is NDRecArray or NDRecord ? new NDRecord(item) : PyArray_Scalar(item);
+            }
+            if (Storage.TypeCode == NPTypeCode.String)
                 return PyArray_Scalar(Storage.GetView(slices));
             // The offset (and NumPy's bounds error) before the allocation: a bad index allocates nothing.
             long offset = ItemOffset(slices);

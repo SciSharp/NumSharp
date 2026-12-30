@@ -734,6 +734,16 @@ namespace NumSharp.Tests.Fuzz
                 case "rec.fromrecords":
                 case "rec.fromstring":
                     return ApplyRecordConstructor(op, p);
+                case "record.__getitem__":
+                case "record.__repr__":
+                case "record.__str__":
+                case "record.pprint":
+                case "recarray.__repr__":
+                case "recarray.__str__":
+                case "recarray.field":
+                case "memmap.__repr__":
+                case "memmap.__str__":
+                    return ApplyRecordProtocol(op, p);
                 case "fromregex":
                 {
                     string text = SurfStr(p, "text");

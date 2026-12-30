@@ -42,7 +42,9 @@ namespace NumSharp
                     if (copy)
                         typed = typed.copy();
                     UnmanagedStorage storage = source is NDRecArray && copy ? typed.Storage : typed.Storage.Alias();
-                    return RecordArrayOver(storage);
+                    bool plainVoid = typed.dtype.Meta is VoidDTypeMeta && typed.dtype.RecordLayout is null &&
+                        (source is not NDRecArray recordsSource || recordsSource.IsPlainVoidView);
+                    return RecordArrayOver(storage, plainVoid);
                 }
                 if (TryRecordSequence(obj, out int count))
                 {
@@ -309,9 +311,9 @@ namespace NumSharp
                 public object this[int index] => RecordSequenceItem(values, index);
             }
 
-            private static NDRecArray RecordArrayOver(UnmanagedStorage storage)
+            private static NDRecArray RecordArrayOver(UnmanagedStorage storage, bool plainVoid = false)
             {
-                NDRecArray array = new(storage);
+                NDRecArray array = new(storage) { IsPlainVoidView = plainVoid };
                 array.MarkExplicitZeroDimArray();
                 return array;
             }

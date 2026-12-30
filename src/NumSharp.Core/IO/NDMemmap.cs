@@ -27,6 +27,15 @@ namespace NumSharp
 
         internal bool HasMapping => _mapping != null;
 
+        /// <inheritdoc />
+        protected internal override string ReprClassName => "memmap";
+
+        /// <summary>Formats the mapped array's values.</summary>
+        public string __str__() => ToString(flat: false);
+
+        /// <summary>Formats the mapped array with its class, values and descriptor.</summary>
+        public string __repr__() => ToString(flat: true);
+
         internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         /// <summary>Flushes shared writes to the file. Read-only and copy-on-write mappings have no shared writes.</summary>

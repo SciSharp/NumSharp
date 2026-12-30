@@ -532,6 +532,15 @@
       "rec.fromfile": {"ids": ["numpy.rec.fromfile"], "note": "Binary records read from paths and positioned streams, including shape inference."},
       "rec.fromrecords": {"ids": ["numpy.rec.fromrecords"], "note": "Inference and explicitly typed record rows, reshaping and nested dimensions."},
       "rec.fromstring": {"ids": ["numpy.rec.fromstring"], "note": "Binary record aliasing with writable and read-only buffers."},
+      "recarray.__repr__": {"ids": ["numpy.recarray.__repr__"], "note": "Record constructor expression, structured fields, and empty shape."},
+      "recarray.__str__": {"ids": ["numpy.recarray.__str__"], "note": "Record values including nested and opaque fields."},
+      "recarray.field": {"ids": ["numpy.recarray.field"], "note": "Field indices, names, aliases, and write-through assignment."},
+      "record.__getitem__": {"ids": ["numpy.record.__getitem__"], "note": "Record fields by name or position, nested scalars and subarrays, and view flags."},
+      "record.__repr__": {"ids": ["numpy.record.__repr__"], "note": "Record tuple values with their descriptor."},
+      "record.__str__": {"ids": ["numpy.record.__str__"], "note": "Record tuple rendering, including a zero-field descriptor."},
+      "record.pprint": {"ids": ["numpy.record.pprint"], "note": "Aligned names and field-specific display."},
+      "memmap.__repr__": {"ids": ["numpy.memmap.__repr__"], "note": "The memmap class name, scalar and multidimensional values, and empty shape."},
+      "memmap.__str__": {"ids": ["numpy.memmap.__str__"], "note": "Formatting mapped values across scalar, empty and multidimensional shapes."},
       "genfromtxt.records": {"ids": ["numpy.genfromtxt"], "note": "Structured text inference, field options, descriptors, raw storage and masks."}
     }
   },

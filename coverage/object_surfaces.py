@@ -99,7 +99,7 @@ OBJECT_SURFACES = (
     ObjectSurface("ma.MaskedArray", "Masked arrays", "NumSharp.NDMaskedArray"),
     ObjectSurface("matrix", "Matrix objects", "NumSharp.NDMatrix"),
     ObjectSurface("recarray", "Record arrays", "NumSharp.NDRecArray"),
-    ObjectSurface("record", "Record arrays", disposition="subsystem"),
+    ObjectSurface("record", "Record arrays", "NumSharp.NDRecord"),
     # numpy.char's chararray is NumSharp's NDCharArray (an NDArray subclass, like NDMatrix): its members, the
     # inherited ones included, are credited against it. Before generator 1.16.0 the surface had no owner, so all of
     # chararray read "missing" while NDCharArray implemented it (and the API diff gap map compared it).

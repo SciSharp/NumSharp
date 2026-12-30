@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
+using NumSharp.Backends;
 
 namespace NumSharp.Backends.Printing
 {
@@ -13,6 +14,8 @@ namespace NumSharp.Backends.Printing
     internal interface IElementFormatter
     {
         string Format(object value);
+
+        string FormatAt(UnmanagedStorage storage, long offset) => Format(storage.ElementAtResolvedOffset(offset));
     }
 
     /// <summary>Port of NumPy's <c>BoolFormat</c>.</summary>
@@ -82,27 +85,30 @@ namespace NumSharp.Backends.Printing
         private readonly char _sign;
         private readonly int _width;
 
-        public IntegerFormat(IReadOnlyList<object> values, char sign)
+        public IntegerFormat(IEnumerable<object> values, char sign)
         {
-            // If sign is ' ' but there are negatives, NumPy drops the space (treats it as '-').
-            bool anyNegative = false;
-            foreach (var v in values)
+            int positiveWidth = 0;
+            int negativeWidth = 0;
+            Span<char> text = stackalloc char[20];
+            foreach (object value in values)
             {
-                if (DecimalString(v)[0] == '-')
+                if (value is ulong unsigned)
                 {
-                    anyNegative = true;
-                    break;
+                    unsigned.TryFormat(text, out int length, provider: CI);
+                    positiveWidth = Math.Max(positiveWidth, length);
+                    continue;
                 }
+                long signed = value is char character ? character : Convert.ToInt64(value, CI);
+                signed.TryFormat(text, out int width, provider: CI);
+                if (signed < 0)
+                    negativeWidth = Math.Max(negativeWidth, width);
+                else
+                    positiveWidth = Math.Max(positiveWidth, width);
             }
-
-            if (sign == ' ' && anyNegative)
-                sign = '-';
-            _sign = sign;
-
-            int width = 0;
-            foreach (var v in values)
-                width = Math.Max(width, SignedString(v).Length);
-            _width = width;
+            _sign = sign == ' ' && negativeWidth != 0 ? '-' : sign;
+            if (positiveWidth > 0 && _sign is '+' or ' ')
+                positiveWidth++;
+            _width = Math.Max(negativeWidth, positiveWidth);
         }
 
         public string Format(object value) => SignedString(value).PadLeft(_width);
@@ -154,8 +160,13 @@ namespace NumSharp.Backends.Printing
         private bool _unique;
         private TrimMode _trim;
 
-        public FloatingFormat(IReadOnlyList<object> values, FloatKind kind, int finfoPrecision,
+        public FloatingFormat(IEnumerable<object> values, FloatKind kind, int finfoPrecision,
             PrintOptions opts, char sign)
+            : this(FloatBits(values, kind), kind, finfoPrecision, opts, sign)
+        {
+        }
+
+        internal FloatingFormat(IEnumerable<ulong> values, FloatKind kind, int finfoPrecision, PrintOptions opts, char sign)
         {
             _kind = kind;
             _opts = opts;
@@ -178,37 +189,41 @@ namespace NumSharp.Backends.Printing
             _ => maxAbs / minAbs
         };
 
-        private double AsDouble(object v) => v switch
+        private double AsDouble(ulong bits) => _kind switch
         {
-            double d => d,
-            float f => f,
-            Half h => (double)h,
-            decimal m => (double)m,
-            _ => Convert.ToDouble(v, CultureInfo.InvariantCulture)
+            FloatKind.Half => (double)BitConverter.UInt16BitsToHalf((ushort)bits),
+            FloatKind.Single => BitConverter.UInt32BitsToSingle((uint)bits),
+            _ => BitConverter.UInt64BitsToDouble(bits),
         };
 
-        private object Coerce(object v)
+        private static IEnumerable<ulong> FloatBits(IEnumerable<object> values, FloatKind kind)
         {
-            if (_kind == FloatKind.Double && v is decimal dm)
-                return (double)dm;
-            return v;
+            foreach (object value in values)
+                yield return GetBits(value, kind);
         }
 
-        private void FillFormat(IReadOnlyList<object> data, int finfoPrecision)
+        private static ulong GetBits(object value, FloatKind kind) => kind switch
         {
-            var finite = new List<object>();
+            FloatKind.Half => BitConverter.HalfToUInt16Bits((Half)value),
+            FloatKind.Single => BitConverter.SingleToUInt32Bits((float)value),
+            _ => BitConverter.DoubleToUInt64Bits(Convert.ToDouble(value, CultureInfo.InvariantCulture)),
+        };
+
+        private void FillFormat(IEnumerable<ulong> data, int finfoPrecision)
+        {
+            bool anyFinite = false;
+            bool anyNonFinite = false;
             double maxAbs = double.NegativeInfinity, minAbs = double.PositiveInfinity;
             bool anyNonZero = false;
             bool anyNegInf = false;
             bool anyNegSign = false;
 
-            foreach (var raw in data)
+            foreach (ulong bits in data)
             {
-                var v = Coerce(raw);
-                double d = AsDouble(v);
+                double d = AsDouble(bits);
                 if (double.IsFinite(d))
                 {
-                    finite.Add(v);
+                    anyFinite = true;
                     if (double.IsNegative(d))
                         anyNegSign = true;
                     if (d != 0.0)
@@ -219,16 +234,17 @@ namespace NumSharp.Backends.Printing
                         if (a < minAbs) minAbs = a;
                     }
                 }
-                else if (double.IsNegativeInfinity(d))
+                else
                 {
-                    anyNegInf = true;
+                    anyNonFinite = true;
+                    anyNegInf |= double.IsNegativeInfinity(d);
                 }
             }
 
             // pass 1: exponential vs positional
             if (anyNonZero)
             {
-                double expCutoff = Math.Pow(10.0, Math.Min(8, finfoPrecision));
+                double expCutoff = _opts.legacy <= 202 ? 1e8 : Math.Pow(10.0, Math.Min(8, finfoPrecision));
                 // NumPy computes max/min in the array's native float precision (np.max/np.min return
                 // the native dtype and the division happens at that precision), so the ratio must be
                 // evaluated there too — float16/float32 ratios differ from the double ratio at the
@@ -240,7 +256,7 @@ namespace NumSharp.Backends.Printing
                 }
             }
 
-            if (finite.Count == 0)
+            if (!anyFinite)
             {
                 _padLeft = 0;
                 _padRight = 0;
@@ -251,11 +267,11 @@ namespace NumSharp.Backends.Printing
             }
             else if (_expFormat)
             {
-                FillExponential(finite);
+                FillExponential(data);
             }
             else
             {
-                FillPositional(finite);
+                FillPositional(data);
             }
 
             // legacy > 113: account for sign == ' ' by adding one to pad_left when no negatives.
@@ -263,7 +279,7 @@ namespace NumSharp.Backends.Printing
                 _padLeft += 1;
 
             // non-finite values may need wider pad_left so nan/inf fit the field.
-            if (data.Count != finite.Count)
+            if (anyNonFinite)
             {
                 bool neginf = _sign != '-' || anyNegInf;
                 int offset = _padRight + 1; // +1 for decimal point
@@ -273,7 +289,7 @@ namespace NumSharp.Backends.Printing
             }
         }
 
-        private void FillPositional(List<object> finite)
+        private void FillPositional(IEnumerable<ulong> data)
         {
             var trim = TrimMode.Zeros;
             bool unique = true;
@@ -284,17 +300,21 @@ namespace NumSharp.Backends.Printing
             }
 
             int padLeft = 0, padRight = 0;
-            foreach (var v in finite)
+            Dragon4Options measure = FloatPrintOptions(scientific: false, _precision, -1, unique, trim, -1, -1, -1);
+            foreach (ulong bits in data)
             {
-                string s = Dragon4.FormatPositional(v, _kind, _precision, 0, unique, trim, _signPlus, -1, -1);
+                if (!double.IsFinite(AsDouble(bits)))
+                    continue;
+                ReadOnlySpan<char> s = Dragon4.PrintSpan(bits, _kind, measure);
                 int dot = s.IndexOf('.');
-                string intPart = dot >= 0 ? s.Substring(0, dot) : s;
-                string fracPart = dot >= 0 ? s.Substring(dot + 1) : "";
-                padLeft = Math.Max(padLeft, intPart.Length);
-                padRight = Math.Max(padRight, fracPart.Length);
+                int left = dot >= 0 ? dot : s.Length;
+                if (_opts.legacy <= 113 && s[0] is '-' or '+')
+                    left--;
+                padLeft = Math.Max(padLeft, left);
+                padRight = Math.Max(padRight, dot >= 0 ? s.Length - dot - 1 : 0);
             }
 
-            _padLeft = padLeft;
+            _padLeft = _opts.legacy <= 113 ? padLeft + 1 : padLeft;
             _padRight = padRight;
             _expSize = -1;
             _unique = unique;
@@ -311,29 +331,28 @@ namespace NumSharp.Backends.Printing
             }
         }
 
-        private void FillExponential(List<object> finite)
+        private void FillExponential(IEnumerable<ulong> data)
         {
             var trim = TrimMode.Zeros;
             bool unique = true;
-            if (_opts.floatmode == "fixed")
+            if (_opts.floatmode == "fixed" || _opts.legacy <= 113)
             {
                 trim = TrimMode.Keep;
                 unique = false;
             }
 
             int padLeft = 0, fracMax = 0, expSize = 0;
-            foreach (var v in finite)
+            Dragon4Options measure = FloatPrintOptions(scientific: true, _precision, -1, unique, trim, -1, -1, -1);
+            foreach (ulong bits in data)
             {
-                string s = Dragon4.FormatScientific(v, _kind, _precision, 0, unique, trim, _signPlus, -1, -1);
+                if (!double.IsFinite(AsDouble(bits)))
+                    continue;
+                ReadOnlySpan<char> s = Dragon4.PrintSpan(bits, _kind, measure);
                 int e = s.IndexOf('e');
-                string mant = s.Substring(0, e);
-                string expStr = s.Substring(e + 1); // includes sign char
-                int dot = mant.IndexOf('.');
-                string intPart = dot >= 0 ? mant.Substring(0, dot) : mant;
-                string fracPart = dot >= 0 ? mant.Substring(dot + 1) : "";
-                padLeft = Math.Max(padLeft, intPart.Length);
-                fracMax = Math.Max(fracMax, fracPart.Length);
-                expSize = Math.Max(expSize, expStr.Length - 1); // minus the sign char
+                int dot = s[..e].IndexOf('.');
+                padLeft = Math.Max(padLeft, dot >= 0 ? dot : e);
+                fracMax = Math.Max(fracMax, dot >= 0 ? e - dot - 1 : 0);
+                expSize = Math.Max(expSize, s.Length - e - 2);
             }
 
             _expSize = expSize;
@@ -341,14 +360,14 @@ namespace NumSharp.Backends.Printing
             _precision = fracMax;
             _minDigits = fracMax;
             _unique = unique;
-            _padLeft = padLeft;
+            _padLeft = _opts.legacy <= 113 ? 3 : padLeft;
             _padRight = _expSize + 2 + _precision;
         }
 
         public string Format(object value)
         {
-            var v = Coerce(value);
-            double d = AsDouble(v);
+            ulong bits = GetBits(value, _kind);
+            double d = AsDouble(bits);
 
             if (!double.IsFinite(d))
             {
@@ -369,11 +388,15 @@ namespace NumSharp.Backends.Printing
                 return deficit > 0 ? new string(' ', deficit) + ret : ret;
             }
 
-            if (_expFormat)
-                return Dragon4.FormatScientific(v, _kind, _precision, _minDigits, _unique, _trim, _signPlus, _padLeft, _expSize);
-
-            return Dragon4.FormatPositional(v, _kind, _precision, _minDigits, _unique, _trim, _signPlus, _padLeft, _padRight);
+            return Dragon4.Print(bits, _kind, FloatPrintOptions(_expFormat, _precision, _minDigits, _unique,
+                _trim, _padLeft, _padRight, _expSize));
         }
+
+        private Dragon4Options FloatPrintOptions(bool scientific, int precision, int minimum, bool unique, TrimMode trim,
+            int left, int right, int exponent)
+            => new(scientific, unique ? DigitMode.Unique : DigitMode.Exact,
+                scientific ? CutoffMode.TotalLength : CutoffMode.FractionLength,
+                precision, minimum, _signPlus, trim, left, right, exponent);
     }
 
     /// <summary>Port of NumPy's <c>ComplexFloatingFormat</c>.</summary>
@@ -383,22 +406,40 @@ namespace NumSharp.Backends.Printing
         private readonly FloatingFormat _imag;
         private readonly bool _single;
 
-        public ComplexFloatingFormat(IReadOnlyList<object> values, PrintOptions opts, char sign, bool single = false)
+        public ComplexFloatingFormat(IEnumerable<object> values, PrintOptions opts, char sign, bool single = false)
         {
             _single = single;
-            List<object> reals = new List<object>(values.Count);
-            List<object> imags = new List<object>(values.Count);
-            foreach (object value in values)
-            {
-                GetComponents(value, out object real, out object imaginary);
-                reals.Add(real);
-                imags.Add(imaginary);
-            }
-
             FloatKind kind = single ? FloatKind.Single : FloatKind.Double;
             int precision = single ? 6 : 15;
-            _real = new FloatingFormat(reals, kind, precision, opts, sign);
-            _imag = new FloatingFormat(imags, kind, precision, opts, '+');
+            _real = new FloatingFormat(Components(values, imaginary: false), kind, precision, opts, sign);
+            _imag = new FloatingFormat(Components(values, imaginary: true), kind, precision, opts, '+');
+        }
+
+        internal ComplexFloatingFormat(IEnumerable<ulong> real, IEnumerable<ulong> imaginary,
+            PrintOptions opts, char sign, bool single)
+        {
+            _single = single;
+            FloatKind kind = single ? FloatKind.Single : FloatKind.Double;
+            int precision = single ? 6 : 15;
+            _real = new FloatingFormat(real, kind, precision, opts, sign);
+            _imag = new FloatingFormat(imaginary, kind, precision, opts, '+');
+        }
+
+        private IEnumerable<object> Components(IEnumerable<object> values, bool imaginary)
+        {
+            foreach (object value in values)
+            {
+                if (_single)
+                {
+                    Complex64 complex = (Complex64)value;
+                    yield return imaginary ? complex.Imaginary : complex.Real;
+                }
+                else
+                {
+                    Complex complex = (Complex)value;
+                    yield return imaginary ? complex.Imaginary : complex.Real;
+                }
+            }
         }
 
         private void GetComponents(object value, out object real, out object imaginary)

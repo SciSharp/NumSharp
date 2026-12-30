@@ -208,6 +208,8 @@ namespace NumSharp
                 if (subok)
                     return mapped.WrapView(storage);
             }
+            if (subok && this is NDRecArray { } records)
+                return new NDRecArray(storage) { IsPlainVoidView = records.IsPlainVoidView };
             return new NDArray(storage) { TensorEngine = TensorEngine };
         }
 
