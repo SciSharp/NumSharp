@@ -121,8 +121,8 @@ class ObjectSurfaceTests(unittest.TestCase):
 
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
         # Only a method on the matching ufunc host credits an object member.
-        for row_id in ("numpy.ufunc.outer",
-                       "numpy.ma.MaskedArray.ctypes",
+        self.assertEqual("NumSharp.NDUFunc.outer", self.by_id["numpy.ufunc.outer"]["numsharp_target"])
+        for row_id in ("numpy.ma.MaskedArray.ctypes",
                        "numpy.random.PCG64.ctypes"):
             self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
         # NpzFile's members carry NumPy's names since API-parity batch 13: keys() is NumSharp's own method and files an

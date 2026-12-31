@@ -63,7 +63,7 @@ OBJECT_SURFACES = (
     # they are skipped here as already seen); this surface adds the Python protocols ndarray defines
     # (__add__, __getitem__, __array__, ...), credited against NDArray like any object member.
     ObjectSurface("ndarray", "Array protocols", "NumSharp.NDArray"),
-    ObjectSurface("ufunc", "Universal function objects", disposition="subsystem",
+    ObjectSurface("ufunc", "Universal function objects", "NumSharp.NDUFunc",
                   protocols=("__call__", "__name__", "__doc__")),
     ObjectSurface("random.Generator", "Random generators", "NumSharp.Generator"),
     ObjectSurface("random.RandomState", "Legacy random state", "NumSharp.NumPyRandom"),

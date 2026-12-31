@@ -76,6 +76,7 @@ namespace NumSharp.Tests.Fuzz
             ("Philox", typeof(Philox), false),
             ("SFC64", typeof(SFC64), false),
             ("MT19937", typeof(MT19937), false),
+            ("NDUFunc", typeof(NDUFunc), false),
             ("NDIterator", typeof(np.NDIterator), false),
             ("FlatIterator", typeof(np.FlatIterator), false),
             ("NDIndex", typeof(np.NDIndex), false),
@@ -544,6 +545,9 @@ namespace NumSharp.Tests.Fuzz
                 return "catalogue";
             if (ev.Catalogue.Skipped(m.Id))
                 return "catalogue (backend skipped)";
+
+            if (m.Owner == "NDUFunc" && Has("ufunc." + (m.Name == nameof(ToString) ? "__str__" : m.Name)))
+                return "corpus: ufunc objects";
 
             if (m.Kind is SurfaceKind.Property or SurfaceKind.Field)
                 return null;

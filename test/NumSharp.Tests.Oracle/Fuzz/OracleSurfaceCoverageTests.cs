@@ -257,7 +257,7 @@ namespace NumSharp.Tests.Fuzz
                     string key = c.Op switch
                     {
                         "array_operator" => "member=\"",
-                        "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation" => "api=\"",
+                        "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation" or "ufunc_object" => "api=\"",
                         _ => null,
                     };
                     if (key is null)
