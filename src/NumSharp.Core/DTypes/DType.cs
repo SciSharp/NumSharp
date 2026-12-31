@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Strings;
 using NumSharp.IO; // PyLiteral.Repr: the Python repr a KeyError's str() shows
 
 namespace NumSharp
@@ -663,6 +664,73 @@ namespace NumSharp
 
         /// <summary>The number of declared fields, excluding aliases.</summary>
         public int __len__() => RecordLayout is null ? 0 : RecordLayout.Ordered.Length;
+
+        /// <summary>NumPy dtype descriptors are truthy even when they have no fields.</summary>
+        public bool __bool__() => true;
+
+        /// <summary>Builds a repeated dtype, or supplies the size of an unsized flexible dtype.</summary>
+        public DType __mul__(object count)
+        {
+            BigInteger length;
+            if (count is NDMaskedArray masked)
+                length = masked.__index__();
+            else if (!NDArray.TryIntegerIndex(count, out length))
+            {
+                if (count is NDArray array)
+                {
+                    if (!array.IsNumPyScalar)
+                        throw new TypeError("only integer scalar arrays can be converted to a scalar index");
+                    throw new TypeError($"'numpy.{((NDScalarType)array.dtype).__name__}' object cannot be interpreted as an integer");
+                }
+                throw new TypeError($"'{NDPyObject.TypeName(count)}' object cannot be interpreted as an integer");
+            }
+            if (length < (long)nint.MinValue || length > (long)nint.MaxValue)
+            {
+                string name = count switch
+                {
+                    NDMaskedArray => "MaskedArray",
+                    NDMemmap => "memmap",
+                    NDRecArray => "recarray",
+                    NDArray { IsNumPyScalar: true } scalar => $"numpy.{((NDScalarType)scalar.dtype).__name__}",
+                    _ => NDPyObject.TypeName(count),
+                };
+                throw new OverflowError($"cannot fit '{name}' into an index-sized integer");
+            }
+            return Repeat((long)length);
+        }
+
+        /// <summary>Builds a repeated dtype from a count on the left.</summary>
+        public DType __rmul__(object count) => __mul__(count);
+
+        /// <summary>Builds a repeated dtype from an integer count.</summary>
+        public static DType operator *(DType dtype, long count)
+        {
+            ArgumentNullException.ThrowIfNull(dtype);
+            if (count < (long)nint.MinValue || count > (long)nint.MaxValue)
+                throw new OverflowError("cannot fit 'int' into an index-sized integer");
+            return dtype.Repeat(count);
+        }
+
+        /// <summary>Builds a repeated dtype from an integer count on the left.</summary>
+        public static DType operator *(long count, DType dtype) => dtype * count;
+
+        private DType Repeat(long count)
+        {
+            if (count < 0)
+                throw new ValueError(string.Create(CultureInfo.InvariantCulture, $"Array length must be >= 0, not {count}"));
+            if (itemsize == 0 && RecordLayout is null)
+                return WithFlexibleSize(count);
+            return DTypeRegistry.Void.Subarray(this, [count]);
+        }
+
+        internal DType WithFlexibleSize(long count)
+        {
+            int width = Meta is StringDTypeMeta text ? text.UnitSize : 1;
+            if (count < 0 || count > int.MaxValue / width)
+                throw new ValueError("invalid itemsize in generic type tuple");
+            return new DType(Meta, byteorder, null, (int)count * width, Meta.TypeChar,
+                metadata: metadata, subarray: SubarrayLayout);
+        }
 
         /// <summary>Find a field by name or ordinal, or select several fields with their offsets preserved.</summary>
         public DType __getitem__(object key)

@@ -530,17 +530,14 @@ namespace NumSharp
             {
                 // interpret next item as a typesize: PyArray_PyIntAsInt fails for a tuple (no __index__) and for an int past
                 // a C int; NumPy then replaces its error.
-                int itemsize = !val.IsTuple && val.Values[0] >= int.MinValue && val.Values[0] <= int.MaxValue ? (int)val.Values[0] : -1;
-                if (type.Descr?.type_num == NPY_TYPES.NPY_UNICODE)
-                    itemsize = itemsize > int.MaxValue / 4 ? -1 : itemsize * 4;
-                if (itemsize < 0)
-                    throw new ValueError("invalid itemsize in generic type tuple");
                 // PyArray_DESCR_REPLACE + elsize: a fresh copy of the unsized descriptor with the new size, byte order and
-                // metadata kept ('2>U' is '>U2'). NumSharp's unsized classes are the two string classes.
+                // metadata kept ('2>U' is '>U2').
+                if (val.IsTuple || val.Values[0] < 0 || val.Values[0] > int.MaxValue)
+                    throw new ValueError("invalid itemsize in generic type tuple");
+                int count = (int)val.Values[0];
                 if (type.Descr != null)
-                    return new CommaDescr(new DType(type.Descr.Meta, type.Descr.byteorder, null, itemsize, type.Descr.Meta.TypeChar, null,
-                        type.Descr.metadata, subarray: type.Descr.SubarrayLayout));
-                return new CommaDescr(itemsize, type.HasFields, type.Kind);
+                    return new CommaDescr(type.Descr.WithFlexibleSize(count));
+                return new CommaDescr(count, type.HasFields, type.Kind);
             }
 
             // (A metadata dict as the second item would merge here; the repeats are never a dict.)

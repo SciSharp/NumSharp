@@ -565,6 +565,8 @@ namespace NumSharp.Tests.Fuzz
                 if (m.Owner == "NDMatrix" && MatrixOperatorKeys.TryGetValue(m.Name, out var matrixKeys)
                     && matrixKeys.Any(Has))
                     return "corpus: matrix operators";
+                if (m.Owner == "DType" && m.Name == "op_Multiply" && Has("dtype.__mul__") && Has("dtype.__rmul__"))
+                    return "corpus: dtype repetition operators";
                 // ... and the polyclass tier, whose registry spells NumPy's operators with the series classes' C# ones.
                 if (PolyClassKeys(m).Any(Has))
                     return "corpus: polyclass operators";
@@ -691,6 +693,8 @@ namespace NumSharp.Tests.Fuzz
                     return Has("exceptions.AxisError." + m.Name) ? "corpus: AxisError" : null;
                 case "__array_namespace_info__":
                     return Has("__array_namespace_info__." + m.Name) ? "corpus: array namespace metadata" : null;
+                case "DType":
+                    return Has("dtype." + m.Name) ? "corpus: dtype protocols" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
                 // every success needs LAPACK (fit: lstsq) is measured by the backend pass.
                 case "NDPolynomial":

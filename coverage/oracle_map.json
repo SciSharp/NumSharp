@@ -193,7 +193,7 @@
       "array_dispatch": {"param": "api", "ids": ["numpy.{value}"], "note": "Direct __array_function__ and __array_ufunc__ slot calls on each concrete array owner."},
       "record_metadata": {"param": "api", "ids": ["numpy.{value}"], "note": "Direct scalar record and masked record metadata with data, masks, sharing and layout."},
       "numpy_version": {"param": "api", "ids": ["numpy.{value}"], "note": "Direct version attributes, representation and comparisons across releases, prereleases, development builds and refusals."},
-      "runtime_metadata": {"param": "api", "ids": ["numpy.{value}"], "note": "Array API capability and device metadata, dtype kinds and unions, and AxisError properties and string formatting."},
+      "runtime_metadata": {"param": "api", "ids": ["numpy.{value}"], "note": "Array API capability and device metadata, dtype kinds and unions, AxisError properties and string formatting, and dtype truthiness and repetition."},
       "ndarray.__floordiv__": {"param": "member", "ids": ["numpy.{value}"], "note": "The direct floor-division slot on ndarray or the specified scalar class."},
       "ndarray.__rfloordiv__": {"param": "member", "ids": ["numpy.{value}"], "note": "Reflected floor division on ndarray or the specified scalar class."},
       "ndarray.__divmod__": {"param": "member", "ids": ["numpy.{value}"], "note": "Both divmod results on ndarray or the specified scalar class."},

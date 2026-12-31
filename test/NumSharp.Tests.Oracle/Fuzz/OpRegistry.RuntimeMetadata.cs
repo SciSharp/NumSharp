@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Text.Json;
+using NumSharp.Backends;
 using NumSharp.Backends.Strings;
 
 namespace NumSharp.Tests.Fuzz
@@ -12,6 +15,8 @@ namespace NumSharp.Tests.Fuzz
         {
             string api = SurfStr(parameters, "api");
             string member = api[(api.LastIndexOf('.') + 1)..];
+            if (api.StartsWith("dtype.", StringComparison.Ordinal))
+                return ApplyDtypeProtocol(member, parameters);
             if (api.StartsWith("exceptions.AxisError.", StringComparison.Ordinal))
             {
                 AxisError error = parameters.ContainsKey("message")
@@ -56,6 +61,51 @@ namespace NumSharp.Tests.Fuzz
                 })),
                 _ => throw new ArgumentOutOfRangeException(nameof(member)),
             };
+        }
+
+        private static string ApplyDtypeProtocol(string member, IReadOnlyDictionary<string, JsonElement> parameters)
+        {
+            string spec = SurfStr(parameters, "descriptor");
+            DType descriptor = spec == "empty record" ? np.dtype(Array.Empty<DTypeField>()) : np.dtype(spec);
+            if (member == "__bool__")
+                return NDPyObject.Repr(descriptor.__bool__());
+
+            using NDScope scope = NDScope.Open();
+            JsonElement rawCount = parameters["count"];
+            NDArray array = parameters.ContainsKey("large_masked_count") ? np.array(1UL << 63)
+                : parameters.ContainsKey("array_count")
+                    ? ((NDArray)FromIterItem(rawCount)).astype(np.dtype(rawCount.GetProperty("dtype").GetString()), copy: false)
+                    : null;
+            NDMaskedArray masked = parameters.ContainsKey("masked_count") ? np.ma.array(array, mask: true) : null;
+            object count = masked is null ? (object)array : masked;
+            if (parameters.ContainsKey("masked_constant"))
+                count = np.ma.masked;
+            if (count is null)
+            {
+                count = rawCount.ValueKind == JsonValueKind.Number &&
+                        BigInteger.TryParse(rawCount.GetRawText(), NumberStyles.Integer, CultureInfo.InvariantCulture, out BigInteger integerCount)
+                    ? integerCount : FromIterItem(rawCount);
+            }
+            DType result = member switch
+            {
+                "__mul__" => descriptor.__mul__(count),
+                "__rmul__" => descriptor.__rmul__(count),
+                _ => throw new ArgumentOutOfRangeException(nameof(member)),
+            };
+            if (parameters.ContainsKey("check_operator"))
+            {
+                long integer = rawCount.GetInt64();
+                DType operated = member == "__mul__" ? descriptor * integer : integer * descriptor;
+                if (!operated.Equals(result) || operated.itemsize != result.itemsize)
+                    throw new InvalidOperationException("The C# operator returned a different dtype than the named protocol.");
+            }
+            return DtypeProtocolText(result);
+        }
+
+        private static string DtypeProtocolText(DType descriptor)
+        {
+            string text = $"{descriptor.str}:{descriptor.itemsize}:{string.Join(",", descriptor.shape)}";
+            return descriptor.subdtype is { } subarray ? text + ";" + DtypeProtocolText(subarray.Item1) : text;
         }
 
         private static object NamespaceKind(JsonElement value)
