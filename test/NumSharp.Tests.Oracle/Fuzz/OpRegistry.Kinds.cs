@@ -674,6 +674,8 @@ namespace NumSharp.Tests.Fuzz
                 }
                 // The surface tier's text keys (formatters, tolist / tofile text, str-valued attributes).
                 default:
+                    if (TryApplyIteratorProtocol(op, p, ops, out string iteratorProtocol))
+                        return iteratorProtocol;
                     return ApplySurfaceText(op, p, ops);
             }
         }

@@ -224,6 +224,9 @@ namespace NumSharp
 
             object IEnumerator.Current => _current;
 
+            /// <summary>Returns the next broadcast tuple, advancing the shared cursor.</summary>
+            public object[] __next__() => MoveNext() ? Current : throw new StopIteration();
+
             /// <summary>
             ///     Advances the cursor one element and reads each operand's value at that flat
             ///     (C-order) position into <see cref="Current"/>. Returns false once <see cref="index"/>

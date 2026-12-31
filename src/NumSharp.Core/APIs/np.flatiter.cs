@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
 
@@ -115,7 +116,7 @@ namespace NumSharp
         ///     </para>
         /// </summary>
         [NDBorrowed] // a cursor over the caller's array — it never owns the base it reads and writes through
-        public sealed class FlatIterator : IEnumerable<object>
+        public sealed partial class FlatIterator : IEnumerable<object>
         {
             private readonly NDArray _base;
             private readonly long[] _dims;
@@ -132,10 +133,7 @@ namespace NumSharp
                 _base = a ?? throw new ArgumentNullException(nameof(a));
                 _ndim = a.ndim;
                 _size = a.size;
-                _dims = new long[_ndim];
-                var shp = a.Shape.dimensions;
-                for (int i = 0; i < _ndim; i++)
-                    _dims[i] = shp[i];
+                _dims = a.Shape.dimensions;
             }
 
             /// <summary>The array being iterated (NumPy's <c>flatiter.base</c>). Writes through this iterator hit it.</summary>
@@ -155,9 +153,11 @@ namespace NumSharp
             public long[] coords => UnravelCoords(_cursor);
 
             // ---- flat C-order index -> base coordinate (leading axis NOT wrapped, matching NumPy) ----
-            private long[] UnravelCoords(long flat)
+            internal long[] UnravelCoords(long flat)
             {
-                var c = new long[_ndim];
+                long[] c = new long[_ndim];
+                if (_size == 0)
+                    return c;
                 long rem = flat;
                 for (int k = _ndim - 1; k >= 1; k--)
                 {
@@ -194,13 +194,14 @@ namespace NumSharp
             ///     C# literal's 0-d array, or <c>null</c> — Python's <c>None</c> (NaN, <c>nan+nanj</c>, <c>False</c>,
             ///     <c>'None'</c>, a <c>StringDType</c> NA object; an integer dtype's <c>int(None)</c> failure is the same
             ///     "Error setting single item of array." as any other).</param>
+            /// <param name="wrapError">Whether the index is integer and rewrites a packing error.</param>
             /// <exception cref="ValueError">The base is read-only ("underlying array is read-only"), or the value cannot be
             ///     packed into the base's dtype — a Python int out of range, a float NaN / infinity into an integer, a
             ///     complex into a real dtype, a sequence — all "Error setting single item of array." as in NumPy, the
             ///     specific error kept as the inner exception.</exception>
             /// <remarks>An exact-dtype value goes straight to the stride-aware <c>SetAtIndex</c> (no packing, no
             ///     allocation — the hot path); <c>SetAtIndex</c> itself never converts.</remarks>
-            private unsafe void SetScalar(long flat, object value)
+            private unsafe void SetScalar(long flat, object value, bool wrapError = true)
             {
                 // NumPy's flatiter assignment names the target "underlying array"
                 // (iter_ass_subscript: ValueError "underlying array is read-only") — a DIFFERENT
@@ -225,7 +226,7 @@ namespace NumSharp
                     {
                         _base.SetAtIndex(value, flat);
                     }
-                    catch (Exception e) when (e is OverflowError || e is OverflowException || e is ValueError || e is TypeError)
+                    catch (Exception e) when (wrapError && e is (OverflowError or OverflowException or ValueError or TypeError))
                     {
                         throw new ValueError("Error setting single item of array.", e);
                     }
@@ -241,7 +242,7 @@ namespace NumSharp
                     // nan+nanj, False — or int(None)'s TypeError, which the catch below rewords like every pack error).
                     ReductionInitial.PackStore(value, tc, new Span<byte>(slot, ReductionInitial.SlotBytes));
                 }
-                catch (Exception e) when (e is OverflowError || e is OverflowException || e is ValueError || e is TypeError)
+                catch (Exception e) when (wrapError && e is (OverflowError or OverflowException or ValueError or TypeError))
                 {
                     // iter_ass_subscript replaces PyArray_Pack's error with this one text for an integer index.
                     throw new ValueError("Error setting single item of array.", e);
@@ -258,11 +259,16 @@ namespace NumSharp
             /// </summary>
             public object this[long i]
             {
-                get => GetScalar(Normalize(i));
+                get
+                {
+                    ResetCursor();
+                    return GetScalar(Normalize(i));
+                }
                 set
                 {
                     // iter_ass_subscript checks the base's writeability FIRST, then the index's bounds, then packs.
                     NumSharpException.ThrowIfNotWriteable(_base.Shape, "underlying array");
+                    ResetCursor();
                     SetScalar(Normalize(i), value);
                 }
             }
@@ -271,7 +277,11 @@ namespace NumSharp
             ///     the value is converted BEFORE the slice is resolved, as NumPy's <c>iter_ass_subscript</c> does.</summary>
             public NDArray this[string range]
             {
-                get => Gather(ResolveSlice(range));
+                get
+                {
+                    ResetCursor();
+                    return Gather(ResolveSlice(range));
+                }
                 set => Scatter(() => ResolveSlice(range), value);
             }
 
@@ -280,76 +290,210 @@ namespace NumSharp
             ///     is the TypeError, as in NumPy).</summary>
             public NDArray this[int[] indices]
             {
-                get => Gather(NormalizeMany(indices));
-                set => Scatter(() => NormalizeMany(indices), value);
+                get
+                {
+                    ResetCursor();
+                    return Gather(new FlatPositions(WidenIndices(indices)));
+                }
+                set => Scatter(() => new FlatPositions(WidenIndices(indices)), value, updateCursor: true);
             }
 
             /// <inheritdoc cref="this[int[]]"/>
             public NDArray this[long[] indices]
             {
-                get => Gather(NormalizeMany(indices));
-                set => Scatter(() => NormalizeMany(indices), value);
+                get
+                {
+                    ResetCursor();
+                    return Gather(new FlatPositions(indices));
+                }
+                set => Scatter(() => new FlatPositions(indices), value, updateCursor: true);
             }
 
             /// <inheritdoc cref="this[int[]]"/>
             public NDArray this[NDArray indices]
             {
-                get => Gather(NormalizeMany(indices));
-                set => Scatter(() => NormalizeMany(indices), value);
+                get
+                {
+                    CheckIndexArray(indices);
+                    if (indices.typecode == NPTypeCode.Boolean && indices.ndim == 0)
+                        return indices.GetAtIndex<bool>(0)
+                            ? GetArrayScalar(_base, Normalize(_cursor))
+                            : Gather(default);
+                    if (indices.ndim == 0)
+                    {
+                        long position = ReadIndexScalar(indices);
+                        ResetCursor();
+                        return GetArrayScalar(_base, Normalize(position));
+                    }
+                    ResetCursor();
+                    FlatPositions positions = ReadIndexPositions(indices);
+                    Shape shape = indices.typecode == NPTypeCode.Boolean
+                        ? Shape.Vector(positions.Count)
+                        : new Shape(indices.Shape.dimensions, copy: false);
+                    return Gather(positions, shape).PyArray_Return();
+                }
+                set
+                {
+                    ObjectDisposedException.ThrowIf(_base.IsDisposed, _base);
+                    NumSharpException.ThrowIfNotWriteable(_base.Shape, "underlying array");
+                    CheckIndexArray(indices);
+                    if (indices.ndim == 0)
+                    {
+                        if (value is not null)
+                            ObjectDisposedException.ThrowIf(value.IsDisposed, value);
+                        if (indices.typecode == NPTypeCode.Boolean)
+                        {
+                            if (indices.GetAtIndex<bool>(0))
+                            {
+                                if (_base.typecode == NPTypeCode.Boolean && value is not null && value.size == 1)
+                                {
+                                    _base.SetAtIndex((bool)value, Normalize(_cursor));
+                                    return;
+                                }
+                                if (value is not null && value.ndim != 0)
+                                    throw new ValueError(_base.typecode == NPTypeCode.String
+                                        ? "setting an array element with a sequence"
+                                        : "setting an array element with a sequence.");
+                                SetScalar(Normalize(_cursor), value, wrapError: false);
+                            }
+                        }
+                        else
+                        {
+                            long position = ReadIndexScalar(indices);
+                            ResetCursor();
+                            SetScalar(Normalize(position), value);
+                        }
+                        return;
+                    }
+
+                    Scatter(null, value, indexArray: indices);
+                }
             }
 
-            /// <summary>
-            ///     The flat C-order positions a slice string selects, resolved through NumSharp's own slice
-            ///     engine (<c>arange(size)[range]</c>) so every Python slice spelling means exactly what it
-            ///     means on an array.
-            /// </summary>
-            /// <param name="range">A Python slice expression such as <c>"1:4"</c> or <c>"::2"</c>.</param>
-            /// <returns>The selected positions, in slice order (managed — no array outlives the call).</returns>
-            /// <exception cref="ArgumentException">The slice string cannot be parsed.</exception>
-            private long[] ResolveSlice(string range)
+            [NDAnchored]
+            private unsafe NDArray GetArrayScalar(NDArray source, long index)
             {
-                // Both the arange and the slice view are this method's temps — the positions are copied out
-                // into a managed long[] — so both are released here. Left undisposed they stranded one pooled
-                // buffer per slice get/set until a GC (measured by the leak-audit catalogue).
-                using var all = arange(_size);
-                using var positions = all[range];
-                long n = positions.size;
-                var pos = new long[n];
-                for (long k = 0; k < n; k++)
-                    pos[k] = Convert.ToInt64(positions.GetAtIndex(k));
-                return pos;
+                ObjectDisposedException.ThrowIf(source.IsDisposed, source);
+                DType dtype = source.dtype;
+                if (dtype.RecordLayout is not null)
+                {
+                    long[] coordinates = UnravelCoords(index);
+                    Slice[] slices = new Slice[coordinates.Length];
+                    for (int i = 0; i < slices.Length; i++)
+                        slices[i] = Slice.Index(coordinates[i]);
+                    UnmanagedStorage view = source.Storage.GetView(slices);
+                    return source is NDRecArray ? new NDRecord(view) : NDArray.PyArray_Scalar(view);
+                }
+                if (source.typecode == NPTypeCode.String)
+                {
+                    object value = source.GetAtIndex(index);
+                    return UnmanagedStorage.FromAnyScalar(value, dtype.Meta.HasReferences ? dtype : null).PyArray_Return();
+                }
+                if (source.typecode == NPTypeCode.Boolean)
+                    return NDArray.Scalar(*FlatAddress(source.Storage, index) != 0).PyArray_Return();
+                return Gather(new FlatPositions(index, 0, 1), Shape.Scalar).PyArray_Return();
             }
 
-            private long[] NormalizeMany(int[] indices)
+            // A slice is an arithmetic progression. Keep its three numbers instead of materializing its indices.
+            private readonly struct FlatPositions
             {
-                var pos = new long[indices.Length];
-                for (int k = 0; k < indices.Length; k++)
-                    pos[k] = Normalize(indices[k]);
-                return pos;
+                private readonly long[] _indices;
+                private readonly long _start;
+                private readonly long _step;
+                public long Count { get; }
+
+                public FlatPositions(long[] indices)
+                {
+                    _indices = indices;
+                    Count = indices.LongLength;
+                }
+
+                public FlatPositions(long start, long step, long count)
+                {
+                    _start = start;
+                    _step = step;
+                    Count = count;
+                }
+
+                public long this[long i] => _indices is null ? _start + i * _step : _indices[i];
             }
 
-            private long[] NormalizeMany(long[] indices)
+            private FlatPositions ResolveSlice(string range)
             {
-                var pos = new long[indices.Length];
-                for (int k = 0; k < indices.Length; k++)
-                    pos[k] = Normalize(indices[k]);
-                return pos;
+                Slice[] slices = Slice.ParseSlices(range);
+                if (slices.Length == 1 && !slices[0].IsNewAxis)
+                {
+                    Slice slice = slices[0].IsEllipsis ? Slice.All : slices[0];
+                    if (slice.IsIndex)
+                        return new FlatPositions(slice.Start.GetValueOrDefault(), 0, 1);
+
+                    SliceDef def = slice.ToSliceDef(_size);
+                    return new FlatPositions(def.Start, def.Step, def.Count);
+                }
+
+                // The legacy string spelling also accepts multi-term ndarray syntax.
+                using NDArray all = arange(_size);
+                using NDArray positions = all[range];
+                long[] result = new long[positions.size];
+                for (long i = 0; i < result.LongLength; i++)
+                    result[i] = positions.GetAtIndex<long>(i);
+                return new FlatPositions(result);
             }
 
-            /// <summary>Normalizes an index ARRAY (any shape, read in C-order) to validated flat positions.</summary>
-            /// <param name="indices">The integer index array; the caller's, never modified or released here.</param>
-            /// <returns>The normalized positions (negatives wrapped).</returns>
-            /// <exception cref="IndexError">An index is out of bounds for <see cref="size"/>.</exception>
-            private long[] NormalizeMany(NDArray indices)
+            private static long[] WidenIndices(int[] indices)
             {
-                // flatten ALWAYS copies (never returns `indices` itself), so the copy is this method's temp
-                // and is released here — the caller's index array is untouched.
-                using var flat = indices.flatten();
-                long n = flat.size;
-                var pos = new long[n];
-                for (long k = 0; k < n; k++)
-                    pos[k] = Normalize(Convert.ToInt64(flat.GetAtIndex(k)));
-                return pos;
+                long[] values = new long[indices.Length];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = indices[i];
+                return values;
+            }
+
+            private void CheckIndexArray(NDArray indices)
+            {
+                ObjectDisposedException.ThrowIf(indices.IsDisposed, indices);
+                if (indices.typecode == NPTypeCode.Boolean)
+                {
+                    if (indices.ndim > 1)
+                        throw new IndexError(string.Create(CultureInfo.InvariantCulture,
+                            $"too many indices for flat iterator: flat iterator is 1-dimensional, but {indices.ndim} were indexed"));
+                    if (indices.ndim == 1 && indices.size != _size && indices.size != 0)
+                        throw new IndexError(string.Create(CultureInfo.InvariantCulture,
+                            $"boolean index did not match indexed flat iterator along axis 0; size of axis is {_size} but size of corresponding boolean axis is {indices.size}"));
+                }
+                else if (indices.dtype.kind is not ('i' or 'u'))
+                {
+                    throw new IndexError("arrays used as indices must be of integer (or boolean) type");
+                }
+            }
+
+            private static long ReadIndexScalar(NDArray index)
+            {
+                if (index.dtype.kind != 'u')
+                    return index.GetAtIndex<long>(0);
+                ulong position = index.GetAtIndex<ulong>(0);
+                if (position > long.MaxValue)
+                    throw new OverflowError("int too big to convert");
+                return (long)position;
+            }
+
+            private static FlatPositions ReadIndexPositions(NDArray indices)
+            {
+                if (indices.typecode != NPTypeCode.Boolean)
+                {
+                    using NDArray converted = indices.typecode == NPTypeCode.Int64 ? null : indices.astype(np.int64);
+                    return new FlatPositions((converted ?? indices).ToArray<long>());
+                }
+
+                long count = 0;
+                for (long i = 0; i < indices.size; i++)
+                    if (indices.GetAtIndex<bool>(i))
+                        count++;
+                long[] positions = new long[count];
+                long written = 0;
+                for (long i = 0; i < indices.size; i++)
+                    if (indices.GetAtIndex<bool>(i))
+                        positions[written++] = i;
+                return new FlatPositions(positions);
             }
 
             /// <summary>
@@ -357,48 +501,65 @@ namespace NumSharp
             ///     slice or an index array), of the base's class: a <see cref="NDCharArray"/> base gives a chararray, as NumPy
             ///     allocates the result with <c>Py_TYPE(self-&gt;ao)</c>.
             /// </summary>
-            /// <param name="positions">The validated flat C-order positions.</param>
+            /// <param name="positions">The flat C-order positions, checked as they are accessed.</param>
+            /// <param name="shape">The index array's shape, when the selection came from integer indices.</param>
             /// <returns>A new array that owns its data.</returns>
             /// <exception cref="ValueError">A chararray base holds data that is not string data (the subclass's finalize rule,
             ///     checked before anything is allocated).</exception>
-            private NDArray Gather(long[] positions)
+            private NDArray Gather(FlatPositions positions, Shape? shape = null)
             {
+                ObjectDisposedException.ThrowIf(_base.IsDisposed, _base);
                 // The class of the iterator's ARRAY decides, at run time, as Py_TYPE does: a chararray's finalize rule runs
                 // where NumPy allocates the result, before any element is read.
-                var chars = _base as NDCharArray;
+                NDCharArray chars = _base as NDCharArray;
                 if (chars is not null)
                     NDCharArray.Finalize(_base.dtype);
-                var result = new NDArray(_base.dtype, positions.Length);
-                for (int k = 0; k < positions.Length; k++)
-                    result.SetAtIndex(GetScalar(positions[k]), k);   // both base-dtype: exact, no conversion
-                if (chars is null)
-                    return result;
-                // The chararray takes over the fresh storage; the plain wrapper's counted reference goes back.
-                var wrapped = NDCharArray.TakeOver(result, chars);
-                result.Dispose();
-                return wrapped;
+                DType dtype = _base.dtype;
+                Shape outputShape = shape ?? Shape.Vector(positions.Count);
+                NDArray result = dtype.Meta.HasReferences ? new NDArray(dtype, outputShape) : NDArray.ForOverwrite(dtype, outputShape);
+                bool release = true;
+                try
+                {
+                    if (outputShape.NDim != 0 && result.dtype != dtype && !result.Storage.UsesByteStrides)
+                        result.Storage.SetByteOrderForCopy(dtype);
+                    GatherElements(_base, result, positions);
+                    if (chars is null)
+                    {
+                        release = false;
+                        return result;
+                    }
+                    return NDCharArray.TakeOver(result, chars);
+                }
+                finally
+                {
+                    if (release)
+                        result.Dispose();
+                }
             }
 
             /// <summary>
             ///     Writes <paramref name="values"/> (cast once to the base dtype, STRONG-scalar semantics — it wraps
             ///     rather than range-checks) into the given flat positions, through the base's strides; a
-            ///     single value is broadcast to every position.
+            ///     short right-hand side repeats to fill the selection.
             /// </summary>
             /// <param name="resolvePositions">Resolves the validated flat C-order positions (<see cref="ResolveSlice"/> /
-            /// <see cref="NormalizeMany(long[])"/>) — called AFTER the value's conversion, NumPy's order: its
+            /// <see cref="ReadIndexPositions"/>) — called AFTER the value's conversion, NumPy's order: its
             /// <c>iter_ass_subscript</c> converts the value at <c>skip:</c> before it reads the slice or the index array, so a
             /// value's error wins over an out-of-bounds index (<c>a.flat[[9]] = None</c> on an integer array is the
             /// TypeError).</param>
-            /// <param name="values">The caller's values — one, or exactly one per position; never released here.
+            /// <param name="values">The caller's values. An empty array writes no elements.
             /// <c>null</c> is Python's <c>None</c> (one value, <see cref="NDArray.NoneForStore"/>).</param>
+            /// <param name="updateCursor">Whether an integer fancy index should reposition the cursor as it writes.</param>
             /// <exception cref="ValueError">The base is read-only ("underlying array is read-only", raised even
-            /// for zero positions, like NumPy's <c>iter_ass_subscript</c>), or the value count is neither 1 nor
-            /// the position count.</exception>
+            /// for zero positions, like NumPy's <c>iter_ass_subscript</c>).</exception>
             /// <exception cref="TypeError"><paramref name="values"/> is null and the base is an integer (or
             /// <c>decimal</c>) array: <c>int(None)</c>'s own text, raised even for zero positions.</exception>
             /// <exception cref="IndexError">A position is out of bounds (raised by <paramref name="resolvePositions"/>).</exception>
-            private void Scatter(Func<long[]> resolvePositions, NDArray values)
+            private void Scatter(Func<FlatPositions> resolvePositions, NDArray values, bool updateCursor = false, NDArray indexArray = null)
             {
+                ObjectDisposedException.ThrowIf(_base.IsDisposed, _base);
+                if (values is not null)
+                    ObjectDisposedException.ThrowIf(values.IsDisposed, values);
                 // Raised at ENTRY like NumPy's iter_ass_subscript — even a zero-length fancy set on a
                 // read-only base refuses.
                 NumSharpException.ThrowIfNotWriteable(_base.Shape, "underlying array");
@@ -408,23 +569,25 @@ namespace NumSharp
                 // (a.flat[1:3] = 1000 on int8 raises "Python integer 1000 out of bounds for int8", even for zero
                 // positions). An ndarray value is cast below. A null is Python's None, converted the same way into the
                 // base's descriptor (its own errors, NOT reworded: only the integer index rewords them).
-                var packed = NDArray.PackForStore(values, _base.dtype, pyArrayPackRoute: false);
+                ResetCursor();
+                NDArray packed = NDArray.PackForStore(values, _base.dtype, pyArrayPackRoute: false);
                 try
                 {
-                    long[] positions = resolvePositions();
-                    long n = positions.Length;
-                    bool broadcast = packed.size == 1;
-                    if (!broadcast && packed.size != n)
-                        throw new ValueError(
-                            string.Create(CultureInfo.InvariantCulture, $"cannot assign {packed.size} input values to the {n} output values where the mask is true"));
-                    // Cast to the base dtype once (numpy casts on flat assignment); SetAtIndex does not convert.
-                    // astype(dtype) always COPIES, so the cast is this method's temp: every element is boxed
-                    // out of it below, and it is released on exit instead of stranding a buffer per set.
-                    using var casted = packed.astype(_base.dtype);
-                    // Each element is already the base's dtype (a text element the base's own class and width, or a
-                    // StringDType element / NA object), so it is stored as it is — no packing, and no rewording of errors.
-                    for (long k = 0; k < n; k++)
-                        _base.SetAtIndex(broadcast ? casted.GetAtIndex(0) : casted.GetAtIndex(k), positions[k]);
+                    if (packed.size == 0)
+                        return;
+                    // PyArray_FromAny borrows a same-dtype RHS, so an overlapping assignment
+                    // reads through each earlier write in iterator order.
+                    using NDArray casted = packed.dtype.Equals(_base.dtype) ? null : packed.astype(_base.dtype);
+                    NDArray source = casted ?? packed;
+                    if (indexArray is null)
+                        ScatterElements(source, _base, resolvePositions(), updateCursor);
+                    else
+                    {
+                        bool mask = indexArray.typecode == NPTypeCode.Boolean;
+                        using NDArray convertedIndices = mask || indexArray.typecode == NPTypeCode.Int64 && indexArray.dtype.isnative
+                            ? null : indexArray.astype(np.int64);
+                        ScatterIndexed(source, _base, convertedIndices ?? indexArray, mask);
+                    }
                 }
                 finally
                 {
@@ -432,6 +595,100 @@ namespace NumSharp
                         packed.Dispose();
                 }
             }
+
+            [NDAnchored]
+            private void GatherElements(NDArray source, NDArray target, FlatPositions positions)
+            {
+                UnmanagedStorage input = source.Storage;
+                UnmanagedStorage output = target.Storage;
+                FlatCopyMode mode = GetFlatCopyMode(input, output);
+                for (long i = 0; i < positions.Count; i++)
+                    CopyFlatElement(input, Normalize(positions[i]), output, i, mode);
+            }
+
+            [NDAnchored]
+            private void ScatterElements(NDArray source, NDArray target, FlatPositions positions, bool updateCursor)
+            {
+                UnmanagedStorage input = source.Storage;
+                UnmanagedStorage output = target.Storage;
+                FlatCopyMode mode = GetFlatCopyMode(input, output);
+                long valueIndex = 0;
+                long valueCount = source.size;
+                for (long i = 0; i < positions.Count; i++)
+                {
+                    long position = Normalize(positions[i]);
+                    CopyFlatElement(input, valueIndex, output, position, mode);
+                    if (updateCursor)
+                        _cursor = position;
+                    if (++valueIndex == valueCount)
+                        valueIndex = 0;
+                }
+            }
+
+            [NDAnchored]
+            private void ScatterIndexed(NDArray source, NDArray target, NDArray indices, bool mask)
+            {
+                UnmanagedStorage input = source.Storage;
+                UnmanagedStorage output = target.Storage;
+                FlatCopyMode mode = GetFlatCopyMode(input, output);
+                long count = indices.size;
+                long valueCount = source.size;
+                long valueIndex = 0;
+                for (long index = 0; index < count; index++)
+                {
+                    // NumPy reads each mask or native index after the previous write, even when it aliases the target.
+                    if (mask && !indices.GetAtIndex<bool>(index))
+                        continue;
+                    long position = mask ? index : Normalize(indices.GetAtIndex<long>(index));
+                    CopyFlatElement(input, valueIndex, output, position, mode);
+                    if (!mask)
+                        _cursor = position;
+                    if (++valueIndex == valueCount)
+                        valueIndex = 0;
+                }
+            }
+
+            private enum FlatCopyMode { Raw, Swap, Convert }
+
+            private static FlatCopyMode GetFlatCopyMode(UnmanagedStorage source, UnmanagedStorage target)
+            {
+                DType input = source.Descr;
+                DType output = target.Descr;
+                if (input.Meta.HasReferences)
+                    return FlatCopyMode.Convert;
+                if (source.ItemBytes != target.ItemBytes)
+                    return FlatCopyMode.Convert;
+                if (input == output)
+                    return FlatCopyMode.Raw;
+                if (input.isnative != output.isnative && input.newbyteorder("S") == output)
+                    return FlatCopyMode.Swap;
+                return FlatCopyMode.Convert;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static unsafe void CopyFlatElement(UnmanagedStorage source, long from, UnmanagedStorage target, long to, FlatCopyMode mode)
+            {
+                if (mode == FlatCopyMode.Convert)
+                {
+                    target.SetAtIndex(source.GetAtIndex(from), to);
+                    return;
+                }
+
+                int width = source.ItemBytes;
+                if (width == 0)
+                    return;
+                byte* input = FlatAddress(source, from);
+                byte* output = FlatAddress(target, to);
+                if (mode == FlatCopyMode.Swap)
+                    source.Descr.Meta.copyswapn(source.Descr, output, width, input, width, 1, swap: true);
+                else
+                    new ReadOnlySpan<byte>(input, width).CopyTo(new Span<byte>(output, width));
+            }
+
+            private static unsafe byte* FlatAddress(UnmanagedStorage storage, long index)
+                => storage.UsesByteStrides
+                    ? storage.BufferAddress + storage.Shape.TransformOffsetChecked(index, storage.ItemBytes)
+                    : storage.BufferAddress + storage.Shape.TransformOffsetChecked(index) * storage.ItemBytes;
 
             /// <summary>A fresh 1-D C-order COPY of the base (NumPy's <c>f.copy()</c>): an array of the base's class, so a
             ///     chararray base gives a chararray (NumPy's <c>PyArray_Flatten</c> allocates with the base's type).</summary>
@@ -468,11 +725,9 @@ namespace NumSharp
             /// <summary>Return the current element and advance the cursor (NumPy's <c>next(f)</c>).</summary>
             public object next()
             {
-                if (_cursor >= _size)
-                    throw new InvalidOperationException("StopIteration: flat iterator exhausted");
-                var v = GetScalar(_cursor);
-                _cursor++;
-                return v;
+                if (!TryReadNext(out object element))
+                    throw new StopIteration();
+                return element;
             }
 
             /// <summary>
@@ -482,12 +737,8 @@ namespace NumSharp
             /// </summary>
             public IEnumerator<object> GetEnumerator()
             {
-                while (_cursor < _size)
-                {
-                    var v = GetScalar(_cursor);
-                    _cursor++;
-                    yield return v;
-                }
+                while (TryReadNext(out object element))
+                    yield return element;
             }
 
             IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

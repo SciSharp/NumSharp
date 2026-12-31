@@ -578,6 +578,16 @@ namespace NumSharp.Tests.Fuzz
 
             switch (m.Owner)
             {
+                case "Broadcast":
+                    return Has("broadcast." + m.Name) ? "corpus: broadcast protocols" : null;
+                case "FlatIterator":
+                    return Has("flatiter." + m.Name) ? "corpus: flat iterator protocols" : null;
+                case "NDEnumerate":
+                    return Has("ndenumerate." + m.Name) ? "corpus: ndenumerate protocols" : null;
+                case "NDIndex":
+                    return Has("ndindex." + m.Name) ? "corpus: ndindex protocols" : null;
+                case "NDIterator":
+                    return Has("nditer." + m.Name) ? "corpus: nditer protocols" : null;
                 case "np":
                     if (Has(m.Name))
                         return "corpus: np";

@@ -54,6 +54,101 @@ namespace NumSharp.Tests.APIs
         }
 
         [TestMethod]
+        public void SliceSelection_EndsAtStorageBoundaryAndSkipsUnselectedBroadcastElements()
+        {
+            using NDArray data = np.arange(256, dtype: np.int16);
+            using NDArray tail = data["253:"];
+            using NDArray selected = tail.flatiter["::2"];
+            CollectionAssert.AreEqual(new short[] { 253, 255 }, selected.ToArray<short>());
+
+            // A short slice over a large stride-zero array needs storage only for its result.
+            long length = (long)int.MaxValue + 3;
+            using NDArray scalar = NDArray.Scalar((short)42);
+            using NDArray broadcast = np.broadcast_to(scalar, Shape.Vector(length));
+            using NDArray lastTwo = broadcast.flatiter["-2:"];
+            CollectionAssert.AreEqual(new short[] { 42, 42 }, lastTwo.ToArray<short>());
+        }
+
+        [TestMethod]
+        public void PackedNonNativeField_PreservesGatherBytesAndSwapsScalarAndScatter()
+        {
+            // NumPy 2.5.4: flat[[1,0]] retains >i4, flat[np.array(1)] returns a native scalar,
+            // and assigning native int32 into the field writes big-endian bytes through the original strides.
+            using NDArray packed = np.ndarray(Shape.Vector(2), np.dtype("V5"),
+                new byte[] { 1, 0, 0, 0, 10, 2, 0, 0, 0, 20 });
+            using NDArray field = packed.getfield(np.dtype(">i4"), 1);
+            using NDArray picked = field.flatiter[new[] { 1, 0 }];
+            Assert.AreEqual(">i4", picked.dtype.str);
+            Assert.IsTrue(picked.flags.owndata);
+            Assert.AreEqual("000000140000000A", Convert.ToHexString(picked.tobytes()));
+
+            using NDArray index = np.array(1);
+            using NDArray value = field.flatiter[index];
+            Assert.IsTrue(value.dtype.isnative);
+            Assert.AreEqual(20, value.GetAtIndex<int>(0));
+
+            using NDArray rhs = np.array(new[] { 257, 258 });
+            field.flatiter[new[] { 1, 0 }] = rhs;
+            Assert.AreEqual("01000001020200000101", Convert.ToHexString(packed.tobytes()));
+        }
+
+        [TestMethod]
+        public void ScalarArrayIndex_TrimsTextAndKeepsStructuredScalarAlias()
+        {
+            using NDArray index = np.array(0);
+            using NDArray text = np.array(new[] { "a" }, np.dtype("U2"));
+            using NDArray value = text.flatiter[index];
+            Assert.AreEqual("<U1", value.dtype.str);
+
+            using NDArray booleans = np.ndarray(Shape.Vector(1), DType.Boolean, new byte[] { 2 });
+            using NDArray boolean = booleans.flatiter[index];
+            Assert.AreEqual("01", Convert.ToHexString(boolean.tobytes()));
+            using NDArray select = np.array(true);
+            using NDArray singleFalse = np.array(new[] { 0 });
+            booleans.flatiter[select] = singleFalse;
+            Assert.IsFalse(booleans.GetAtIndex<bool>(0));
+
+            using NDArray records = np.rec.fromrecords(new[] { (1, 2), (3, 4) }, formats: "i4,i4", names: "x,y");
+            using NDArray record = records.flatiter[index];
+            Assert.IsInstanceOfType<NDRecord>(record);
+            using NDArray replacement = NDArray.Scalar(9);
+            record["x"] = replacement;
+            using NDArray field = records["x"];
+            Assert.AreEqual(9, field.GetAtIndex<int>(0));
+        }
+
+        [TestMethod]
+        public void ScatterReadsAliasedMaskAndNativeIndicesAfterEachStore()
+        {
+            using NDArray booleans = np.array(new[] { true, false, true, true });
+            using NDArray mask = booleans["::-1"];
+            using NDArray clear = np.array(false);
+            booleans.flatiter[mask] = clear;
+            CollectionAssert.AreEqual(new[] { false, false, true, true }, booleans.ToArray<bool>());
+
+            using NDArray numbers = np.array(new long[] { 1, 0, 2 });
+            using NDArray indices = numbers[":2"];
+            using NDArray values = np.array(new long[] { 2, 8 });
+            numbers.flatiter[indices] = values;
+            CollectionAssert.AreEqual(new long[] { 1, 2, 8 }, numbers.ToArray<long>());
+        }
+
+        [TestMethod]
+        public void ArrayIndexRejectsDisposedWrappers()
+        {
+            using NDArray data = np.array(new[] { 3, 4 });
+            using NDArray backing = np.array(0);
+            NDArray retiredIndex = backing.view();
+            retiredIndex.Dispose();
+            Assert.ThrowsException<ObjectDisposedException>(() => data.flatiter[retiredIndex].Dispose());
+            using NDArray value = np.array(5);
+            Assert.ThrowsException<ObjectDisposedException>(() => data.flatiter[retiredIndex] = value);
+            NDArray retiredValue = value.view();
+            retiredValue.Dispose();
+            Assert.ThrowsException<ObjectDisposedException>(() => data.flatiter[backing] = retiredValue);
+        }
+
+        [TestMethod]
         public void Base_Points_At_Source()
         {
             var a = np.arange(6).reshape(2, 3);

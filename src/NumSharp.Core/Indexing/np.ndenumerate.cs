@@ -42,7 +42,7 @@ namespace NumSharp
         ///     live cursor, so a second enumeration resumes where the first stopped.
         /// </summary>
         /// <remarks>
-        ///     Port of NumPy 2.4.2's <c>numpy/lib/_index_tricks_impl.py</c>, whose body is
+        ///     Port of NumPy's <c>numpy/lib/_index_tricks_impl.py</c>, whose body is
         ///     <c>self.iter = np.asarray(arr).flat</c> and <c>return self.iter.coords, next(self.iter)</c>
         ///     — a <c>flatiter</c> walk, i.e. a LOGICAL C-order traversal that honours the array's
         ///     own strides. So the enumeration order is always C-order regardless of layout
@@ -50,17 +50,14 @@ namespace NumSharp
         ///     memory order), reversed and broadcast views read through their strides, and a 0-d
         ///     array yields exactly one pair with an EMPTY index (NumPy's <c>()</c>).
         ///
-        ///     NumSharp's <c>NDArray.flat</c> is a raveled <see cref="NDArray"/> rather than a
-        ///     <c>flatiter</c> object (it has no <c>coords</c> cursor), so the coordinates come
-        ///     from an odometer advanced in lockstep with the flat position — which is precisely
-        ///     what <c>flatiter.coords</c> is. Indices are <c>long</c> (NumPy's <c>intp</c>), and
-        ///     each step yields a FRESH index array, never a recycled buffer.
+        ///     Advancing <see cref="iter"/> changes where enumeration resumes. Every pair has its own
+        ///     coordinate array, with <c>long</c> indices corresponding to NumPy's <c>intp</c>.
         /// </remarks>
         [NDBorrowed] // a cursor over the caller's array; owns no NDArray and no unmanaged state
         public class NDEnumerate : IEnumerable<(long[] index, object value)>, IEnumerator<(long[] index, object value)>
         {
-            private readonly NDArray _arr;
-            private readonly NDIndexWalker _walker;
+            /// <summary>The flat cursor used for both values and coordinates.</summary>
+            public FlatIterator iter { get; set; }
 
             /// <summary>
             ///     NumPy's <c>np.ndenumerate(arr)</c> constructor: a cursor positioned before the first element of
@@ -73,8 +70,7 @@ namespace NumSharp
             ///     buffer.</remarks>
             public NDEnumerate(NDArray arr)
             {
-                _arr = arr ?? throw new ArgumentNullException(nameof(arr));
-                _walker = new NDIndexWalker(arr.Shape);
+                iter = new FlatIterator(arr ?? throw new ArgumentNullException(nameof(arr)));
             }
 
             public (long[] index, object value) Current { get; private set; }
@@ -91,20 +87,23 @@ namespace NumSharp
 
             public bool MoveNext()
             {
-                if (!_walker.MoveNext())
+                FlatIterator cursor = iter ?? throw new AttributeError("'NoneType' object has no attribute 'coords'");
+                long position = cursor.index;
+                if (!cursor.TryReadNext(out object element))
                 {
                     Current = default;
                     return false;
                 }
 
-                // GetAtIndex maps a LOGICAL C-order position through the shape's strides
-                // (Shape.TransformOffset), so sliced / transposed / reversed / broadcast views
-                // all read correctly — the flatiter contract.
-                Current = (_walker.Coords, _arr.GetAtIndex(_walker.Position));
+                Current = (cursor.UnravelCoords(position), element);
                 return true;
             }
 
-            void IEnumerator.Reset() => _walker.Reset();
+            /// <summary>Returns the current index and value and advances the shared flat iterator.</summary>
+            public (long[] index, object value) __next__()
+                => MoveNext() ? Current : throw new StopIteration();
+
+            void IEnumerator.Reset() => iter?.ResetCursor();
 
             public void Dispose() { }
         }

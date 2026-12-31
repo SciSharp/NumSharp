@@ -26,6 +26,8 @@
       "broadcast": ["numpy.broadcast.{rest}"],
       "flatiter": ["numpy.flatiter.{rest}"],
       "nditer": ["numpy.nditer.{rest}"],
+      "ndenumerate": ["numpy.ndenumerate.{rest}"],
+      "ndindex": ["numpy.ndindex.{rest}"],
       "recfunctions": ["numpy.lib.recfunctions.{rest}"],
       "matrix": ["numpy.matrix.{rest}"]
     },

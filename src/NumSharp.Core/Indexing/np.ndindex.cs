@@ -109,6 +109,9 @@ namespace NumSharp
             /// </summary>
             public long[] Current => _current;
 
+            /// <summary>Returns the next coordinate tuple from the shared cursor.</summary>
+            public long[] __next__() => MoveNext() ? Current : throw new StopIteration();
+
             object IEnumerator.Current => _current;
 
             /// <summary>
