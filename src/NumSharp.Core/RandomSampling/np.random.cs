@@ -728,12 +728,9 @@ namespace NumSharp
         /// </remarks>
         public object get_state(bool legacy)
         {
-            lock (randomizer.@lock)
-            {
-                if (legacy && randomizer is MT19937)
-                    return get_state();
-                return new State(randomizer.state, _hasGauss, _gaussCache);
-            }
+            if (legacy && randomizer is MT19937)
+                return get_state();
+            return CaptureState(out _);
         }
 
         /// <summary>

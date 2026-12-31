@@ -665,6 +665,8 @@ namespace NumSharp.Tests.Fuzz
                 return ApplyNumpyVersion(p);
             if (op == "runtime_metadata")
                 return ApplyRuntimeMetadata(p);
+            if (op == "random_protocol")
+                return ApplyRandomProtocols(p);
             if (op.StartsWith("recfunctions.", StringComparison.Ordinal))
                 return ApplyRecFunctions(op["recfunctions.".Length..], p);
             switch (op)

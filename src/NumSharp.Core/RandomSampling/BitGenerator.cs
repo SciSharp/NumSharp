@@ -22,7 +22,7 @@ namespace NumSharp
     ///     <see cref="ISeedSequence"/> (normally a <see cref="SeedSequence"/>) and <see cref="spawn"/>s independent
     ///     children from it.
     /// </remarks>
-    public abstract class BitGenerator
+    public abstract partial class BitGenerator
     {
         /// <summary>
         ///     The seed sequence this bit generator was seeded from, or null once it was re-seeded in a way that

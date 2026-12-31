@@ -103,6 +103,20 @@ class ObjectSurfaceTests(unittest.TestCase):
                        "numpy.random.SFC64.capsule", "numpy.random.BitGenerator.ctypes"):
             self.assertEqual("missing", self.by_id[row_id]["status"], row_id)
 
+    def test_random_protocols_have_managed_owner_and_source(self):
+        for owner in ("BitGenerator", "MT19937", "PCG64", "PCG64DXSM", "Philox", "SFC64",
+                      "Generator", "RandomState", "SeedSequence"):
+            members = {"__setstate__", "__reduce__"}
+            if owner != "SeedSequence":
+                members.add("__getstate__")
+            if owner in ("Generator", "RandomState"):
+                members.add("__repr__")
+            for member in sorted(members):
+                row = self.by_id[f"numpy.random.{owner}.{member}"]
+                self.assertEqual("available", row["status"], row["id"])
+                self.assertTrue(row["numsharp_target"].endswith("." + member), row["id"])
+                self.assertTrue(row["numsharp_source_paths"], row["id"])
+
     def test_matrix_members_map_to_ndmatrix(self):
         # numpy.matrix is NumSharp.NDMatrix (src/NumSharp.Core/Matrixlib): its own members, the ndarray members
         # it re-declares to return a matrix, and the ones it inherits unchanged all resolve on that owner.

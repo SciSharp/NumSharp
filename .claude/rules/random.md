@@ -14,6 +14,16 @@ PCG64/`default_rng`, so a seed produces NumPy 2.5.4's byte-identical sequences. 
 NumPy: `Generator`'s with NumPy 2.5's corrected Stirling error terms, the legacy samplers' (`binomial`, `multinomial`)
 frozen with the original ones. Oracles: the `random_parity` tiers and the random-API oracle (`oracle.md`).
 
+## Random object state
+
+- Bit generators snapshot the stream state and seed-sequence reference under the draw monitor. Legacy restore accepts
+  a stream snapshot alone. Current restore also sets the seed sequence. Generator serializes its engine argument, and
+  RandomState adds the Gaussian cache in the state payload. Their reduction callbacks are ordinary CLR delegates.
+- SeedSequence stores the entropy, key and mixed pool together. Reduction copies the pool and key. Restoring publishes
+  the snapshot together, and each generation or spawn reads one seed configuration. Spawn reserves consecutive child
+  indices under that configuration's monitor. The protocol oracle uses an edited pool to verify restore reads its
+  saved words.
+
 ## Integer types
 
 Gate `RandomSampling/RandomTypeParity.Test.cs`.

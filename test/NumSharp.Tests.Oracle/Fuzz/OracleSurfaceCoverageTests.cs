@@ -257,6 +257,7 @@ namespace NumSharp.Tests.Fuzz
                     string key = c.Op switch
                     {
                         "array_operator" => "member=\"",
+                        "random_protocol" => "api=\"",
                         "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation"
                             or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch" => "api=\"",
                         _ => null,
@@ -304,7 +305,7 @@ namespace NumSharp.Tests.Fuzz
             foreach (var file in CorpusSurvey.Files)
                 foreach (var c in file.Cases)
                 {
-                    if (c.Op != "random_api" || string.IsNullOrEmpty(c.ParamSignature))
+                    if (c.Op is not ("random_api" or "random_protocol") || string.IsNullOrEmpty(c.ParamSignature))
                         continue;
                     string p = c.ParamSignature;
                     // The key must start a pair: at the very beginning, or right after the '|' separator — never inside

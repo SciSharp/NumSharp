@@ -552,6 +552,13 @@ namespace NumSharp.Tests.Fuzz
             if (m.Owner == "NDUFunc" && Has("ufunc." + (m.Name == nameof(ToString) ? "__str__" : m.Name)))
                 return "corpus: ufunc objects";
 
+            if (m.Owner is "SeedSequence" or "BitGenerator" or "PCG64" or "PCG64DXSM" or "MT19937" or "Philox" or "SFC64" or "Generator" or "np.random")
+            {
+                string owner = m.Owner == "np.random" ? "RandomState" : m.Owner;
+                if (Has($"random.{owner}.{m.Name}"))
+                    return "corpus: random object protocols";
+            }
+
             if (m.Kind is SurfaceKind.Property or SurfaceKind.Field)
                 return null;
 
