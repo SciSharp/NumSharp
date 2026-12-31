@@ -107,7 +107,7 @@ OBJECT_SURFACES = (
     ObjectSurface("memmap", "Memory-mapped arrays", "NumSharp.NDMemmap"),
     ObjectSurface("lib.npyio.DataSource", "Data sources"),
     ObjectSurface("lib.npyio.NpzFile", "Archive objects", "NumSharp.IO.NpzFile"),
-    ObjectSurface("__array_namespace_info__", "Array API introspection"),
+    ObjectSurface("__array_namespace_info__", "Array API introspection", "NumSharp.np+__array_namespace_info__"),
     ObjectSurface("testing.suppress_warnings", "Test support", disposition="tooling"),
     # np.vectorize returns NumSharp.Vectorized: the object NumPy's vectorize instances correspond to.
     ObjectSurface("vectorize", "Function wrappers", "NumSharp.Vectorized",

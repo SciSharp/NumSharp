@@ -727,8 +727,7 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_class_members_credit_the_type_matched_numsharp_type(self):
         """A class's members are credited against the NumSharp type of its simple name, case-sensitively.
 
-        NumSharp.AxisError has Axis and NDim, so numpy.exceptions.AxisError.axis and .ndim stay missing; mapping
-        the class to a type that does declare ndim (NumSharp.DType, a stand-in) credits it with source evidence.
+        The three AxisError members resolve to their own exported NumSharp declarations with source evidence.
         """
         class_row = {"id": "numpy.exceptions.AxisError", "origin": "numpy", "kind": "class", "name": "AxisError",
                      "category": "Exceptions & warnings", "disposition": "candidate"}
@@ -738,8 +737,10 @@ class ObjectSurfaceTests(unittest.TestCase):
             np, [class_row], set(), self.inventory, types_by_simple_name={"AxisError": "NumSharp.AxisError"}, **common)}
         self.assertEqual({"numpy.exceptions.AxisError.axis", "numpy.exceptions.AxisError.ndim",
                           "numpy.exceptions.AxisError.__str__"}, set(real))
-        self.assertTrue(all(row["status"] == "missing" for row in real.values()))
-        self.assertIn("NumSharp.AxisError", real["numpy.exceptions.AxisError.axis"]["notes"])
+        for id, row in real.items():
+            self.assertEqual(("available", "exact", "NumSharp.AxisError." + id.rsplit(".", 1)[1]),
+                             (row["status"], row["availability"], row["numsharp_target"]))
+            self.assertIn("src/NumSharp.Core/Exceptions/AxisError.cs", row["numsharp_source_paths"])
         stand_in = {row["id"]: row for row in class_member_rows(
             np, [class_row], set(), self.inventory, types_by_simple_name={"AxisError": "NumSharp.DType"}, **common)}
         ndim = stand_in["numpy.exceptions.AxisError.ndim"]
