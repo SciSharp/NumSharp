@@ -98,7 +98,7 @@ namespace NumSharp
             ///     marks non-writeable. Named to match NumPy; because <c>readonly</c> is a C# keyword,
             ///     access it as <c>mv.@readonly</c>.
             /// </summary>
-            public bool @readonly => !_arr.Shape.IsWriteable;
+            public bool @readonly => _arr is NDRecord || !_arr.Shape.IsWriteable;
 
             /// <summary>The array's shape (NumPy's <c>memoryview.shape</c>). A fresh array per read.</summary>
             public long[] shape

@@ -184,6 +184,8 @@ namespace NumSharp.Tests.Fuzz
             ["genfromtxt.records"] = "the case parameters and inferred fields carry the dtype axis; the input is text",
             ["array_metadata"] = "lifecycle headers vary array class, layout, mapping mode and mask state; the adapter constructs the arrays",
             ["array_mutation"] = "lifecycle writes vary array class, field, index and storage sharing; structured field dtypes are part of the fixture",
+            ["array_exchange"] = "exchange fixtures vary class, byte-stride layout, descriptor and Array API version",
+            ["record_metadata"] = "scalar and masked record fixtures vary composition, layout, field masks and metadata values",
             ["array_protocol"] = "lifecycle protocols vary array class, copy mode, scalar formatting and ufunc context; fixtures name these inputs in parameters",
             ["masked_container"] = "the fixtures vary mask shape, structured fields, writeability and scalar conversion; the adapter constructs the buffers",
             ["masked_records"] = "structured data and masks are built from named field descriptors, with packed, nested, subarray and swapped fields",

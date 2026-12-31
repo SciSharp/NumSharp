@@ -43,6 +43,36 @@ namespace NumSharp
             return Converts.ChangeType<double>(ScalarValue(this, NPTypeCode.Double));
         }
 
+        private void ValidateVoidScalarConversion(NPTypeCode target)
+        {
+            if (typecode != NPTypeCode.Void)
+                return;
+            if (target == NPTypeCode.Complex)
+            {
+                string descriptor = dtype.RecordLayout is not null && (this is NDRecord or NDRecArray)
+                    ? NDRecord.RecordDescriptorRepr(dtype) : dtype.ToString(true);
+                throw new TypeError($"Unable to convert {descriptor} to complex");
+            }
+            if (target != NPTypeCode.Boolean && dtype.RecordLayout is not null)
+                throw new TypeError(target is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal
+                    ? "float() argument must be a string or a real number, not 'tuple'"
+                    : "int() argument must be a string, a bytes-like object or a real number, not 'tuple'");
+        }
+
+        [NDAnchored]
+        private unsafe bool TryReadVoidTruth(out bool truth)
+        {
+            if (typecode != NPTypeCode.Void)
+            {
+                truth = false;
+                return false;
+            }
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            DType descriptor = dtype;
+            truth = descriptor.Meta.nonzero(descriptor, Storage.DataAddress);
+            return true;
+        }
+
         /// <summary>
         ///     True when this array stands for a NumPy SCALAR (<c>numpy.generic</c>): a 0-d array that was not built as an
         ///     explicit 0-d ARRAY by <c>np.array(x)</c> / <c>np.asarray(x)</c> (<see cref="IsExplicitZeroDimArray"/>). It is

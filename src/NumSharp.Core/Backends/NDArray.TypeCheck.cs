@@ -65,6 +65,11 @@ namespace NumSharp
             if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 return val.WrapStorageView(val.Storage.AliasComplexLane(imaginary: true));
 
+            return val is NDRecord record ? record.CreateImaginaryScalar() : ImaginaryZeros(val);
+        }
+
+        internal static NDArray ImaginaryZeros(NDArray val)
+        {
             // Real / int / bool: NumPy returns a READ-ONLY all-zeros array of the SAME shape and dtype
             // (probed: `np.imag(real).flags.writeable` is False, dtype preserved — and it OWNS its zeros:
             // owndata=True, base=None, so clear WRITEABLE on the owned array itself rather than aliasing

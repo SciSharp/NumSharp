@@ -47,6 +47,9 @@ namespace NumSharp
             _mapping = obj is NDMemmap mapped && np.may_share_memory(this, mapped) ? mapped._mapping : null;
         }
 
+        /// <summary>Gives ordinary ndarrays priority over mapped operands in NumPy's subclass dispatch.</summary>
+        public override double __array_priority__ => -100.0;
+
         /// <inheritdoc />
         protected internal override string ReprClassName => "memmap";
 

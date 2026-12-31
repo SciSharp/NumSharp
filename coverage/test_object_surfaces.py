@@ -552,7 +552,12 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["python_protocol"], name)
             self.assertTrue(row["numsharp_source_paths"], name)
             self.assertEqual("ndarray", row["surface"], name)
-        self.assertEqual("missing", self.by_id["numpy.ndarray.__array_interface__"]["status"])
+        for owner in ("ndarray", "matrix", "char.chararray", "memmap", "recarray",
+                      "ma.MaskedArray", "ma.mrecords.MaskedRecords"):
+            for member in ("__array_interface__", "__array_namespace__", "__array_struct__"):
+                row = self.by_id[f"numpy.{owner}.{member}"]
+                self.assertEqual("available", row["status"], row["id"])
+                self.assertTrue(row["numsharp_target"].endswith("." + member), row["id"])
         # A protocol NumPy fills only to refuse, and one NumPy declares absent.
         self.assertEqual("not_applicable", self.by_id["numpy.ndarray.__delitem__"]["applicability"])
         self.assertNotIn("numpy.ndarray.__hash__", self.by_id)

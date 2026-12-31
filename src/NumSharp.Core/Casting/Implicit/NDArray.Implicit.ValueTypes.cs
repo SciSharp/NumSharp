@@ -150,6 +150,7 @@ namespace NumSharp
             // before any parsing.
             if (nd.typecode == NPTypeCode.String && target == NPTypeCode.Complex)
                 throw new TypeError($"Unable to convert {nd.dtype.ToString(true)} to complex");
+            nd.ValidateVoidScalarConversion(target);
         }
 
         /// <summary>
@@ -332,6 +333,8 @@ namespace NumSharp
             // CDOUBLE_nonzero: real != 0 || imag != 0, so a NaN part counts as nonzero and -0j is False.
             if (nd.typecode == NPTypeCode.Complex)
                 return (Complex)nd.Storage.GetAtIndex(0) != Complex.Zero;
+            if (nd.TryReadVoidTruth(out bool truth))
+                return truth;
             return Converts.ChangeType<bool>(ScalarValue(nd, NPTypeCode.Boolean));
         }
 

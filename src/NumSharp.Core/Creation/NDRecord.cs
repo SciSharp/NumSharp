@@ -10,6 +10,51 @@ namespace NumSharp
     {
         internal NDRecord(UnmanagedStorage storage) : base(storage) => IsStructuredScalar = true;
 
+        /// <summary>Uses the priority of a NumPy scalar in mixed array operations.</summary>
+        public override double __array_priority__ => -1_000_000.0;
+
+        /// <summary>Views this record as a zero-dimensional array, or casts to the requested dtype.</summary>
+        public new NDArray __array__(DType dtype = null, bool? copy = null)
+        {
+            try
+            {
+                return base.__array__(dtype, copy);
+            }
+            catch (InvalidCastException) when (dtype is not null)
+            {
+                throw new TypeError($"Cannot cast scalar from {RecordDescriptorRepr(this.dtype)} to {dtype.ToString(true)} according to the rule 'unsafe'");
+            }
+        }
+
+        internal static string RecordDescriptorRepr(DType dtype) => $"dtype((numpy.record, {dtype}))";
+
+        /// <summary>Wraps an array result through NumPy's scalar return rule.</summary>
+        public new NDArray __array_wrap__(NDArray array, object context = null, bool return_scalar = true)
+        {
+            if (array is null)
+                throw new TypeError("__array_wrap__() argument 1 must be numpy.ndarray, not None");
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            ObjectDisposedException.ThrowIf(array.IsDisposed, array);
+            return return_scalar && array.ndim == 0 ? array[System.Array.Empty<object>()] : array;
+        }
+
+        /// <summary>Returns an independent writable record with the same field layout.</summary>
+        public new NDRecord __copy__()
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            using NDArray cloned = copy('K');
+            return new NDRecord(cloned.Storage.Alias());
+        }
+
+        /// <summary>Copies the scalar's stored fields into an independent record.</summary>
+        public new NDRecord __deepcopy__(object memo = null) => __copy__();
+
+        internal NDRecord CreateImaginaryScalar()
+        {
+            using NDArray zeros = new NDArray(dtype, Shape.NewScalar());
+            return new NDRecord(zeros.Storage);
+        }
+
         /// <summary>Looks up a record field by position, name, title or a list of names.</summary>
         public new NDArray __getitem__(object index)
         {
@@ -38,7 +83,7 @@ namespace NumSharp
             }
         }
 
-        private string FieldName(long position)
+        internal string FieldName(long position)
         {
             ReadOnlySpan<StructuredDTypeLayout.Field> fields = dtype.RecordLayout.Ordered;
             if (position < 0)

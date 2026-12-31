@@ -7,7 +7,7 @@ using NumSharp.Backends.Strings;
 namespace NumSharp
 {
     /// <summary>A record array that carries independent masks for its fields.</summary>
-    public sealed class NDMaskedRecords : NDMaskedArray
+    public sealed partial class NDMaskedRecords : NDMaskedArray
     {
         internal NDMaskedRecords(NDArray records, NDArray mask) : base(records, mask)
         {

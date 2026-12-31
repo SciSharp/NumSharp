@@ -254,7 +254,7 @@ namespace NumSharp
         /// write through it reaches the masked array. Masked positions are included with whatever value the producing op
         /// left; use <see cref="filled(object)"/> to substitute them.</summary>
         /// <remarks>Each read allocates a view object; library code reads the field (<c>_data</c>) instead.</remarks>
-        public NDArray data => _data.view();
+        public virtual NDArray data => _data.view();
 
         /// <summary>The boolean mask (NumPy's <c>MaskedArray.mask</c>): a VIEW of the mask array, a new one per read
         /// (<c>self._mask.view()</c>, so the caller cannot change its dtype or shape in place), or the shared
@@ -1469,11 +1469,11 @@ namespace NumSharp
         /// <summary>The real part as a masked array (NumPy's <c>MaskedArray.real</c>): <c>self._data.real.view(type(self))</c>
         /// with <c>__setmask__(self._mask)</c> — the mask is COPIED, and the result is soft with the default fill value (the
         /// view of a plain array inherits nothing).</summary>
-        public NDMaskedArray real => new NDMaskedArray(_data.real, _mask?.copy());
+        public virtual NDMaskedArray real => new NDMaskedArray(_data.real, _mask?.copy());
 
         /// <summary>The imaginary part as a masked array (NumPy's <c>MaskedArray.imag</c>), built like <see cref="real"/>: the
         /// mask COPIED, soft, the default fill value. For a non-complex dtype every element is 0.</summary>
-        public NDMaskedArray imag => new NDMaskedArray(_data.imag, _mask?.copy());
+        public virtual NDMaskedArray imag => new NDMaskedArray(_data.imag, _mask?.copy());
 
         /// <summary>Flattened VIEW in row-major order (NumPy's <c>ravel</c>); mask flattened alike.</summary>
         /// <param name="order">'C' (row-major, default) or 'F' (column-major).</param><returns>The flattened masked array.</returns>
@@ -2474,11 +2474,11 @@ namespace NumSharp
         /// <summary>The record mask (NumPy's <c>MaskedArray.recordmask</c>): for a non-structured array — every
         /// array in NumSharp, which has no structured dtypes — this is just the element mask (the
         /// <see cref="MaskedArrayModule.nomask"/> sentinel when nothing is masked).</summary>
-        public NDArray recordmask => mask;
+        public virtual NDArray recordmask => mask;
 
         /// <summary>The class of the underlying data (NumPy's read-only <c>MaskedArray.baseclass</c>); always
         /// <see cref="NDArray"/> in NumSharp, whose masked array wraps a plain <see cref="NDArray"/>.</summary>
-        public Type baseclass => typeof(NDArray);
+        public virtual Type baseclass => typeof(NDArray);
 
         /// <summary>
         ///     Copies an explicit mask when <see cref="sharedmask"/> is true and clears that flag.

@@ -50,6 +50,17 @@ namespace NumSharp
         public override DType ensure_canonical(DType descr)
             => descr?.RecordLayout is { IsNative: false } ? descr.newbyteorder("=") : base.ensure_canonical(descr);
 
+        internal override unsafe bool nonzero(DType descr, byte* item)
+        {
+            if (descr.RecordLayout is not { } record)
+                return new ReadOnlySpan<byte>(item, descr.itemsize).ContainsAnyExcept((byte)0);
+
+            foreach (ref readonly StructuredDTypeLayout.Field field in record.Ordered)
+                if (field.DType.Meta.nonzero(field.DType, item + field.Offset))
+                    return true;
+            return false;
+        }
+
         internal override unsafe object getitem(DType descr, byte* item, IArraySlice buffer)
         {
             if (descr.SubarrayLayout is not null)

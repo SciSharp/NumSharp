@@ -655,6 +655,10 @@ namespace NumSharp.Tests.Fuzz
         {
             if (op == "ufunc_object")
                 return UFuncObjectText(p, ops);
+            if (op == "array_exchange")
+                return ApplyArrayExchange(p);
+            if (op == "record_metadata")
+                return ApplyRecordMetadata(p);
             if (op.StartsWith("recfunctions.", StringComparison.Ordinal))
                 return ApplyRecFunctions(op["recfunctions.".Length..], p);
             switch (op)
@@ -750,6 +754,8 @@ namespace NumSharp.Tests.Fuzz
                     return ApplyMaskedContainer(p);
                 case "masked_records":
                     return ApplyMaskedRecords(p);
+                case "existing_array_protocol":
+                    return ApplyExistingArrayProtocol(p);
                 case "array_metadata":
                 case "array_mutation":
                 case "array_protocol":

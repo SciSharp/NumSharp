@@ -1133,17 +1133,18 @@ namespace NumSharp
         /// </remarks>
         public IEnumerator GetEnumerator()
         {
-            // Empty array: no iterations
-            if (Array == null || Shape.IsEmpty || Shape.size == 0)
+            if (Shape.IsEmpty)
                 return _empty().GetEnumerator();
 
             // 0-D scalar: not iterable (matches NumPy)
             if (ndim == 0)
                 throw new TypeError("iteration over a 0-d array");
 
-            // N-D arrays (N > 1): iterate over slices along first axis
+            // An empty trailing axis still contributes one empty slice per first-axis index.
             if (ndim > 1)
                 return _iterSlices().GetEnumerator();
+            if (Shape.size == 0)
+                return _empty().GetEnumerator();
 
             // 1-D arrays: iterate over scalar elements.
             // Materialize via Storage.ToArray<T>() which already handles contig,
@@ -1167,6 +1168,7 @@ namespace NumSharp
                 case NPTypeCode.Single: return _iter1D<float>().GetEnumerator();
                 case NPTypeCode.Decimal: return _iter1D<decimal>().GetEnumerator();
                 case NPTypeCode.Complex: return _iter1D<System.Numerics.Complex>().GetEnumerator();
+                case NPTypeCode.Void: return _iterSlices().GetEnumerator();
                 // Text: each element decoded on demand in logical order (a string element has no unmanaged T to copy out).
                 case NPTypeCode.String: return _iterStrings().GetEnumerator();
                 default:
@@ -1191,8 +1193,8 @@ namespace NumSharp
             {
                 // Iterate over slices along first axis
                 // For a (3, 4, 5) array, yields 3 slices of shape (4, 5)
-                var len = this.Shape.dimensions[0];
-                for (int i = 0; i < len; i++)
+                long length = this.Shape.dimensions[0];
+                for (long i = 0; i < length; i++)
                 {
                     yield return this[i];
                 }
@@ -1343,7 +1345,7 @@ namespace NumSharp
                 // holds its own counted reference on the storage it takes over.
                 NDCharArray.Finalize(this.dtype);
                 using var plain = view(dtype);
-                return NDCharArray.TakeOver(plain, this);
+                return NDCharArray.TakeOver(plain, this).MarkExplicitZeroDimArray();
             }
             if (type == typeof(NDMatrix))
             {

@@ -13,6 +13,8 @@ namespace NumSharp
         public NDArray __abs__()
         {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (typecode == NPTypeCode.Void)
+                throw new UFuncNoLoopError("absolute", 1, dtype.Meta, null);
             if (NDSubclass.IsOperand(this))
                 return SubclassAbsolute();
             if (IsNumPyScalar && FloatingPointErrors.Active is { } errors &&
@@ -99,6 +101,7 @@ namespace NumSharp
             if (DeclinesScalarDivision(other))
                 return null;
             NDArray operand = NumericProtocolOperand(other, reflected, "//");
+            RejectVoidNumericProtocol(operand, "floor_divide");
             NDArray left = reflected ? operand : this;
             NDArray right = reflected ? this : operand;
             bool scalar = UsesScalarMath(operand);
@@ -113,6 +116,7 @@ namespace NumSharp
         private (NDArray Quotient, NDArray Remainder) DivmodProtocol(object other, bool reflected)
         {
             NDArray operand = NumericProtocolOperand(other, reflected, "divmod()");
+            RejectVoidNumericProtocol(operand, "divmod");
             NDArray left = reflected ? operand : this;
             NDArray right = reflected ? this : operand;
             bool scalar = UsesScalarMath(operand);
@@ -131,7 +135,7 @@ namespace NumSharp
             ObjectDisposedException.ThrowIf(IsDisposed, this);
             if (DefersToScalar(other))
                 return null;
-            if (!reflected && !IsNumPyScalar)
+            if (!reflected && !IsNumPyScalar && typecode != NPTypeCode.Void)
             {
                 if (FastArrayPowerOperation(other) is { } fast)
                     return PreserveProtocolDType(ApplyFastArrayPower(fast), this);
@@ -150,6 +154,7 @@ namespace NumSharp
             }
 
             NDArray operand = NumericProtocolOperand(other, reflected, "** or pow()");
+            RejectVoidNumericProtocol(operand, "power");
             NDArray left = reflected ? operand : this;
             NDArray right = reflected ? this : operand;
             bool scalarMath = UsesScalarMath(operand);
@@ -157,6 +162,13 @@ namespace NumSharp
             DType loop = WeakComplexPowerLoop(operand);
             NDArray result = left.TensorEngine.Power(left, right, loop);
             return RetainBinaryProtocolDType(result, scalarMath, left, right);
+        }
+
+        private void RejectVoidNumericProtocol(NDArray other, string name)
+        {
+            if (typecode == NPTypeCode.Void || other.typecode == NPTypeCode.Void)
+                throw new TypeError($"ufunc '{name}' not supported for the input types, and the inputs could not " +
+                    "be safely coerced to any supported types according to the casting rule ''safe''");
         }
 
         private DType WeakComplexPowerLoop(NDArray operand)

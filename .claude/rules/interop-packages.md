@@ -392,6 +392,15 @@ None of these computes NumSharp operations: each converts tensors between NumSha
 
 ## The pythonnet bridge carries text
 
+- `ToNumpyArrayStruct()` exposes NumPy's unnamed array-struct capsule over a NumSharp buffer. NumPy owns
+  the capsule, and the ctypes exporter holds the counted storage lease until the last Python consumer
+  releases it. The window covers the actual byte strides, including negative and packed-field strides.
+  The capsule carries raw descriptor metadata. NumPy 2.5.4's consumer can expose structured elements
+  as read-only opaque void and temporal elements without their unit. The NumPy `.npy` file format retains
+  those descriptors. The capsule bridge refuses Unicode because NumPy 2.5.4's consumer
+  interprets the byte width as a character count. StringDType and System.Decimal storage have no
+  shareable NumPy representation through this bridge.
+
 - `S` / `U` are ordinary buffers and VIEW both ways (`<U1` and a 4-byte `wchar_t` buffer import as `U1`, never `Char`;
   a big-endian `U` copies byte-swapped; `np.str_` / `np.bytes_` are 0-d `U` / `S`).
 - A `T` array crosses as an exact COPY through numpy's `_ARRAY_API` capsule
