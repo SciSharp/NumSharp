@@ -1,7 +1,9 @@
 using System;
 using System.Numerics;
+using System.Reflection;
 using System.Text;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Strings;
 using NumSharp.Backends.Temporal;
 
 namespace NumSharp
@@ -48,6 +50,29 @@ namespace NumSharp
             if (week == 0 && !allowEmptyWeek)
                 throw new ValueError("Cannot construct a numpy.busdaycal with a weekmask of all zeros");
             return new NDBusinessDayCalendar(week, normalized);
+        }
+
+        internal static NDBusinessDayCalendar ForMembership(object weekmask, object holidays, object calendar)
+        {
+            bool hasWeekmask = weekmask is not Missing;
+            bool hasHolidays = holidays is not Missing;
+            if (!hasWeekmask && !hasHolidays && calendar is Missing)
+                return Default;
+
+            // NumPy converts weekmask and holidays in argument order before checking the calendar type or conflicts.
+            if (weekmask is null)
+                throw new ValueError("Couldn't convert object into a business day weekmask");
+            byte week = ParseWeek(hasWeekmask ? weekmask : null);
+            if (holidays is null)
+                throw new ValueError("holidays must be a provided as a one-dimensional array");
+            long[] normalized = Normalize(week, hasHolidays ? holidays : null);
+            if (calendar is Missing)
+                return new NDBusinessDayCalendar(week, normalized);
+            if (calendar is not NDBusinessDayCalendar supplied)
+                throw new TypeError($"is_busday() argument 4 must be numpy.busdaycalendar, not {(calendar is null ? "None" : NDPyObject.TypeName(calendar))}");
+            if (hasWeekmask || hasHolidays)
+                throw new ValueError("Cannot supply both the weekmask/holidays and the busdaycal parameters to is_busday()");
+            return supplied;
         }
 
         private static byte ParseWeek(object value)
@@ -268,6 +293,8 @@ namespace NumSharp
             return date;
         }
 
+        internal bool IsBusinessDay(long date) => date != TemporalCalendar.NaT && IsWeekday(Weekday(date)) && !IsHoliday(date);
+
         private bool IsWeekday(int day) => (_week & (1 << day)) != 0;
 
         private bool IsHoliday(long date)
@@ -299,8 +326,8 @@ namespace NumSharp
 
         private static int Weekday(long date)
         {
-            int weekday = (int)(date % 7) + 3;
-            return (weekday + 7) % 7;
+            int weekday = (int)(unchecked(date - 4) % 7);
+            return weekday < 0 ? weekday + 7 : weekday;
         }
     }
 

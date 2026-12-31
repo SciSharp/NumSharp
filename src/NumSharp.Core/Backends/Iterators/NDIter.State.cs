@@ -839,6 +839,14 @@ namespace NumSharp.Backends.Iteration
         public bool IsStringOp(int op)
             => (NPTypeCode)OpDTypes[op] == NPTypeCode.String || (NPTypeCode)OpSrcDTypes[op] == NPTypeCode.String;
 
+        internal void SetOpaqueArrayDType(int op, int width)
+        {
+            OpSrcDTypes[op] = (byte)NPTypeCode.Void;
+            SrcElementSizes[op] = width;
+            SrcStrideUnits[op] = width;
+            OpStringKinds[op] = (byte)(OpStringKinds[op] & ~(StringSourceUnicode | StringSourceVString));
+        }
+
         /// <summary>
         ///     Whether either side of operand <paramref name="op"/> is a NEP 55 <c>StringDType</c> — its transfers then go through
         ///     the iterator's <see cref="NDIterVStringContext"/> (each string duplicated into the destination's allocator), never

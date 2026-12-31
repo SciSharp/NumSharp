@@ -411,6 +411,8 @@ namespace NumSharp.Tests.Fuzz
                     using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
                     return np.isnat(temporal);
                 }
+                case "is_busday":
+                    return ApplyIsBusday(p, ops);
                 case "busday_count":
                 case "busday_offset":
                 {

@@ -86,6 +86,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="allocatedOps">Which operands the iterator allocated (they need no cast and no copy).</param>
         /// <param name="forceCopy">The <c>copy_if_overlap</c> verdicts (<see cref="ComputeCopyIfOverlap"/>), or null.</param>
         /// <param name="casting">The casting rule every conversion must satisfy.</param>
+        /// <param name="flags">Iterator flags controlling which transfers are buffered.</param>
         /// <returns>The plan; its <see cref="DescriptorPlan.CastError"/> is set (and the routes are not) when a cast is refused.</returns>
         /// <remarks>
         ///     NumPy's "no cast needed" test is <c>PyArray_SafeCast(op_descr, op_dtype, &amp;view_offset, NPY_NO_CASTING)
@@ -94,7 +95,8 @@ namespace NumSharp.Backends.Iteration
         ///     (<c>&lt;i8 → &gt;i8</c>) is a cast even when the storage lanes coincide.
         /// </remarks>
         private static DescriptorPlan PlanDescriptorRoutes(int nop, NDArray[] op, NDIterPerOpFlags[] opFlags, DType[] opDescrs,
-                                                           bool[] allocatedOps, bool[]? forceCopy, NPY_CASTING casting)
+                                                           bool[] allocatedOps, bool[]? forceCopy, NPY_CASTING casting,
+                                                           NDIterGlobalFlags flags)
         {
             var plan = new DescriptorPlan
             {
@@ -128,7 +130,9 @@ namespace NumSharp.Backends.Iteration
                         $"according to the rule '{DTypeCasting.CastingToString(casting)}'"));
                     return plan;
                 }
-                if (write && !DTypeCasting.CanCastTypeTo(iter, src, casting))
+                bool opaqueCast = casting >= NPY_CASTING.NPY_SAFE_CASTING && forceCopy?[i] != true
+                    && IsOpaqueBooleanOutput(src, iter, opFlags[i], flags);
+                if (write && !opaqueCast && !DTypeCasting.CanCastTypeTo(iter, src, casting))
                 {
                     plan.CastError = new TypeError(
                         string.Create(CultureInfo.InvariantCulture, $"Iterator requested dtype could not be cast from {iter.ToString(true)} to {src.ToString(true)}, " +
@@ -158,6 +162,15 @@ namespace NumSharp.Backends.Iteration
 
             return plan;
         }
+
+        // NumPy's generic-to-Void cast is safe for an unstructured destination. This transfer is available
+        // only for the supported buffered write-back, where the loop produces one canonical Bool per cell.
+        private static bool IsOpaqueBooleanOutput(DType array, DType iteration, NDIterPerOpFlags operand, NDIterGlobalFlags flags)
+            => array.typecode == NPTypeCode.Void && array.itemsize > 0
+                && array.RecordLayout is null && array.SubarrayLayout is null && iteration == DType.Boolean
+                && (operand & (NDIterPerOpFlags.WRITEONLY | NDIterPerOpFlags.COPY | NDIterPerOpFlags.UPDATEIFCOPY))
+                    == NDIterPerOpFlags.WRITEONLY
+                && (flags & NDIterGlobalFlags.BUFFERED) != 0;
 
         /// <summary>
         ///     NumPy's "the types are equivalent" test of <c>npyiter_check_casting</c>: a <c>no</c>-cast whose result is a view

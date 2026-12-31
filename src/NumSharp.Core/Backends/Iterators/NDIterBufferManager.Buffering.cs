@@ -834,6 +834,19 @@ namespace NumSharp.Backends.Iteration
                 return;
 
             int strideUnit = state.GetSrcStrideUnit(op);
+            if (!toBuffer && state.GetOpSrcDType(op) == NPTypeCode.Void && state.GetOpDType(op) == NPTypeCode.Boolean)
+            {
+                // The typed inner loop filled a boolean buffer. Pad each actual opaque destination cell on write-back.
+                long stride = arrElemStride * strideUnit;
+                for (long i = 0; i < count; i++, arr += stride, buf += bufElemStride)
+                {
+                    if (mask != null && mask[i * maskStride] == 0)
+                        continue;
+                    *arr = *buf;
+                    new Span<byte>(arr + 1, arrSize - 1).Clear();
+                }
+                return;
+            }
             if (strideUnit != arrSize)
             {
                 bool swap = (state.GetOpFlags(op) & NDIterState.SwapSourceBytes) != 0;

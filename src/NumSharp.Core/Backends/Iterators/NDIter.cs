@@ -632,7 +632,7 @@ namespace NumSharp.Backends.Iteration
             // error is raised only after the axis data is filled (NumPy's fill_axisdata errors win), and the copies are
             // made once the iteration order is final (MaterializeDescriptorRoutes, at the reorder/coalesce seam).
             DescriptorPlan? plan = opDescrs != null
-                ? PlanDescriptorRoutes(nop, op, opFlags, opDescrs, allocatedOps!, forceCopy, casting)
+                ? PlanDescriptorRoutes(nop, op, opFlags, opDescrs, allocatedOps!, forceCopy, casting, flags)
                 : null;
 
             // =========================================================================
@@ -686,6 +686,7 @@ namespace NumSharp.Backends.Iteration
                 // Determine buffer/target dtype. virtual-without-allocate is a
                 // single masked equality so the common path pays one AND.
                 NPTypeCode bufferDtype;
+                bool opaqueBooleanOutput = false;
                 bool virtualAllocated =
                     (opFlags[i] & (NDIterPerOpFlags.VIRTUAL | NDIterPerOpFlags.ALLOCATE))
                         == NDIterPerOpFlags.VIRTUAL;
@@ -695,7 +696,12 @@ namespace NumSharp.Backends.Iteration
                     // (<U5 is 20 bytes; the String lane names no width) and records its class. A copy-route operand is
                     // re-pointed at its temporary later; until then it describes the original.
                     var iterDescr = plan.IterDescrs[i];
-                    _state->SetOpSrcDType(i, arr.dtype);
+                    opaqueBooleanOutput = plan.Routes[i] == DescriptorRoute.Cast
+                        && IsOpaqueBooleanOutput(arr.dtype, iterDescr, opFlags[i], flags);
+                    if (opaqueBooleanOutput)
+                        _state->SetOpaqueArrayDType(i, arr.dtype.itemsize);
+                    else
+                        _state->SetOpSrcDType(i, arr.dtype);
                     _state->SetOpDType(i, iterDescr);
                     bufferDtype = iterDescr.GetTypeCode();
                 }
@@ -730,7 +736,8 @@ namespace NumSharp.Backends.Iteration
                 bool needsCast = plan != null
                     ? plan.Routes[i] == DescriptorRoute.Cast
                     : arr.typecode != bufferDtype;
-                bool packed = allowPackedNumeric && arr.Storage.UsesByteStrides && arr.dtype.Meta is LegacyBuiltinDTypeMeta;
+                bool packed = arr.Storage.UsesByteStrides && (opaqueBooleanOutput
+                    || (allowPackedNumeric && arr.dtype.Meta is LegacyBuiltinDTypeMeta));
                 if (packed)
                 {
                     _state->SrcStrideUnits[i] = 1;

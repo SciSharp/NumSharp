@@ -1,5 +1,5 @@
-using System;
-using System.Collections;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
 
@@ -10,6 +10,23 @@ namespace NumSharp
         /// <summary>Normalize weekdays and holidays for reuse in business-day operations.</summary>
         public static NDBusinessDayCalendar busdaycalendar(object weekmask = null, object holidays = null)
             => NDBusinessDayCalendar.Create(weekmask, holidays);
+
+        /// <summary>Tests whether each date belongs to a business day in the selected calendar.</summary>
+        public static NDArray is_busday(object dates, [Optional] object weekmask, [Optional] object holidays,
+            [Optional] object busdaycal, [Optional] object @out)
+        {
+            NDBusinessDayCalendar calendar = NDBusinessDayCalendar.ForMembership(weekmask, holidays, busdaycal);
+            DType day = NDBusinessDayCalendar.Day;
+            using NDArray converted = dates switch
+            {
+                NDArray { IsNumPyScalar: true } scalar when !scalar.dtype.Equals(day) => scalar.astype(day),
+                NDArray => null,
+                _ => DefaultEngine.BusinessArray(dates, day),
+            };
+            if (@out is not (Missing or NDArray))
+                throw new ValueError("busday_offset: must provide a NumPy array for 'out'");
+            return DefaultEngine.TestBusinessDays(converted ?? (NDArray)dates, @out as NDArray, calendar);
+        }
 
         /// <summary>Count valid business days from the start date up to the end date, excluding the end date.</summary>
         public static NDArray busday_count(object begindates, object enddates, object weekmask = null,

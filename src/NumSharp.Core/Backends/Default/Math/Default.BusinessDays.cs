@@ -1,6 +1,8 @@
+using System;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Temporal;
 
 namespace NumSharp.Backends
 {
@@ -12,6 +14,150 @@ namespace NumSharp.Backends
             NDIterPerOpFlags.READONLY | NDIterPerOpFlags.ALIGNED,
             NDIterPerOpFlags.WRITEONLY | NDIterPerOpFlags.ALIGNED | NDIterPerOpFlags.ALLOCATE,
         };
+
+        private static readonly NDIterPerOpFlags[] s_businessDayTestOperands =
+        [
+            NDIterPerOpFlags.READONLY | NDIterPerOpFlags.ALIGNED,
+            NDIterPerOpFlags.WRITEONLY | NDIterPerOpFlags.ALIGNED | NDIterPerOpFlags.ALLOCATE,
+        ];
+
+        internal static unsafe NDArray TestBusinessDays(NDArray dates, NDArray output, NDBusinessDayCalendar calendar)
+        {
+            if (!calendar.HasBusinessDays)
+                throw new ValueError("the business day weekmask must have at least one valid business day");
+            const NDIterGlobalFlags flags = NDIterGlobalFlags.EXTERNAL_LOOP | NDIterGlobalFlags.BUFFERED | NDIterGlobalFlags.ZEROSIZE_OK;
+            DType day = NDBusinessDayCalendar.Day;
+            NDIterRef.ThrowIfReferenceOperandUnsupported(dates.dtype, day, flags);
+            if (output is not null && !output.Shape.IsWriteable)
+                throw new ValueError("operand array with iterator write flag set is read-only");
+
+            using NDArray packedDates = dates.Storage.UsesByteStrides && dates.typecode == NPTypeCode.DateTime64
+                ? dates.getfield(DType.Int64.WithByteOrder(dates.dtype.byteorder)) : null;
+            DType outputType = output?.dtype;
+            if (outputType is { typecode: NPTypeCode.Void, itemsize: 0, RecordLayout: null, SubarrayLayout: null })
+                return TestZeroWidthBusinessDays(dates, packedDates, output, day);
+
+            using NDArray rawTicks = outputType?.typecode == NPTypeCode.TimeDelta64
+                ? (output.Storage.UsesByteStrides ? output.getfield(DType.Int64.WithByteOrder(outputType.byteorder))
+                    : output.view(DType.Int64.WithByteOrder(outputType.byteorder))) : null;
+            NDIterRef iterator;
+            try
+            {
+                iterator = NDIterRef.AdvancedNew(2, [packedDates ?? dates, rawTicks ?? output],
+                    flags,
+                    NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_SAFE_CASTING, s_businessDayTestOperands,
+                    opDtypes: null, opAxesNDim: -1, opAxes: null, iterShape: null, bufferSize: NDIterBufferManager.DefaultBufferSize,
+                    opDescrs: [packedDates is null ? day : DType.Int64, DType.Boolean],
+                    shapeValidated: false, allowPackedNumeric: true, byteStridedLoop: true);
+            }
+            catch (IncorrectShapeException error) when (output is not null)
+            {
+                throw BusinessBroadcastError(dates, output, error);
+            }
+            NDArray target = iterator.GetOperandArray()[1];
+            try
+            {
+                try
+                {
+                    TemporalCasting.UnitConversion conversion = default;
+                    if (packedDates is not null)
+                    {
+                        ValidateBusinessOperand(dates.dtype, day, 0, write: false);
+                        if (dates.dtype.DatetimeMetadata != day.DatetimeMetadata)
+                            conversion = new TemporalCasting.UnitConversion(dates.dtype, day);
+                    }
+                    if (conversion.IsIdentity)
+                        iterator.ForEach((pointers, strides, count, _) => TestBusinessDayLoop(pointers, strides, count, calendar));
+                    else
+                        iterator.ForEach((pointers, strides, count, _) => TestConvertedBusinessDays(pointers, strides, count, calendar, conversion));
+                }
+                catch (Exception) when (iterator.MarkFailed())
+                {
+                    throw;
+                }
+                finally
+                {
+                    iterator.Dispose();
+                }
+                if (output is not null)
+                    return output;
+                if (dates is not NDMatrix)
+                    return target.PyArray_Return();
+                NDMatrix matrix = NDMatrix.From(target, dates);
+                target.Dispose();
+                return matrix;
+            }
+            catch
+            {
+                if (output is null)
+                    target.Dispose();
+                throw;
+            }
+        }
+
+        private static unsafe NDArray TestZeroWidthBusinessDays(NDArray dates, NDArray packedDates, NDArray output, DType day)
+        {
+            Shape shape;
+            try
+            {
+                shape = Shape.BroadcastShape(dates.Shape, output.Shape);
+            }
+            catch (IncorrectShapeException error)
+            {
+                throw BusinessBroadcastError(dates, output, error);
+            }
+            const NDIterGlobalFlags flags = NDIterGlobalFlags.EXTERNAL_LOOP | NDIterGlobalFlags.BUFFERED | NDIterGlobalFlags.ZEROSIZE_OK;
+            NDIterRef.ThrowStridePassRefusals(2, [dates, output], s_businessDayTestOperands, flags, shape.dimensions, opAxes: null);
+            ValidateBusinessOperand(dates.dtype, day, 0, write: false);
+            if (dates.dtype.DatetimeMetadata == day.DatetimeMetadata)
+                return output;
+
+            // NumPy still performs the date transfer into the iterator even though each result occupies zero bytes.
+            using NDIterRef iterator = NDIterRef.AdvancedNew(1, [packedDates ?? dates], flags,
+                NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_SAFE_CASTING, s_businessDayTestOperands,
+                opDtypes: null, opAxesNDim: -1, opAxes: null, iterShape: shape.dimensions, bufferSize: NDIterBufferManager.DefaultBufferSize,
+                opDescrs: [packedDates is null ? day : DType.Int64], shapeValidated: false,
+                allowPackedNumeric: true, byteStridedLoop: true);
+            if (packedDates is null)
+                iterator.ForEach(static (_, _, _, _) => { });
+            else
+            {
+                TemporalCasting.UnitConversion conversion = new(dates.dtype, day);
+                iterator.ForEach((pointers, strides, count, _) =>
+                {
+                    byte* source = (byte*)pointers[0];
+                    for (long i = 0; i < count; i++, source += strides[0])
+                        conversion.Convert(Unsafe.ReadUnaligned<long>(source));
+                });
+            }
+            return output;
+        }
+
+        private static ValueError BusinessBroadcastError(NDArray dates, NDArray output, IncorrectShapeException error)
+            => new($"operands could not be broadcast together with shapes {dates.Shape.ToPythonTuple()} {output.Shape.ToPythonTuple()} ", error);
+
+        private static unsafe void TestBusinessDayLoop(void** pointers, long* strides, long count, NDBusinessDayCalendar calendar)
+        {
+            byte* dates = (byte*)pointers[0], result = (byte*)pointers[1];
+            for (long i = 0; i < count; i++)
+            {
+                *result = calendar.IsBusinessDay(Unsafe.ReadUnaligned<long>(dates)) ? (byte)1 : (byte)0;
+                dates += strides[0];
+                result += strides[1];
+            }
+        }
+
+        private static unsafe void TestConvertedBusinessDays(void** pointers, long* strides, long count,
+            NDBusinessDayCalendar calendar, TemporalCasting.UnitConversion conversion)
+        {
+            byte* dates = (byte*)pointers[0], result = (byte*)pointers[1];
+            for (long i = 0; i < count; i++)
+            {
+                *result = calendar.IsBusinessDay(conversion.Convert(Unsafe.ReadUnaligned<long>(dates))) ? (byte)1 : (byte)0;
+                dates += strides[0];
+                result += strides[1];
+            }
+        }
 
         internal static unsafe NDArray ExecuteBusinessDays(NDArray left, NDArray right, NDArray output,
             NDBusinessDayCalendar calendar, BusinessDayRoll? roll)
