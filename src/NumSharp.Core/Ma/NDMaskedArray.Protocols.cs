@@ -4,12 +4,22 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends;
 using NumSharp.Backends.Strings;
+using NumSharp.Interop;
 
 namespace NumSharp
 {
     public partial class NDMaskedArray
     {
         internal bool ProtocolOwnsData { get; private set; }
+
+        /// <inheritdoc cref="NDArray.__array_namespace__(object)"/>
+        public Type __array_namespace__(object api_version = null) => NDArray.ResolveArrayNamespace(api_version);
+
+        /// <inheritdoc cref="NDArray.__array_interface__"/>
+        public NDArrayInterface __array_interface__ => _data.__array_interface__;
+
+        /// <inheritdoc cref="NDArray.__array_struct__"/>
+        public NDArrayStruct __array_struct__ => _data.__array_struct__;
 
         /// <summary>Exposes the stored data as a base array, without the mask.</summary>
         [NDScoped]

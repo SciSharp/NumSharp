@@ -6,6 +6,7 @@ using System.Numerics;
 using System.Text.Json;
 using System.Threading;
 using NumSharp;
+using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Fuzz
@@ -74,10 +75,20 @@ namespace NumSharp.Tests.Fuzz
 
         /// <summary>What stands first in every positional operand list and is read by no tree: shapes that go with hardly any
         ///     other, a dtype that would win every promotion, and text, which has rules of its own.</summary>
-        private static readonly NDArray[] UnreadOperands =
+        private static readonly NDArray[] UnreadOperands = CreateUnreadOperands();
+
+        private static NDArray[] CreateUnreadOperands()
         {
-            np.ones(new Shape(7, 5, 3), np.complex128), np.array(new[] { "a", "bc", "d", "e", "f", "g", "h", "i", "j", "k", "l" }), NDArray.Scalar(7m),
-        };
+            NDArray[] operands =
+            {
+                np.ones(new Shape(7, 5, 3), np.complex128),
+                np.array(new[] { "a", "bc", "d", "e", "f", "g", "h", "i", "j", "k", "l" }),
+                NDArray.Scalar(7m),
+            };
+            // The registry can first initialize inside another replay's scope.
+            NDScope.Detach(operands);
+            return operands;
+        }
 
         /// <summary>The operand list of a case's call: null when the tree embeds its arrays.</summary>
         /// <param name="ops">The case's operands.</param>

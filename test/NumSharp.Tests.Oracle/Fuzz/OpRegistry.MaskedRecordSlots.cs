@@ -22,8 +22,13 @@ namespace NumSharp.Tests.Fuzz
 
             NDMaskedRecords records = MakeRecordSlotInput(layout);
             if (parameters.TryGetValue("inherited_mask", out JsonElement inherited))
+            {
                 records.__array_finalize__(np.ma.array(new[] { 0, 0, 0 },
                     mask: inherited.GetString() == "bool" ? new[] { true, false, true } : null));
+                // The fixture owns this receiver. Release any newly retained mask with the other inputs.
+                if (records._mask is { } mask)
+                    NDScope.Track(mask);
+            }
             if (parameters.ContainsKey("metadata"))
             {
                 records._fill_value = NDRecordMask.TypedRecordFill(records.dtype, (30, 40));

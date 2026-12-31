@@ -145,9 +145,11 @@ def iter_call(member, args, mode):
 DEBUG_STATE = re.compile(r"^\| (NDim|NOp|IterSize|IterStart|IterEnd|IterIndex): (\d+)\s*$", re.M)
 
 
-def debug_call(mode):
-    action = "it.close(); " if mode == "closed" else ""
-    script = "import numpy as np; it=np.nditer(np.arange(6)); " + action + "it.debug_print()"
+def debug_call(array, mode):
+    action = {"closed": "it.close(); ", "advanced": "next(it); next(it); ", "open": ""}[mode]
+    flags = ["ranged"] if mode == "advanced" else []
+    script = (f"import numpy as np; a=np.arange({array.size}, dtype={array.dtype.name!r}).reshape({array.shape!r}); "
+              f"it=np.nditer(a, flags={flags!r}); " + action + "it.debug_print()")
     output = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True).stdout
     if mode == "closed":
         return output.strip()
@@ -163,14 +165,17 @@ def main():
     arrays = [desc for desc in arrays if desc is not None]
     basic, _, fortran, reversed_array = arrays[:4]
     empty, scalar = arrays[-2:]
+    narrow = operand(data.astype(np.int8), "own")
+    wide = operand(data.astype(np.int64), "f")
+    arrays.extend([narrow, wide])
     other = operand(np.array([3, 5, 1, 4, 0, 2], dtype=np.int32), "reversed")
     for desc in arrays:
         for member in ("__array__", "__len__", "__next__", "__iter__"):
             case("flatiter", member, desc, call=lambda args, member=member: flat_call(member, args))
 
     for member in ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"):
-        for mode, desc, rhs in (("scalar", basic, other), ("flat", fortran, other),
-                                ("array", reversed_array, other), ("none", basic, other)):
+        for mode, desc, rhs in (("scalar", narrow, other), ("flat", wide, other),
+                                ("array", reversed_array, other), ("none", scalar, other)):
             case("flatiter", member, desc, rhs, mode=mode,
                  call=lambda args, member=member, mode=mode: flat_call(member, args, mode))
 
@@ -178,7 +183,7 @@ def main():
     rhs_for_iter = operand(np.array([7, 8, 9], dtype=np.int32), "own")
     ints = operand(np.array([[4, -1], [2, 0]], dtype=np.int64), "reversed")
     mask = operand(np.array([True, False, True, False, False, True]), "own")
-    for desc in (basic, fortran, reversed_array, arrays[-4]):
+    for desc in (basic, fortran, reversed_array, arrays[5]):
         for member in ("__getitem__", "__setitem__"):
             for mode, extra in (("scalar", ()), ("slice", (rhs,)), ("indices", (ints, rhs)), ("indices", (mask, rhs))):
                 case("flatiter", member, desc, *extra, mode=mode, position=-2,
@@ -199,9 +204,10 @@ def main():
             case("ndenumerate", member, desc, call=lambda args, member=member: enumerate_call(member, args))
 
     for member in ("__iter__", "__next__"):
-        for shape in ([], [2, 1, 3], [1, 0, 5]):
+        for shape in ([], [2, 1, 3], [1, 0, 5], [3], [1, 1, 1, 2]):
             case("ndindex", member, shape=shape, call=lambda _, shape=shape: ndindex_call(member, shape))
-        for operands in ([], [scalar], [basic], [basic, operand(np.arange(3, dtype=np.int32), "own")], [empty]):
+        for operands in ([], [scalar], [basic], [basic, operand(np.arange(3, dtype=np.int32), "own")],
+                         [empty], [narrow], [wide]):
             case("broadcast", member, *operands, call=lambda args: broadcast_call(member, args))
 
     for member, modes in {
@@ -212,15 +218,18 @@ def main():
         "__setitem__": ("plain", "write"), "__enter__": ("plain",), "__exit__": ("writeback",),
     }.items():
         for mode in modes:
-            sets = ((basic,), (scalar,), (fortran,), (empty,))
+            sets = ((basic,), (scalar,), (fortran,), (empty,), (narrow,), (wide,))
             if mode != "writeback":
                 sets += ((basic, rhs_for_iter),)
             for operands in sets:
                 case("nditer", member, *operands, mode=mode,
                      call=lambda args, member=member, mode=mode: iter_call(member, args, mode))
 
-    for mode in ("open", "closed"):
-        case("nditer", "debug_print", mode=mode, call=lambda _, mode=mode: debug_call(mode))
+    debug_arrays = [(operand(np.arange(5, dtype=np.int8), "own"), "open"),
+                    (scalar, "open"), (basic, "closed"),
+                    (operand(np.arange(8, dtype=np.int64).reshape(2, 2, 2), "own"), "advanced")]
+    for desc, mode in debug_arrays:
+        case("nditer", "debug_print", desc, mode=mode, call=lambda args, mode=mode: debug_call(args[0], mode))
 
     write_jsonl(os.path.join(CORPUS, "iterator_protocols.jsonl"), CASES)
 

@@ -26,16 +26,4 @@ namespace NumSharp
             throw new ValueError($"Only None and strings are allowed as the Array API version, but received: {NDPyObject.Str(apiVersion)}.");
         }
     }
-
-    public partial class NDMaskedArray
-    {
-        /// <inheritdoc cref="NDArray.__array_namespace__(object)"/>
-        public Type __array_namespace__(object api_version = null) => NDArray.ResolveArrayNamespace(api_version);
-
-        /// <inheritdoc cref="NDArray.__array_interface__"/>
-        public NDArrayInterface __array_interface__ => _data.__array_interface__;
-
-        /// <inheritdoc cref="NDArray.__array_struct__"/>
-        public NDArrayStruct __array_struct__ => _data.__array_struct__;
-    }
 }

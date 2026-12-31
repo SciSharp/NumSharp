@@ -208,7 +208,12 @@ namespace NumSharp.Tests.DTypes
             Assert.AreEqual(np.dtype("V12"), opaque.dtype);
             Assert.AreEqual(2L, opaque.size);
             Assert.ThrowsExactly<ValueError>(() => data.view(np.dtype(Array.Empty<DTypeField>())));
-            Assert.ThrowsExactly<NotSupportedException>(() => data.getfield(np.dtype("V"), offset: 1));
+            using NDArray zeroWidthField = data.getfield(np.dtype("V"), offset: 1);
+            Assert.AreEqual(np.dtype("V0"), zeroWidthField.dtype);
+            CollectionAssert.AreEqual(data.shape, zeroWidthField.shape);
+            CollectionAssert.AreEqual(data.strides, zeroWidthField.strides);
+            Assert.IsFalse(zeroWidthField.flags.owndata);
+            Assert.AreEqual(0, zeroWidthField.tobytes().Length);
             DType renamed = np.dtype(new DTypeField[] { new("a", "i4"), new("b", "f8") });
             using NDArray alias = data.view(renamed);
             CollectionAssert.AreEqual(new[] { "a", "b" }, alias.dtype.names);

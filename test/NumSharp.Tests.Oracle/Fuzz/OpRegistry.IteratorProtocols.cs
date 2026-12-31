@@ -35,7 +35,7 @@ namespace NumSharp.Tests.Fuzz
                     result = ApplyBroadcastProtocol(member, ops);
                     return true;
                 case "nditer":
-                    result = member == "debug_print" ? ApplyIteratorDebug(mode) : ApplyNDIteratorProtocol(member, mode, ops);
+                    result = member == "debug_print" ? ApplyIteratorDebug(ops[0], mode) : ApplyNDIteratorProtocol(member, mode, ops);
                     return true;
                 default:
                     result = null;
@@ -56,7 +56,7 @@ namespace NumSharp.Tests.Fuzz
                     using NDArray result = flat.__array__(np.float64, copy: true);
                     bool shared = np.shares_memory(source, result);
                     if (result.flags.writeable && result.size != 0)
-                        result.SetAtIndex(source.typecode == NPTypeCode.Int16 ? (object)(short)73 : 73, 0);
+                        result.SetAtIndex(73, 0);
                     return $"{Coordinates(result.shape)}|{result.dtype.name}|{Flag(result.flags.writeable)}|"
                            + $"{Flag(result.flags.owndata)}|{Flag(shared)}|{IteratorValues(result)}|{IteratorValues(source)}|{flat.index}";
                 }
@@ -255,12 +255,16 @@ namespace NumSharp.Tests.Fuzz
             return string.Join(",", values);
         }
 
-        private static string ApplyIteratorDebug(string mode)
+        private static string ApplyIteratorDebug(NDArray data, string mode)
         {
-            using NDArray data = np.arange(6);
-            using np.NDIterator iterator = np.nditer(data);
+            using np.NDIterator iterator = np.nditer(data, flags: mode == "advanced" ? ["ranged"] : null);
             if (mode == "closed")
                 iterator.close();
+            else if (mode == "advanced")
+            {
+                iterator.MoveNext();
+                iterator.MoveNext();
+            }
             using StringWriter capture = new(CultureInfo.InvariantCulture);
             TextWriter stdout = Console.Out;
             try

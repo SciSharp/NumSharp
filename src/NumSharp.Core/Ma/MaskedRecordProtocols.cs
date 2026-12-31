@@ -16,6 +16,7 @@ namespace NumSharp
             return RecordBinary(records, other, BinaryOp.Power, reflected);
         }
 
+        [NDScopedCovered]
         private TypeError RecordInPlaceArithmeticError(NDMaskedRecords target, object other, NDArray otherMask,
             BinaryOp operation, bool division)
         {

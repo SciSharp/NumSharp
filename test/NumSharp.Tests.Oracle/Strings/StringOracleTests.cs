@@ -818,6 +818,7 @@ namespace NumSharp.Tests.Strings
         ///     never released, or a temporary kept reachable fails here.
         /// </summary>
         [TestMethod]
+        [DoNotParallelize] // The allocator count includes all tests in this process.
         public void StringDType_NoAllocatorOutlivesTheReplay()
         {
             GcQuiescence.CollectFull();

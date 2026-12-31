@@ -35,6 +35,7 @@ namespace NumSharp
                 ObjectDisposedException.ThrowIf(fill.IsDisposed, fill);
         }
 
+        [NDScopedCovered]
         internal void UpdateFinalizeAttributes(NDMaskedArray source)
         {
             _hardmask = source?._hardmask ?? false;

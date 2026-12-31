@@ -679,7 +679,8 @@ namespace NumSharp.Tests.Fuzz
                 case "NDMemmap":
                     return Has("memmap." + (m.Name == "Item" ? "item" : m.Name)) ? "corpus: memmap" : null;
                 case "NDCharArray":
-                    return Has("array_operator:char.chararray." + m.Name) ? "corpus: chararray operators" : null;
+                    return Has("char.chararray." + m.Name) ? "corpus: chararray"
+                        : Has("array_operator:char.chararray." + m.Name) ? "corpus: chararray operators" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
                 // every success needs LAPACK (fit: lstsq) is measured by the backend pass.
                 case "NDPolynomial":
