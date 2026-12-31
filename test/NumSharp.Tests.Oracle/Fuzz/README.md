@@ -87,15 +87,16 @@ A divergence is one of: **bit-exact** (passes), a **documented difference** in `
 ### OpenBLAS Oracle on Windows x64
 
 The `interop-test` Windows job replays the native byte-parity tiers and the backend ownership checks
-on .NET 8 and .NET 10. It uses the manifest-pinned OpenBLAS DLL and the Haswell kernel, which requires
-an AVX2/FMA-capable CPU. A selected test that is missing or skipped fails the job.
+on .NET 8 and .NET 10. It loads OpenBLAS directly from the NumPy parity environment's `numpy.libs`
+directory and verifies the DLL against the manifest. The pinned Haswell kernel requires an AVX2/FMA-capable
+CPU. A selected test that is missing or skipped fails the job.
 
 To run the same check locally, install Python 3.12, the .NET SDK selected by `global.json`,
 and the .NET 8 and .NET 10 runtimes. Run these commands from the repository root.
 
-```sh
-python src/NumSharp.Interop.OpenBLAS/tools/fetch_openblas.py
-python test/oracle/run_openblas_oracle.py
+```powershell
+$parityPython = python test/NumSharp.Tests.Interop/python-envs/make_env.py parity
+& $parityPython test/oracle/run_openblas_oracle.py
 ```
 
 The default Oracle suite still reports a native tier as inconclusive when the required backend is unavailable.

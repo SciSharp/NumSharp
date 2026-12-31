@@ -7,12 +7,13 @@ import platform
 import subprocess
 import sys
 import tempfile
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from xml.etree import ElementTree
 
 
 ROOT = Path(__file__).resolve().parents[2]
-OPENBLAS = ROOT / "src" / "NumSharp.Interop.OpenBLAS"
+OPENBLAS_MANIFEST = ROOT / "src" / "NumSharp.Interop.OpenBLAS" / "tools" / "openblas-manifest.json"
 PROJECT = ROOT / "test" / "NumSharp.Tests.Oracle" / "NumSharp.Tests.Oracle.csproj"
 TESTS = {
     "FuzzCorpusTests": (
@@ -28,15 +29,27 @@ TESTS = {
 
 
 def native_library():
-    manifest = json.loads((OPENBLAS / "tools" / "openblas-manifest.json").read_text(encoding="utf-8"))
-    asset = manifest["runtimes"]["win-x64"]
-    library = OPENBLAS / "runtimes" / "win-x64" / "native" / asset["file"]
-    if library.is_file():
-        with library.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() == asset["sha256"]:
-                return library
-    raise SystemExit(f"{library} is missing or differs from the manifest. "
-                     "Run python src/NumSharp.Interop.OpenBLAS/tools/fetch_openblas.py first.")
+    manifest = json.loads(OPENBLAS_MANIFEST.read_text(encoding="utf-8"))
+    version = manifest["numpy_version"]
+    try:
+        numpy = distribution("numpy")
+    except PackageNotFoundError:
+        raise SystemExit(f"{sys.executable} has no NumPy installation. Run this script with the "
+                         f"parity environment's Python (NumPy {version}).") from None
+    if numpy.version != version:
+        raise SystemExit(f"{sys.executable} has NumPy {numpy.version}. "
+                         f"The Oracle requires NumPy {version} from the parity environment.")
+    libraries = [file for file in (numpy.files or ()) if file.match("numpy.libs/libscipy_openblas64_*.dll")]
+    if len(libraries) != 1:
+        raise SystemExit(f"Expected one OpenBLAS DLL in NumPy {numpy.version}'s wheel metadata in "
+                         f"{sys.executable}. Found {len(libraries)}.")
+    library = Path(numpy.locate_file(libraries[0])).resolve()
+    if not library.is_file():
+        raise SystemExit(f"NumPy's OpenBLAS DLL is missing: {library}")
+    with library.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["runtimes"]["win-x64"]["sha256"]:
+            raise SystemExit(f"NumPy's OpenBLAS DLL differs from the manifest: {library}")
+    return library
 
 
 def verify_results(report, expected):
@@ -59,6 +72,7 @@ def main():
     if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
         raise SystemExit("The committed OpenBLAS parity corpora require Windows x64.")
     library = native_library()
+    print(f"Using NumPy's OpenBLAS from {library}", flush=True)
     env = dict(os.environ, NUMSHARP_OPENBLAS_LIBRARY=str(library),
                NUMSHARP_OPENBLAS_BUNDLE_AUTOINSTALL="0", NUMSHARP_OPENBLAS_ORACLE_PIN_CORE="1")
     env.pop("OPENBLAS_CORETYPE", None)
