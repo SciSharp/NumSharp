@@ -77,6 +77,7 @@ namespace NumSharp.Tests.Fuzz
             ("SFC64", typeof(SFC64), false),
             ("MT19937", typeof(MT19937), false),
             ("NDUFunc", typeof(NDUFunc), false),
+            ("NumpyVersion", typeof(np.lib.NumpyVersion), true),
             ("NDIterator", typeof(np.NDIterator), false),
             ("FlatIterator", typeof(np.FlatIterator), false),
             ("NDIndex", typeof(np.NDIndex), false),
@@ -681,6 +682,9 @@ namespace NumSharp.Tests.Fuzz
                 case "NDCharArray":
                     return Has("char.chararray." + m.Name) ? "corpus: chararray"
                         : Has("array_operator:char.chararray." + m.Name) ? "corpus: chararray operators" : null;
+                case "NumpyVersion":
+                    return Has("lib.NumpyVersion." + (m.Name == "ToString" ? "__repr__" : m.Name))
+                        ? "corpus: NumpyVersion" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
                 // every success needs LAPACK (fit: lstsq) is measured by the backend pass.
                 case "NDPolynomial":

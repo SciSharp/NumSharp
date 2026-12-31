@@ -112,7 +112,8 @@ OBJECT_SURFACES = (
     # np.vectorize returns NumSharp.Vectorized: the object NumPy's vectorize instances correspond to.
     ObjectSurface("vectorize", "Function wrappers", "NumSharp.Vectorized",
                   protocols=("__call__",)),
-    ObjectSurface("lib.NumpyVersion", "Runtime & diagnostics", disposition="tooling"),
+    ObjectSurface("lib.NumpyVersion", "Runtime & diagnostics", "NumSharp.np+lib+NumpyVersion",
+                  disposition="tooling"),
     # Public classes whose members NumPy documents (or whose module NumPy lists as public) but which
     # had no object surface before generator 1.13.0, found by auditing the catalog against NumPy's
     # documentation index and public-module list.

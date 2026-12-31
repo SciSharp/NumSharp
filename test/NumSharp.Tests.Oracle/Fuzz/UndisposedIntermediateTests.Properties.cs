@@ -426,6 +426,7 @@ namespace NumSharp.Tests.Fuzz
                     new ReadTarget("generalized matmul", _ => (np.ufunc.Get("matmul"), Noop)),
                     new ReadTarget("multi-output modf", _ => (np.ufunc.Get("modf"), Noop)),
                 },
+                "NumpyVersion" => new[] { new ReadTarget("development version", _ => (new np.lib.NumpyVersion("2.5.4rc1.dev"), Noop)) },
                 // A fresh RandomState, not the global singleton: the settable Seed REseeds its instance.
                 "np.random" => new[] { new ReadTarget("RandomState(1234)", _ => (np.random.RandomState(1234), Noop)) },
                 "np.ma" => new[] { new ReadTarget("np.ma", _ => (np.ma, Noop)) },

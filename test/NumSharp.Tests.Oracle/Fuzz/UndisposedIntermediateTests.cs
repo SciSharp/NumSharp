@@ -896,7 +896,8 @@ namespace NumSharp.Tests.Fuzz
             if (c.Op == "masked_container" && c.Params.TryGetValue("member", out System.Text.Json.JsonElement maskedMember))
                 return "ma.MaskedArray." + maskedMember.GetString();
             if (c.Op is "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation"
-                or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch" &&
+                or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch"
+                or "numpy_version" &&
                 c.Params.TryGetValue("api", out System.Text.Json.JsonElement api))
                 return api.GetString();
             return null;

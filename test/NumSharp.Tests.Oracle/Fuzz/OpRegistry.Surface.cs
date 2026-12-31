@@ -661,6 +661,8 @@ namespace NumSharp.Tests.Fuzz
                 return ApplyArrayExchange(p);
             if (op == "record_metadata")
                 return ApplyRecordMetadata(p);
+            if (op == "numpy_version")
+                return ApplyNumpyVersion(p);
             if (op.StartsWith("recfunctions.", StringComparison.Ordinal))
                 return ApplyRecFunctions(op["recfunctions.".Length..], p);
             switch (op)

@@ -190,6 +190,7 @@ namespace NumSharp.Tests.Fuzz
             ["array_dispatch"] = "the scenario adapter constructs the operands; the fixtures vary array class, dtype and dispatch protocol",
             ["existing_array_protocol"] = "protocol fixtures construct operands from scenario parameters across scalar classes, structured fields, layouts and subclasses",
             ["record_metadata"] = "scalar and masked record fixtures vary composition, layout, field masks and metadata values",
+            ["numpy_version"] = "version strings and comparison operands are parameters, with no array dtype",
             ["array_protocol"] = "lifecycle protocols vary array class, copy mode, scalar formatting and ufunc context; fixtures name these inputs in parameters",
             ["masked_container"] = "the fixtures vary mask shape, structured fields, writeability and scalar conversion; the adapter constructs the buffers",
             ["masked_records"] = "structured data and masks are built from named field descriptors, with packed, nested, subarray and swapped fields",
