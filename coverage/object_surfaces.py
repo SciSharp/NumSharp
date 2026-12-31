@@ -366,9 +366,11 @@ _DELETE_REFUSED = ("NumPy fills the item-deletion slot only to refuse it: `del x
 _ORDERING_REFUSED = ("NumPy's comparison slot on this type supports only == and !=: every ordering "
                      "comparison returns NotImplemented, so Python raises TypeError (CPython derives all six "
                      "comparison methods from one C slot).")
+_TYPE_VARS_REFUSED = ("NumPy's numbertype_class_getitem always raises TypeError because this concrete "
+                      "scalar class has no remaining type variables (scalartypes.c.src).")
 
-#: Protocols that exist on a NumPy type only because CPython creates them from a C slot the type fills
-#: for a sibling operation, and that NumPy then refuses for every call. Keyed (owner, protocol): the
+#: Protocols NumPy refuses for every call. Some exist because CPython creates them from a C slot the type fills
+#: for a sibling operation. Keyed (owner, protocol): the
 #: owner is an object surface path, a canonical scalar type name or a class path. Their rows are kept
 #: (the protocol is public and can be called) and marked ``not_applicable``, as a ufunc method NumPy
 #: rejects is. test_object_surfaces calls every entry on a NumPy instance and asserts the refusal.
@@ -378,6 +380,9 @@ REFUSED_PROTOCOLS: dict[tuple[str, str], str] = {
         "ma.mrecords.MaskedRecords", "record", "flatiter", "nditer", "ndarray.flags", "void")},
     **{(owner, name): _ORDERING_REFUSED for owner in ("ndarray.flags", "dtypes.StringDType")
        for name in ("__lt__", "__le__", "__gt__", "__ge__")},
+    **{(owner, "__class_getitem__"): _TYPE_VARS_REFUSED for owner in (
+        "byte", "ubyte", "short", "ushort", "intc", "uintc", "long", "ulong", "longlong", "ulonglong",
+        "half", "single", "double", "longdouble", "csingle", "cdouble", "clongdouble", "timedelta64")},
 }
 
 
@@ -1179,10 +1184,10 @@ def object_surface_rows(
                     callable(raw) or isinstance(raw, (staticmethod, classmethod))) else "property"
                 obj = getattr(host, name) if kind == "method" else raw
                 clr_name = MEMBER_ALIASES.get((spec.path, name), name)
-                member = members.get(clr_name)
+                refusal = protocol_refusal(spec.path, name)
+                member = None if refusal else members.get(clr_name)
                 if member and (member["kind"] == "method") != (kind == "method"):
                     member = None
-                refusal = protocol_refusal(spec.path, name)
                 # A protocol without a member of its own name may still be spelled in C#: an operator,
                 # a cast, the indexer, or a reviewed named member (protocol_credit). Only protocols are
                 # looked up this way; a named NumPy member needs a NumSharp member of the same name. A
@@ -1373,7 +1378,7 @@ def scalar_type_rows(
             seen_ids.add(row_id)
             kind = member_kind(cls, name)
             refusal = protocol_refusal(canonical, name)
-            member = members.get(name)
+            member = None if refusal else members.get(name)
             if member and (member["kind"] == "method") != (kind == "method"):
                 member = None
             # ndarray's adapters and spelling rules apply: the scalar IS the 0-d NDArray those rules describe.
@@ -1538,10 +1543,10 @@ def class_member_rows(
                 continue
             seen_ids.add(row_id)
             kind = member_kind(cls, name)
-            member = members.get(name)
+            refusal = protocol_refusal(owner, name)
+            member = None if refusal else members.get(name)
             if member and (member["kind"] == "method") != (kind == "method"):
                 member = None
-            refusal = protocol_refusal(owner, name)
             credit = None
             if member is None and type_inventory is not None and is_protocol_name(name) and not refusal:
                 credit = protocol_credit(owner, name, clr_type, type_inventory)

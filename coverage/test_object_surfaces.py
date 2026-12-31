@@ -710,14 +710,18 @@ class ObjectSurfaceTests(unittest.TestCase):
             }
             orderings = {"__lt__": operator.lt, "__le__": operator.le, "__gt__": operator.gt, "__ge__": operator.ge}
             for (owner, name) in REFUSED_PROTOCOLS:
-                value = instances[owner]
-                if name == "__delitem__":
+                if name == "__class_getitem__":
+                    value = getattr(np, owner)
+                    for key in (int, np.float32, (), (int, str)):
+                        with self.assertRaisesRegex(TypeError, r"^There are no type variables left in numpy\.", msg=(owner, key)):
+                            value.__class_getitem__(key)
+                elif name == "__delitem__":
                     for key in (0, "a", "WRITEABLE", Ellipsis):
                         with self.assertRaises((ValueError, TypeError, KeyError, AttributeError), msg=(owner, key)):
-                            del value[key]
+                            del instances[owner][key]
                 else:
                     with self.assertRaises(TypeError, msg=(owner, name)):
-                        orderings[name](value, value)
+                        orderings[name](instances[owner], instances[owner])
                 if f"numpy.{owner}.{name}" in self.by_id:
                     self.assertEqual("not_applicable", self.by_id[f"numpy.{owner}.{name}"]["applicability"], owner)
             # Release the memmap before the folder is removed: Windows refuses to delete a mapped file.

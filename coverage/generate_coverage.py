@@ -27,13 +27,14 @@ import signature_parity
 from numpy_documentation import documentation_index, documentation_url
 from object_surfaces import (OBJECT_SURFACE_PATHS, OBJECT_SURFACES, SIGNATURE_UNAVAILABLE, class_member_rows,
                              enrich_object_classes, object_surface_rows, scalar_type_rows)
+from runtime_contracts import attach_runtime_contracts
 
 
 ROOT = Path(__file__).resolve().parents[1]
 # The NumPy release the inventory is generated with: the repository's one pin (numpy-version.txt), which the corpus
 # generators (test/oracle/numpy_pin.py), the workflows and the C# tests read too.
 PINNED_NUMPY_VERSION = (ROOT / "numpy-version.txt").read_text(encoding="utf-8").strip()
-GENERATOR_VERSION = "1.18.0"
+GENERATOR_VERSION = "1.19.0"
 OUTPUT_FILES = ("coverage.json", "coverage.csv", "summary.md", "manifest.json")
 NUMSHARP_SOURCE_BASE_URL = "https://github.com/SciSharp/NumSharp/blob/master/"
 
@@ -1281,6 +1282,7 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
         signature=numpy_signature, documentation_url=documentation_url,
         types_by_simple_name=numsharp_types_by_simple, category_of=member_category, excluded=compat_excluded,
     ))
+    attach_runtime_contracts(rows)
 
     # A facade member used by an extended mapping is no longer a NumSharp-only extension.
     consumed_targets.update(row["numsharp_target"] for row in rows
@@ -1385,7 +1387,7 @@ def build_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         ``python_protocol``, counted ones in the status counts, plus how many NumPy refuses and how many repeat an
         inherited member), and the row totals.
     """
-    default_rows = [row for row in rows if row["origin"] == "numpy" and row["in_default_scope"]]
+    default_rows = [row for row in rows if row["in_default_scope"] and is_api_row(row)]
     numpy_rows = [row for row in rows if row["origin"] == "numpy"]
     # Every NumPy API the catalog lists; the percentages count api_rows, the part excluded_from_percentages keeps.
     catalogued_rows = [row for row in numpy_rows if is_catalogued_api(row)]
@@ -1402,11 +1404,12 @@ def build_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     # Extended submodules are catalogued out-of-headline; summarise them SEPARATELY so they are
     # visible/searchable without diluting the default-scope percentage the headline reports.
     extended_rows = [row for row in rows if row.get("extended")]
+    counted_extended = [row for row in extended_rows if not excluded_from_percentages(row)]
     api_rows = [row for row in numpy_rows if is_api_row(row)]
     object_rows = [row for row in api_rows if row.get("object_surface")]
     by_extended = {
         surface: {
-            **status_counts([row for row in extended_rows if row["surface"] == surface]),
+            **status_counts([row for row in counted_extended if row["surface"] == surface]),
             "disposition": next((row["disposition"] for row in extended_rows if row["surface"] == surface), ""),
         }
         for surface in sorted({row["surface"] for row in extended_rows})
@@ -1415,13 +1418,13 @@ def build_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "default_scope": status_counts(default_rows),
         "by_surface": by_surface,
         "by_category": by_category,
-        "extended_surfaces": {"total": len(extended_rows), "by_surface": by_extended},
+        "extended_surfaces": {"total": len(counted_extended), "by_surface": by_extended},
         "api_scope": {
             **status_counts(api_rows),
             # The catalogued APIs the counts above leave out, by reason; total + excluded is the dashboard's
             # "All NumPy APIs" list.
             "excluded": {"total": sum(excluded.values()), "not_applicable": excluded["not_applicable"],
-                         "inherited_repeat": excluded["inherited_repeat"]},
+                         "inherited_repeat": excluded["inherited_repeat"], "python_runtime": excluded["python_runtime"]},
             "by_surface": {surface: status_counts([row for row in api_rows if row["surface"] == surface])
                            for surface in sorted({row["surface"] for row in api_rows})},
             "by_category": {category: status_counts([row for row in api_rows if row["category"] == category])
@@ -1437,13 +1440,15 @@ def build_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                   for row in catalogued_objects),
         },
         # Python protocols ("dunder" members) NumPy defines, on every object surface, scalar type and class: the
-        # status counts cover the counted ones; not_applicable / inherited_repeat count the ones left out.
+        # Availability counts cover the applicable ones, with separate counts for the exclusions.
         "python_protocols": {
             **status_counts([row for row in object_rows if row.get("python_protocol")]),
             "not_applicable": sum(bool(row.get("python_protocol")) and row.get("applicability") == "not_applicable"
                                   for row in catalogued_objects),
             "inherited_repeat": sum(bool(row.get("python_protocol")) and bool(row.get("inherited_repeat"))
                                     and row.get("applicability") != "not_applicable" for row in catalogued_objects),
+            "python_runtime": sum(bool(row.get("python_protocol")) and row.get("applicability") == "python_runtime"
+                                  for row in catalogued_objects),
         },
         "all_numpy_exports": len(numpy_rows),
         "numsharp_extensions": sum(row["origin"] == "numsharp" for row in rows),
@@ -1467,8 +1472,7 @@ def is_catalogued_api(row: dict[str, Any]) -> bool:
 def excluded_from_percentages(row: dict[str, Any]) -> str | None:
     """Name why a catalogued NumPy API is left out of the availability percentages, or None when it counts.
 
-    Two kinds of row describe nothing NumSharp could implement, so counting them as gaps would only measure
-    NumPy's class layout:
+    Three kinds of API rows stay catalogued outside availability and parity counts:
 
     * ``not_applicable``: NumPy itself refuses every call (a unary ufunc's ``reduce``, ``del a[i]``, the ordering
       of ``ndarray.flags``); the protocol exists only because CPython creates it from a C slot.
@@ -1476,16 +1480,20 @@ def excluded_from_percentages(row: dict[str, Any]) -> str | None:
       inherits unchanged from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
       type); that class's own row counts the API, and the missing class shows through its class row and its own
       members (object_surfaces.object_surface_rows).
+    * ``python_runtime``: the API exposes a specific Python runtime object, with a reviewed contract and
+      a pinned NumPy probe (runtime_contracts).
 
-    Both stay in the artifact and in the dashboard's explorer, marked, with their status.
+    All stay in the artifact and in the dashboard explorer with their status.
 
     :param row: a catalog row.
-    :returns: ``"not_applicable"``, ``"inherited_repeat"``, or None.
+    :returns: ``"not_applicable"``, ``"inherited_repeat"``, ``"python_runtime"``, or None.
     """
     if row.get("applicability") == "not_applicable":
         return "not_applicable"
     if row.get("inherited_repeat"):
         return "inherited_repeat"
+    if row.get("applicability") == "python_runtime":
+        return "python_runtime"
     return None
 
 
@@ -1528,7 +1536,7 @@ def csv_text(rows: list[dict[str, Any]]) -> str:
         # The gap map's join (generator 1.16.0): where the record comes from, the T ◇ selectors, the compile
         # probe's B / L / Q findings and every C# spelling with its marks.
         "signature_source", "signature_symbols", "signature_generic", "signature_binding", "signature_null",
-        "signature_sequence", "signature_spellings",
+        "signature_sequence", "signature_spellings", "runtime_contract",
     ]
     stream = io.StringIO(newline="")
     writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
@@ -1933,9 +1941,10 @@ def markdown_text(summary: dict[str, Any], rows: list[dict[str, Any]], numpy_ver
         f"{len(all_apis['by_surface'])} surfaces and {len(all_apis['by_category'])} categories). "
         f"**{all_apis['missing']} missing**, **{all_apis['partial']} partial**. "
         f"Another **{all_apis['excluded']['total']}** catalogued APIs are listed but not counted: "
-        f"**{all_apis['excluded']['not_applicable']}** calls NumPy itself refuses, and "
+        f"**{all_apis['excluded']['not_applicable']}** calls NumPy itself refuses, "
         f"**{all_apis['excluded']['inherited_repeat']}** members a class NumSharp has no type for (recarray, "
-        "record, MaskedRecords) inherits unchanged from a class whose own rows count them.",
+        "record, MaskedRecords) inherits unchanged from a class whose own rows count them, and "
+        f"**{all_apis['excluded']['python_runtime']}** APIs that expose Python runtime objects.",
         "",
         f"The catalog includes **{summary['ufunc_protocols']['total']} per-ufunc protocol methods** "
         "(each public `numpy.ufunc` method on every ufunc export of the compared namespaces, plus the "
@@ -1949,9 +1958,9 @@ def markdown_text(summary: dict[str, Any], rows: list[dict[str, Any]], numpy_ver
         f"**{summary['python_protocols']['available']}**, through a member of the protocol's own name, the C# "
         "operator, indexer or cast of the same meaning, or a reviewed adapter. Not counted: "
         f"**{summary['python_protocols']['not_applicable']}** slots NumPy fills only to refuse every call "
-        "(`del a[i]`, ordering comparisons on `ndarray.flags`), and "
+        "(`del a[i]`, ordering comparisons on `ndarray.flags`), "
         f"**{summary['python_protocols']['inherited_repeat']}** inherited unchanged by a class NumSharp has no "
-        "type for.",
+        f"type for, and **{summary['python_protocols']['python_runtime']}** returning Python runtime objects.",
         "",
         f"Headline API availability: **{headline['coverage_percent']:.1f}%** "
         f"({headline['available']} of {headline['total']} default-scope APIs). "
@@ -2108,7 +2117,7 @@ def render_outputs(np: Any, inventory: dict[str, Any], overrides: dict[str, Any]
         "methodology": {
             "headline": "Available default-scope APIs divided by all default-scope NumPy APIs.",
             "default_scope": "Top-level NumPy callables; ndarray public methods and properties; callable exports of numpy.random, numpy.linalg, and numpy.fft.",
-            "api_scope": "Dashboard default: headline APIs plus extended public submodule callables and object methods/properties/protocols. Supporting class, constant and module exports are catalogued but excluded from API percentages, and so are two kinds of API row that describe nothing to implement (listed, marked, with their status; summary.api_scope.excluded counts them): calls NumPy itself refuses (applicability not_applicable) and members a class NumSharp has no type for inherits unchanged from a class whose own rows count them (inherited_repeat).",
+            "api_scope": "Dashboard default: headline APIs plus extended public submodule callables and object methods/properties/protocols. API percentages exclude supporting types, constants, and modules, calls NumPy refuses (not_applicable), inherited members counted at their defining class (inherited_repeat), and reviewed Python runtime contracts (python_runtime). All remain visible in the catalog.",
             "object_members": "Object members match only their explicit NumSharp owner type. Inherited members and ufunc protocols are catalogued per owner; NumPy's scalar types and the other public classes list each member once, at the class that defines it. A NumPy scalar is a read-only 0-d NDArray in NumSharp, so the scalar types' members are credited against NDArray; a class NumSharp builds as another type is credited against that type (numpy.dtypes.StringDType: DType). A protocol NumPy refuses is never credited. A Python protocol is credited by a NumSharp member of its own name, the C# operator, indexer or cast of the same meaning, or a reviewed adapter. Namespace namesakes never confer support. Protocol existence does not imply applicability to every ufunc or object.",
             "availability_note": "Compiled API availability is distinct from fully verified behavioral parity.",
             "case_sensitivity": "NumPy API names are matched case-sensitively for parity. Case-insensitive near-misses are detected and reported (row field 'case_insensitive_matches'; the 'Case-insensitive near-misses' section of summary.md) but never counted as available.",
