@@ -281,7 +281,7 @@ namespace NumSharp.Tests.Fuzz
         {
             try
             {
-                OpenBlasEngine.Enable(threads: 1);
+                MatmulParityPin.EnableBackend(threads: 1);
                 return null;
             }
             catch (Exception e)

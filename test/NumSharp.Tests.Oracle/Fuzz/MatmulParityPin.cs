@@ -51,6 +51,11 @@ namespace NumSharp.Tests.Fuzz
         public string Tier { get; private set; } = "matmul_parity";
 
         private static readonly JsonSerializerOptions J = new() { PropertyNameCaseInsensitive = true };
+        private static readonly bool PinCore =
+            Environment.GetEnvironmentVariable("NUMSHARP_OPENBLAS_ORACLE_PIN_CORE") == "1";
+
+        internal static void EnableBackend(int threads)
+            => OpenBlasEngine.Enable(threads: threads, coreType: PinCore ? OpenBlasEngine.CoreType : null);
 
         public static MatmulParityPin Load(string fileName = "matmul_parity.host.jsonl")
         {
@@ -79,7 +84,7 @@ namespace NumSharp.Tests.Fuzz
         {
             try
             {
-                OpenBlasEngine.Enable(threads: Blas_Threads > 0 ? Blas_Threads : 0);
+                EnableBackend(Blas_Threads > 0 ? Blas_Threads : 0);
             }
             catch (Exception e)
             {
@@ -118,12 +123,19 @@ namespace NumSharp.Tests.Fuzz
                        "to gate against your own host.";
             }
 
-            if (!string.IsNullOrEmpty(Blas_Corename) && !info.Contains(Blas_Corename, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(Blas_Corename) &&
+                !string.Equals(OpenBlasEngine.CoreName, Blas_Corename, StringComparison.OrdinalIgnoreCase))
             {
                 OpenBlasEngine.Disable();
                 return $"{Tier} is host-pinned to the '{Blas_Corename}' OpenBLAS kernel " +
                        $"({Blas_Config}); this CPU dispatched to a different one: {info}. " +
                        "DYNAMIC_ARCH picks a different accumulator layout per micro-architecture.";
+            }
+
+            if (Blas_Threads > 0 && TensorEngine.Threading.GetThreads(TensorEngine.Threading.OpenBlas) != Blas_Threads)
+            {
+                OpenBlasEngine.Disable();
+                return $"{Tier} is host-pinned to {Blas_Threads} OpenBLAS threads, but the backend reported {info}.";
             }
 
             return null;

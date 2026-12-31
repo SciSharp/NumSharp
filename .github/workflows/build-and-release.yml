@@ -544,6 +544,13 @@ jobs:
       if: ${{ !cancelled() }}
       run: python src/NumSharp.Interop.OpenBLAS/tools/fetch_openblas.py
 
+    # The byte-exact corpora pin the Windows x64 wheel and Haswell kernels. Keep the
+    # portable Oracle job independent of native assets and require actual passes here.
+    - name: "OpenBLAS: Test pinned native Oracle (net8.0 and net10.0)"
+      if: ${{ !cancelled() && matrix.os == 'windows-latest' && steps.stage_openblas.outcome == 'success' }}
+      timeout-minutes: 15
+      run: python test/oracle/run_openblas_oracle.py
+
     - name: "pythonnet: Build"
       id: pythonnet_build
       if: ${{ !cancelled() && steps.stage_openblas.outcome == 'success' }}
