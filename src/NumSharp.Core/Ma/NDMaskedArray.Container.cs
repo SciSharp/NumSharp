@@ -185,8 +185,9 @@ namespace NumSharp
         private IEnumerable<object> AxisItems()
         {
             long length = Shape.dimensions[0];
+            NDMaskedRecords records = this as NDMaskedRecords;
             for (long i = 0; i < length; i++)
-                yield return this[i];
+                yield return records is null ? this[i] : records.__getitem__(i);
         }
 
         /// <summary>Gets the current flags and exposes setters on this masked view.</summary>

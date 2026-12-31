@@ -80,8 +80,10 @@ namespace NumSharp
             if (this is NDMaskedConstant)
                 return this;
             using NDScope scope = NDScope.Open();
-            NDMaskedArray copied = copy('K');
-            copied._fill_value = _fill_value?.copy('K');
+            NDMaskedArray copied = this is NDMaskedRecords
+                ? new NDMaskedRecords(_data.copy('K'), ownsData ? _mask?.view() : _mask?.copy('K')).UpdateFrom(this)
+                : copy('K');
+            copied._fill_value = ownsData && this is NDMaskedRecords ? _fill_value?.view() : _fill_value?.copy('K');
             copied.ProtocolOwnsData = ownsData;
             return MaskedArrayModule.Yield(scope, copied);
         }
@@ -91,10 +93,11 @@ namespace NumSharp
         {
             if (format_spec is null)
                 throw new TypeError("__format__() argument must be str, not None");
-            if (ndim == 0)
+            if (ndim == 0 && (this is not NDMaskedRecords || format_spec.Length != 0))
                 return _data.__format__(format_spec);
             if (format_spec.Length > 0)
-                throw new TypeError("unsupported format string passed to MaskedArray.__format__");
+                throw new TypeError(this is NDMaskedRecords ? "unsupported format string passed to MaskedRecords.__format__"
+                    : "unsupported format string passed to MaskedArray.__format__");
             return ToString();
         }
     }

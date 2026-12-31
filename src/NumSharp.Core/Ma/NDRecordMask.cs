@@ -352,9 +352,9 @@ namespace NumSharp
                 Shape maskShape = Shape.BroadcastTo(mask.Shape, dimensions);
                 for (long row = 0; row < result.size; row++)
                 {
-                    byte* output = result.Storage.Address + result.Shape.TransformOffsetChecked(row) * result.dtypesize + offset;
-                    byte* flags = mask.Storage.Address + maskShape.TransformOffsetChecked(row) * mask.dtypesize + maskOffset;
-                    byte* seed = fill.Storage.Address + fillShape.TransformOffsetChecked(row) * fill.dtypesize + fillOffset;
+                    byte* output = RecordItemAddress(result.Storage, result.Shape, row) + offset;
+                    byte* flags = RecordItemAddress(mask.Storage, maskShape, row) + maskOffset;
+                    byte* seed = RecordItemAddress(fill.Storage, fillShape, row) + fillOffset;
                     FillMaskedItem(type, output, maskType, flags, seed);
                 }
                 return;
@@ -369,8 +369,13 @@ namespace NumSharp
                     flags += strides[0];
                     output += strides[1];
                 }
-            }, fill.Storage.Address + fillOffset);
+            }, fill.Storage.DataAddress + fillOffset);
         }
+
+        private static unsafe byte* RecordItemAddress(UnmanagedStorage storage, Shape shape, long index)
+            => storage.BufferAddress + (storage.UsesByteStrides
+                ? shape.TransformOffsetChecked(index, storage.ItemBytes)
+                : shape.TransformOffsetChecked(index) * storage.ItemBytes);
 
         private static Shape AssignmentLayout(Shape source, Shape destination)
         {

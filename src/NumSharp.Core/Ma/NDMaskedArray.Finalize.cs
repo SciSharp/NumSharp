@@ -45,7 +45,7 @@ namespace NumSharp
                 : MaskedArrayModule.Own(ConvertFinalizeFill(fill, targetType));
         }
 
-        private static NDArray ConvertFinalizeFill(NDArray fill, DType targetType)
+        internal static NDArray ConvertFinalizeFill(NDArray fill, DType targetType)
         {
             // NumPy's unsafe cast to a scalar dtype unwraps a record with a single field.
             if (targetType.RecordLayout is null && fill.dtype.RecordLayout is not null)

@@ -34,7 +34,7 @@ namespace NumSharp
         public NDArray __ge__(object other) => RecordComparisonOperator(ComparisonOp.GreaterEqual, other);
 
         [NDScoped]
-        private NDArray RecordComparisonOperator(ComparisonOp operation, object other)
+        internal NDArray RecordComparisonOperator(ComparisonOp operation, object other)
         {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
             bool objectOperand = other is null || other.GetType() == typeof(object);
@@ -68,21 +68,25 @@ namespace NumSharp
             if (right?.typecode != NPTypeCode.Void || typecode != NPTypeCode.Void)
                 throw new TypeError("Cannot compare structured or void to non-void arrays.");
 
-            if ((dtype.RecordLayout is null) != (right.dtype.RecordLayout is null))
+            return CompareStructuredArrays(this, right, operation == ComparisonOp.Equal);
+        }
+
+        internal static NDArray CompareStructuredArrays(NDArray left, NDArray right, bool equals)
+        {
+            if ((left.dtype.RecordLayout is null) != (right.dtype.RecordLayout is null))
                 throw new TypeError("Cannot compare structured with unstructured void arrays. (unreachable error, please report to NumPy devs.)");
-            if (dtype.RecordLayout is not null)
+            if (left.dtype.RecordLayout is not null)
             {
                 try
                 {
-                    ValidateComparisonFields(dtype, right.dtype);
+                    ValidateComparisonFields(left.dtype, right.dtype);
                 }
                 catch (TypeError)
                 {
                     throw new TypeError("Cannot compare structured arrays unless they have a common dtype.  I.e. `np.result_type(arr1, arr2)` must be defined.");
                 }
             }
-            bool equals = operation == ComparisonOp.Equal;
-            return CompareRecordFields(this, right, equals);
+            return CompareRecordFields(left, right, equals);
         }
 
         private static void ValidateComparisonFields(DType left, DType right)

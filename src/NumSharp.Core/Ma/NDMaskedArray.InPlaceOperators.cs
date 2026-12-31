@@ -57,6 +57,8 @@ namespace NumSharp
             NDArray data = target._data;
             NDArray otherMask = (other as NDMaskedArray)?._mask;
             bool division = operation is BinaryOp.Divide or BinaryOp.FloorDivide;
+            if (target is NDMaskedRecords records && records.typecode == NPTypeCode.Void)
+                throw RecordInPlaceArithmeticError(records, other, otherMask, operation, division);
             // add/subtract/multiply mutate the current mask before converting the RHS.
             if (!division)
                 MergeArithmeticMask(target, otherMask, skipEmpty: true);
@@ -102,6 +104,11 @@ namespace NumSharp
                 return target;
             using NDScope scope = NDScope.Open();
             NDArray data = target._data;
+            if (target is NDMaskedRecords { _mask: { } recordMask } && recordMask.dtype.RecordLayout is not null)
+                throw RecordWhereError(recordMask, other);
+            if (target is NDMaskedRecords && data.dtype.RecordLayout is not null &&
+                (other is NDMaskedArray masked ? masked._data : other as NDArray)?.dtype.RecordLayout is not null)
+                throw new DTypePromotionError("invalid type promotion with structured datatype(s).");
             if (other is null || other.GetType() == typeof(object))
             {
                 data.__ipow__(other);

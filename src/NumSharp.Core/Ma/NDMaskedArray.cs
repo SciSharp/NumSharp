@@ -671,28 +671,28 @@ namespace NumSharp
         //    and return a mask-aware NDMaskedArray — matching NumPy, where `ma + nd`/`nd + ma` are MaskedArrays.
         /// <summary>Masked sum with an NDArray operand (mask = the masked operand's).</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDMaskedArray a, NDArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked sum with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDArray a, NDMaskedArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked difference with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDMaskedArray a, NDArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked difference with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDArray a, NDMaskedArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked product with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDMaskedArray a, NDArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked product with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDArray a, NDMaskedArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked division with an NDArray denominator.</summary>
         /// <param name="a">Numerator.</param><param name="b">Denominator NDArray.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDMaskedArray a, NDArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked division with an NDArray numerator.</summary>
         /// <param name="a">Numerator NDArray.</param><param name="b">Denominator masked array.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDArray a, NDMaskedArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked less-than with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&lt;b, masked bool.</returns>
         public static NDMaskedArray operator <(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
@@ -820,47 +820,47 @@ namespace NumSharp
         // ── Arithmetic operators — compose the np.ma.* binary ufuncs; masks propagate (OR). ──
         /// <summary>Masked element-wise sum (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDMaskedArray a, NDMaskedArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked sum with a scalar/array-like right operand.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDMaskedArray a, object b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked sum with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(object a, NDMaskedArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked element-wise difference.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDMaskedArray a, NDMaskedArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked difference with a scalar/array-like right operand.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDMaskedArray a, object b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked difference with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(object a, NDMaskedArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked element-wise product.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDMaskedArray a, NDMaskedArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked product with a scalar/array-like right operand.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDMaskedArray a, object b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked product with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(object a, NDMaskedArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked element-wise true division (unsafe divides are additionally masked).</summary>
         /// <param name="a">Numerator.</param><param name="b">Denominator.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDMaskedArray a, NDMaskedArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked division with a scalar/array-like denominator.</summary>
         /// <param name="a">Numerator masked array.</param><param name="b">Denominator scalar/array-like.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDMaskedArray a, object b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked division with a scalar/array-like numerator.</summary>
         /// <param name="a">Numerator scalar/array-like.</param><param name="b">Denominator masked array.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(object a, NDMaskedArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Element-wise negation, NumPy's <c>-x</c>: MaskedArray defines no <c>__neg__</c>, so ndarray's runs the
         /// plain <c>np.negative</c> and <c>__array_wrap__</c> wraps it (see <see cref="MaskedArrayModule.UfuncOperator(NDMaskedArray,Func{NDArray,NDArray})"/>):
         /// a masked slot holds the negated data (where <see cref="MaskedArrayModule.negative"/> writes the operand's data
         /// back), the mask is the operand's own mask object, and the fill value and hard mask carry over.</summary>
         /// <param name="a">Operand.</param><returns>-a, masked.</returns>
         /// <exception cref="TypeError">A bool or text operand (np.negative's refusal).</exception>
-        public static NDMaskedArray operator -(NDMaskedArray a) => np.ma.UfuncOperator(a, x => np.negative(x));
+        public static NDMaskedArray operator -(NDMaskedArray a) => a is NDMaskedRecords record ? record.__neg__() : np.ma.UfuncOperator(a, static x => np.negative(x));
 
         // ── Ordering operators — NumPy's MaskedArray._comparison (MaskedArrayModule.ComparisonOperator): the data is
         //    the plain comparison (no fill-back), the mask a COPY of the OR shrunk to nomask, the fill value cast to
@@ -2125,7 +2125,7 @@ namespace NumSharp
         /// <remarks>The new mask is a FIELD store, so it is detached from every ambient scope
         /// (<see cref="MaskedArrayModule.Own"/>): it must live as long as this array, not as long as whichever
         /// scope happened to be open when the first masking write arrived.</remarks>
-        private protected void EnsureMask()
+        internal void EnsureMask()
         {
             if (_mask is null)
                 // DIMENSIONS only, never _data.Shape: a strided/offset _data view carries strides + a
@@ -2507,74 +2507,74 @@ namespace NumSharp
         //    wrappers (fill-back of the left operand's data). ──
         /// <summary>Masked element-wise modulo (division-by-zero additionally masked).</summary>
         /// <param name="a">Numerator.</param><param name="b">Divisor.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with a scalar/array-like divisor.</summary>
         /// <param name="a">Numerator masked array.</param><param name="b">Divisor scalar/array-like.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with a scalar/array-like numerator.</summary>
         /// <param name="a">Numerator scalar/array-like.</param><param name="b">Divisor masked array.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with an NDArray divisor.</summary>
         /// <param name="a">Numerator.</param><param name="b">Divisor NDArray.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with an NDArray numerator.</summary>
         /// <param name="a">Numerator NDArray.</param><param name="b">Divisor masked array.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
 
         /// <summary>Masked bitwise AND (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right NDArray.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
 
         /// <summary>Masked bitwise OR (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right NDArray.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
 
         /// <summary>Masked bitwise XOR (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right NDArray.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
 
         /// <summary>Bitwise NOT / invert, NumPy's <c>~x</c>: ndarray's <c>__invert__</c> runs <c>np.bitwise_not</c> on the
         /// data and <c>__array_wrap__</c> wraps it (a masked slot holds the inverted data, the mask is the operand's own
         /// mask object, the fill value and hard mask carry over). NumPy has no <c>np.ma.invert</c> module function.</summary>
         /// <param name="a">Operand.</param><returns>~a, masked.</returns>
         /// <exception cref="TypeError">A float / complex / text operand (np.invert's refusal).</exception>
-        public static NDMaskedArray operator ~(NDMaskedArray a) => np.ma.Invert(a);
+        public static NDMaskedArray operator ~(NDMaskedArray a) => a is NDMaskedRecords record ? record.__invert__() : np.ma.Invert(a);
     }
 
     /// <summary>
@@ -4898,6 +4898,18 @@ namespace NumSharp
         /// the result's data and mask leave.</remarks>
         internal NDMaskedArray ComparisonOperator(ComparisonOp op, object left, object right)
         {
+            if (op is not (ComparisonOp.Equal or ComparisonOp.NotEqual))
+            {
+                if (left is NDMaskedRecords record)
+                    return RecordOrderingExpression(op, left, right, record, recordIsLeft: true);
+                if (right is NDMaskedRecords reflectedRecord)
+                    return RecordOrderingExpression(op, left, right, reflectedRecord, recordIsLeft: false);
+            }
+            return MaskedComparisonCore(op, left, right);
+        }
+
+        internal NDMaskedArray MaskedComparisonCore(ComparisonOp op, object left, object right)
+        {
             using var scope = NDScope.Open();
             var self = left as NDMaskedArray;
             object other = right;
@@ -5627,7 +5639,7 @@ namespace NumSharp
         /// <returns><paramref name="data"/> itself, or its strong-width conversion for a bare scalar (a 0-d temporary of
         ///     the caller's scope).</returns>
         /// <remarks>A text operand is never a bare number, and a text array stands as given.</remarks>
-        private static NDArray StrongBareScalar(object x, NDArray data)
+        internal static NDArray StrongBareScalar(object x, NDArray data)
             => BareScalarStrongDtype(x) is { } strong && data.typecode != NPTypeCode.String
                 ? data.astype(strong, copy: false)
                 : data;

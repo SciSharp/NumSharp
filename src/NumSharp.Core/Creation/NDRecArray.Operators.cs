@@ -110,7 +110,7 @@ namespace NumSharp
                 return WrapRecordResult(ApplyFastArrayPower(fast));
             }
             if (other is null || other.GetType() == typeof(object))
-                throw RecordObjectOperandError(operation, other is null ? "NoneType" : "object", reflected);
+                throw RecordObjectOperandError(dtype, operation, other is null ? "NoneType" : "object", reflected);
             NDArray operand = FromPythonOperand(other);
             NDArray left = reflected ? operand : this;
             NDArray right = reflected ? this : operand;
@@ -121,7 +121,7 @@ namespace NumSharp
             return WrapRecordResult(RunNumericOperator(operation, left, right, null));
         }
 
-        private TypeError RecordObjectOperandError(BinaryOp operation, string otherType, bool reflected)
+        internal static TypeError RecordObjectOperandError(DType dtype, BinaryOp operation, string otherType, bool reflected)
         {
             string ownType = dtype.kind switch
             {
@@ -196,21 +196,22 @@ namespace NumSharp
             return WrapRecordResult(result);
         }
 
-        internal static TypeError NoRecordBinaryLoop(BinaryOp operation, NDArray left, NDArray right)
+        internal static TypeError NoRecordBinaryLoop(BinaryOp operation, NDArray left, NDArray right,
+            bool leftRecord = false, bool rightRecord = false)
         {
             string name = DefaultEngine.UfuncName(operation);
             if (NDStringUfuncs.IsVString(left) || NDStringUfuncs.IsVString(right))
                 return new UFuncNoLoopError(name, 2, NDStringUfuncs.DispatchMeta(left), NDStringUfuncs.DispatchMeta(right), null);
             if (operation is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply)
-                return new UFuncNoLoopError(name, 2, OperatorDType(left), OperatorDType(right), null);
+                return new UFuncNoLoopError(name, 2, OperatorDType(left, leftRecord), OperatorDType(right, rightRecord), null);
             return NDStringUfuncs.NotSupportedForInputTypes(name);
         }
 
-        internal static object OperatorDType(NDArray array)
+        internal static object OperatorDType(NDArray array, bool record = false)
         {
             if (array is null)
                 return PyDescrPlaceholder.ObjectDescr;
-            if (array is NDRecArray && array.dtype.RecordLayout is { } layout)
+            if ((record || array is NDRecArray) && array.dtype.RecordLayout is { } layout)
                 return PyDescrPlaceholder.RecordDescr(layout);
             return array.WasPythonLiteral ? DTypePromotion.ResultType(array.Nep50Operand) : array.dtype;
         }

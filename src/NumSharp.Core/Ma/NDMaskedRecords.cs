@@ -50,7 +50,7 @@ namespace NumSharp
                 throw new IndexError("invalid index to scalar variable.");
             bool sameShape = _mask.Shape.dimensions.AsSpan().SequenceEqual(Shape.dimensions);
             NDArray mask = sameShape && prepared is { } maskKey ? GatherRecords(_mask, maskKey, selected) : _mask.__getitem__(index);
-            return MaskedArrayModule.Yield(scope, new NDMaskedRecords(data, mask));
+            return MaskedArrayModule.Yield(scope, new NDMaskedRecords(data, NDRecArray.WrapRecordResult(mask)));
         }
 
         /// <summary>Writes a field or a selection of records.</summary>
