@@ -132,7 +132,7 @@ namespace NumSharp
             }
         }
 
-        private static bool CanCastMaskLayout(DType source, DType target)
+        internal static bool CanCastMaskLayout(DType source, DType target)
         {
             // NumPy's void cast resolves named fields before it examines unnamed subarrays.
             StructuredDTypeLayout input = source.RecordLayout;

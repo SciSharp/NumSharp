@@ -92,6 +92,13 @@ namespace NumSharp
         ///     find the array subclasses and name them in the generated method dispatch.</summary>
         protected internal const string __name__ = "chararray";
 
+        /// <summary>Checks the receiver's dtype, independently of the template.</summary>
+        public override void __array_finalize__(object obj)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            Finalize(dtype);
+        }
+
         /// <summary>
         ///     NumPy's <c>chararray.__array_wrap__(arr)</c>: "we return a chararray if the result is a string dtype;
         ///     otherwise a plain ndarray" - a NEW chararray view of a text result (also of an operand or out= handed back,

@@ -19,9 +19,17 @@ namespace NumSharp
         {
         }
 
-        internal bool IsPlainVoidView { get; init; }
+        internal bool IsPlainVoidView { get; set; }
 
         protected internal override string ReprClassName => "recarray";
+
+        /// <summary>Uses record-array field and scalar semantics for a receiver with named fields.</summary>
+        public override void __array_finalize__(object obj)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (dtype.RecordLayout is not null)
+                IsPlainVoidView = false;
+        }
 
         /// <summary>View a field by its declared name or title.</summary>
         /// <exception cref="System.NotSupportedException">

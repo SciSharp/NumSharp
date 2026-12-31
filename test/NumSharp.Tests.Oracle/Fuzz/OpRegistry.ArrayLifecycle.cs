@@ -18,6 +18,8 @@ namespace NumSharp.Tests.Fuzz
                 using NDScope scope = NDScope.Open();
                 string owner = parameters["owner"].GetString();
                 string member = parameters["member"].GetString();
+                if (member == "__array_finalize__")
+                    return RunArrayFinalize(owner, parameters["scenario"].GetString(), path);
                 if (op == "array_metadata" && member == "flush")
                     return CheckMappingFlush(path, parameters["mode"].GetString());
                 object source = parameters.ContainsKey("masked_constant") ? (object)np.ma.masked :

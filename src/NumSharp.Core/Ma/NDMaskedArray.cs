@@ -2125,7 +2125,7 @@ namespace NumSharp
         /// <remarks>The new mask is a FIELD store, so it is detached from every ambient scope
         /// (<see cref="MaskedArrayModule.Own"/>): it must live as long as this array, not as long as whichever
         /// scope happened to be open when the first masking write arrived.</remarks>
-        private void EnsureMask()
+        private protected void EnsureMask()
         {
             if (_mask is null)
                 // DIMENSIONS only, never _data.Shape: a strided/offset _data view carries strides + a
@@ -2607,6 +2607,13 @@ namespace NumSharp
         public NDMaskedConstant() : base(MaskedArrayModule.Own(NDArray.Scalar(0.0d)), MaskedArrayModule.Own(NDArray.Scalar(true)))
         {
             _sharedmask = true;
+        }
+
+        /// <summary>Preserves the state of NumPy's shared masked constant during finalization.</summary>
+        public override void __array_finalize__(object obj)
+        {
+            if (!ReferenceEquals(this, np.ma.masked))
+                base.__array_finalize__(obj);
         }
 
         /// <summary>Renders as the bare token <c>masked</c>, as NumPy prints its singleton.</summary>

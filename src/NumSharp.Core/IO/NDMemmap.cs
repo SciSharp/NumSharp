@@ -8,10 +8,17 @@ namespace NumSharp
     /// <summary>A NumPy memmap backed by a file rather than an allocated array buffer.</summary>
     public sealed class NDMemmap : NDArray
     {
-        private readonly Mapping _mapping;
+        // The buffer's actual backing survives an explicit finalization that clears the Python-level metadata.
+        private readonly Mapping _backingMapping;
+        private Mapping _mapping;
 
-        internal NDMemmap(UnmanagedStorage storage, Mapping mapping) : base(storage)
+        internal NDMemmap(UnmanagedStorage storage, Mapping mapping) : this(storage, mapping, mapping)
         {
+        }
+
+        private NDMemmap(UnmanagedStorage storage, Mapping mapping, Mapping backingMapping) : base(storage)
+        {
+            _backingMapping = backingMapping;
             _mapping = mapping;
             MarkExplicitZeroDimArray();
         }
@@ -28,9 +35,17 @@ namespace NumSharp
         /// <summary>The root file mapping or the array whose memory this view shares.</summary>
         /// <remarks>For a root mapping, this exposes its identity token. Hold a live mapped array or view
         /// to keep the underlying mapping and buffer alive.</remarks>
-        public new object @base => (object)base.@base ?? _mapping;
+        public new object @base => (object)base.@base ?? _backingMapping;
 
         internal bool HasMapping => _mapping != null;
+
+        /// <summary>Inherits file metadata when this array may share memory with the mapped template.</summary>
+        [NDAnchored]
+        public override void __array_finalize__(object obj)
+        {
+            ThrowIfDisposed();
+            _mapping = obj is NDMemmap mapped && np.may_share_memory(this, mapped) ? mapped._mapping : null;
+        }
 
         /// <inheritdoc />
         protected internal override string ReprClassName => "memmap";
@@ -48,7 +63,7 @@ namespace NumSharp
         public void flush()
         {
             ThrowIfDisposed();
-            _mapping?.Flush();
+            (_backingMapping ?? _mapping)?.Flush();
         }
 
         /// <summary>Indexes the array. A nonempty view keeps its association with the same file mapping.</summary>
@@ -67,7 +82,8 @@ namespace NumSharp
             }
         }
 
-        internal NDMemmap WrapView(UnmanagedStorage storage) => new NDMemmap(storage, storage.Shape.size == 0 ? null : _mapping);
+        internal NDMemmap WrapView(UnmanagedStorage storage)
+            => new NDMemmap(storage, storage.Shape.size == 0 ? null : _mapping, _backingMapping);
 
         // Both the array and the buffer's external release callback share this state. Views and the callback
         // reference the same object, so flush and disposal need no independent reference counts.

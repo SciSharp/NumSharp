@@ -13,6 +13,21 @@ namespace NumSharp
         {
         }
 
+        /// <summary>Retains a masked template's mask and initializes a field mask for other templates.</summary>
+        public override void __array_finalize__(object obj)
+        {
+            using NDScope scope = NDScope.Open();
+            ObjectDisposedException.ThrowIf(_data.IsDisposed, this);
+            NDMaskedArray source = obj as NDMaskedArray;
+            ValidateFinalizeSource(source?._data ?? obj as NDArray, source);
+            _mask = source is null
+                ? MaskedArrayModule.Own(np.zeros(new Shape(Shape.dimensions, copy: false), NDRecordMask.MaskRecordType(dtype)))
+                : MaskedArrayModule.Own(source._mask?.view());
+            UpdateFinalizeAttributes(source);
+            if (_fill_value is not null && ReferenceEquals(_fill_value, source?._fill_value))
+                _fill_value = MaskedArrayModule.Own(_fill_value.view());
+        }
+
         /// <summary>Returns the first-axis length, or the number of fields for a scalar.</summary>
         public new long __len__() => ndim == 0 ? dtype.RecordLayout?.Ordered.Length ?? 0 : base.__len__();
 
@@ -22,14 +37,19 @@ namespace NumSharp
             using NDScope scope = NDScope.Open();
             if (index is string name && dtype.RecordLayout is { } fields && fields.Fields.TryGetValue(name, out _))
             {
+                if (_mask is null)
+                    throw new IndexError("invalid index to scalar variable.");
                 NDMaskedArray column = ReadColumn(name);
-                if (column.ndim == 0 && column._mask.dtype.RecordLayout is null && (bool)column._mask)
+                if (column.ndim == 0 && column._mask is { dtype.RecordLayout: null } && (bool)column._mask)
                     return np.ma.masked;
                 return MaskedArrayModule.Yield(scope, column);
             }
             NDArray.PreparedIndex? prepared = _data.PrepareRecordIndex(index, out Shape selected);
             NDArray data = prepared is { } key ? GatherRecords(_data, key, selected) : _data.__getitem__(index);
-            NDArray mask = prepared is { } maskKey ? GatherRecords(_mask, maskKey, selected) : _mask.__getitem__(index);
+            if (_mask is null)
+                throw new IndexError("invalid index to scalar variable.");
+            bool sameShape = _mask.Shape.dimensions.AsSpan().SequenceEqual(Shape.dimensions);
+            NDArray mask = sameShape && prepared is { } maskKey ? GatherRecords(_mask, maskKey, selected) : _mask.__getitem__(index);
             return MaskedArrayModule.Yield(scope, new NDMaskedRecords(data, mask));
         }
 
@@ -40,7 +60,6 @@ namespace NumSharp
             if (index is string name && dtype.RecordLayout is { } fields && fields.Fields.ContainsKey(name))
             {
                 (DType dataType, int dataOffset) = dtype.fields[name];
-                (DType maskType, int maskOffset) = _mask.dtype.fields[name];
                 object input = value is NDMaskedArray maskedValue ? maskedValue._data : value;
                 if (dataType.SubarrayLayout is not null)
                     _data.__setitem__(name, input);
@@ -57,6 +76,9 @@ namespace NumSharp
                     RecordFieldTransfer.CopyRecordFields(_data, dataType, dataOffset, incomingData, incomingData.dtype, 0,
                         matchNames: false, zeroMissing: false);
                 }
+                if (MaskForAssignment(value) is null)
+                    return;
+                (DType maskType, int maskOffset) = MaskField(name);
                 NDArray nextMask = np.ma.getmaskarray(value);
                 if (maskType.SubarrayLayout is not null)
                     _mask.__setitem__(name, nextMask);
@@ -89,9 +111,11 @@ namespace NumSharp
                     NDArray destination = _data.__getitem__(index);
                     RecordFieldTransfer.AssignRecordSelection(destination, PrepareRecordSource(destination, input));
                 }
-                if (indexAliasesData)
-                    prepared = _mask.PrepareRecordIndex(index, out selected, freeze: true, secondTarget: null, out _);
             }
+            if (MaskForAssignment(value) is null)
+                return;
+            if (!fullyMasked && indexAliasesData || !_mask.Shape.dimensions.AsSpan().SequenceEqual(Shape.dimensions))
+                prepared = _mask.PrepareRecordIndex(index, out selected, freeze: true, secondTarget: null, out _);
             NDArray incoming = fullyMasked ? NDArray.Scalar(true) : np.ma.getmaskarray(value);
             if (prepared is { } maskKey)
             {
@@ -104,6 +128,13 @@ namespace NumSharp
                 NDArray mask = _mask.__getitem__(index);
                 NDRecordMask.CopyMaskFields(mask, mask.dtype, 0, incoming, incoming.dtype, 0);
             }
+        }
+
+        private NDArray MaskForAssignment(object value)
+        {
+            if (value is NDMaskedArray { _mask: not null })
+                EnsureMask();
+            return _mask;
         }
 
         private static NDArray GatherRecords(NDArray source, NDArray.PreparedIndex index, Shape selection)
@@ -146,7 +177,6 @@ namespace NumSharp
         private NDMaskedArray ReadColumn(string name, bool forDisplay = false)
         {
             (DType dataType, int dataOffset) = dtype.fields[name];
-            (DType maskType, int maskOffset) = _mask.dtype.fields[name];
             NDArray values;
             if (forDisplay && dataType.SubarrayLayout is null && !CanViewColumn(dataType))
             {
@@ -157,11 +187,29 @@ namespace NumSharp
             }
             else
                 values = new NDArray(_data.Storage.GetFieldAliasDescr(dataType, dataOffset));
-            NDArray flags = new(_mask.Storage.GetFieldAliasDescr(maskType, maskOffset));
+            NDArray flags;
+            if (!forDisplay || _mask?.dtype.fields is not null)
+            {
+                (DType maskType, int maskOffset) = MaskField(name);
+                flags = new NDArray(_mask.Storage.GetFieldAliasDescr(maskType, maskOffset)).MarkExplicitZeroDimArray();
+            }
+            else
+                flags = _mask?.view();
             NDArray fill = _fill_value is null ? null : _fill_value[name];
-            NDMaskedArray column = new(values, flags.MarkExplicitZeroDimArray(), fill);
+            NDMaskedArray column = new(values, flags, fill);
             column._sharedmask = true;
             return column;
+        }
+
+        private (DType, int) MaskField(string name)
+        {
+            if (_mask.dtype.fields is not { } fields)
+                throw new IndexError(_mask.ndim == 0
+                    ? "invalid index to scalar variable."
+                    : "only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices");
+            if (!fields.TryGetValue(name, out (DType, int) field))
+                throw new ValueError($"no field of name {name}");
+            return field;
         }
 
         private bool CanViewColumn(DType type)
@@ -178,7 +226,7 @@ namespace NumSharp
         public NDMaskedRecords copy()
         {
             using NDScope scope = NDScope.Open();
-            NDMaskedRecords result = new(_data.copy(), _mask.copy());
+            NDMaskedRecords result = new(_data.copy(), _mask?.copy());
             return (NDMaskedRecords)MaskedArrayModule.Yield(scope, result);
         }
 
@@ -259,7 +307,7 @@ namespace NumSharp
         }
 
         private static string ColumnString(NDMaskedArray column)
-            => column.ndim == 0 && column._mask.dtype.RecordLayout is null && (bool)column._mask
+            => column.ndim == 0 && column._mask is { dtype.RecordLayout: null } && (bool)column._mask
                 ? "--" : column.ToString();
 
         private ReadOnlySpan<StructuredDTypeLayout.Field> DisplayFields()
