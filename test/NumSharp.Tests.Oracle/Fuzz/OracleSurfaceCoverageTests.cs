@@ -258,7 +258,7 @@ namespace NumSharp.Tests.Fuzz
                     {
                         "array_operator" => "member=\"",
                         "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation"
-                            or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" => "api=\"",
+                            or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch" => "api=\"",
                         _ => null,
                     };
                     if (key is null)
@@ -371,9 +371,8 @@ namespace NumSharp.Tests.Fuzz
             // (tofile's raw and text bytes, tolist's Python repr, setfield's window writes and refusals, to_device's
             // identity and refusals).
             // Python protocol: indexing rides the advanced-indexing oracle (#2); iteration order
-            // rides the iter tier (nditer/flatiter semantics); containment/hash are container
-            // tests (NDArray.Container).
-            "__getitem__", "__setitem__", "__iter__", "__contains__", "__hash__",
+            // rides the index tier; hashing is a container test (NDArray.Container).
+            "__getitem__", "__setitem__", "__hash__",
         };
 
         // NumSharp-only members with no NumPy 2.4.2 counterpart at all (itemset was REMOVED in

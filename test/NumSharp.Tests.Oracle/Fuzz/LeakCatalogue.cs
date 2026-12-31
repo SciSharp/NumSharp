@@ -974,6 +974,7 @@ namespace NumSharp.Tests.Fuzz
                 using NDMemmap mapped = np.lib.format.open_memmap(f.NpyPath, "r");
                 return mapped[":1"];
             });
+            E(l, "NDUFunc.Invoke", "default array dispatch", f => np.ufunc.Get("add").Invoke("__call__", [f.M, f.M]));
             E(l, "np.ufunc.add.reduce", "identity-free sum", f => np.ufunc.add.reduce(f.M, initial: null));
             E(l, "np.ufunc.multiply.reduce", "product from an explicit seed", f => np.ufunc.multiply.reduce(f.M, initial: 2));
             E(l, "np.ufunc.maximum.reduce", "maximum in an explicit loop dtype", f => np.ufunc.maximum.reduce(f.M, dtype: np.float32));

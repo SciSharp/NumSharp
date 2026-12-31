@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -71,6 +72,12 @@ namespace NumSharp
         public string __str__() => __repr__();
         public override string ToString() => __str__();
 
+        /// <summary>Invokes a ufunc method through NumPy's array override protocol.</summary>
+        /// <remarks>Use this entry point for override-aware reductions, outer products and in-place updates,
+        /// or when the operands and results are custom CLR types.</remarks>
+        public object Invoke(string method, object[] inputs, IReadOnlyDictionary<string, object> kwargs = null)
+            => NDUFuncDispatch.Invoke(this, method, inputs, kwargs);
+
         /// <summary>Calls the ufunc. The result is an NDArray or a pair of NDArrays for a two-output ufunc.</summary>
         /// <remarks>Elementwise calls use the same casting and output-order defaults as the corresponding np methods.
         /// Generalized ufuncs also accept the explicit casting and order supported by their np methods.</remarks>
@@ -95,6 +102,9 @@ namespace NumSharp
             if (nout == 2 && @out is not null)
                 throw new TypeError("'out' must be a tuple of arrays");
             @out ??= output1;
+            if (x1 is INDArrayUFunc || x2 is INDArrayUFunc || @out is INDArrayUFunc ||
+                output2 is INDArrayUFunc || where is INDArrayUFunc)
+                return CallOverride(x1, x2, (@out, output2), where, dtype, axes, axis, keepdims, casting, order);
             if (CallGeneralized is not null)
             {
                 if (where is not null)
@@ -124,7 +134,35 @@ namespace NumSharp
         public (NDArray, NDArray) __call__(NDArray x1, NDArray x2, (NDArray, NDArray) @out, NDArray where = null, DType dtype = null)
         {
             CheckInputs(x1, x2);
+            if (nout != 2)
+                throw new ValueError("The 'out' tuple must have exactly one entry per ufunc output");
+            if (x1 is INDArrayUFunc || x2 is INDArrayUFunc || @out.Item1 is INDArrayUFunc ||
+                @out.Item2 is INDArrayUFunc || where is INDArrayUFunc)
+                return ((NDArray, NDArray))CallOverride(x1, x2, @out, where, dtype);
             return CallPair(x1, x2, @out, where, dtype);
+        }
+
+        private object CallOverride(NDArray x1, NDArray x2, (NDArray First, NDArray Second) output, NDArray where,
+            DType dtype, int[][] axes = null, int? axis = null, bool? keepdims = null, string casting = "same_kind", char order = 'K')
+        {
+            Dictionary<string, object> keywords = new();
+            if (output.First is not null || output.Second is not null)
+                keywords["out"] = nout == 1 ? new object[] { output.First } : new object[] { output.First, output.Second };
+            if (where is not null)
+                keywords["where"] = where;
+            if (dtype is not null)
+                keywords["dtype"] = dtype;
+            if (axes is not null)
+                keywords["axes"] = axes;
+            if (axis.HasValue)
+                keywords["axis"] = axis.Value;
+            if (keepdims.HasValue)
+                keywords["keepdims"] = keepdims.Value;
+            if (casting != "same_kind")
+                keywords["casting"] = casting;
+            if (order != 'K')
+                keywords["order"] = order;
+            return Invoke("__call__", nin == 1 ? [x1] : [x1, x2], keywords);
         }
 
         public NDArray reduce(NDArray array, [Optional, DefaultParameterValue(0)] int axis,
@@ -180,23 +218,24 @@ namespace NumSharp
 
         public void at(NDArray a, object indices, [Optional] object b)
         {
+            CheckAt(!ReferenceEquals(b, Missing.Value));
+            if (nin == 1)
+                (AtUnaryRoute ?? throw MissingRoute(nameof(at)))(a, indices);
+            else
+                (AtBinaryRoute ?? throw MissingRoute(nameof(at)))(a, indices, b);
+        }
+
+        internal void CheckAt(bool hasSecond)
+        {
             if (signature is not null)
                 throw new TypeError($"{__name__}.at does not support ufunc with non-trivial signature: {__name__} has signature {signature}.");
             if (nout != 1)
                 throw new ValueError("Only single output ufuncs supported at this time");
 
-            bool omitted = ReferenceEquals(b, Missing.Value);
-            if (nin == 1)
-            {
-                if (!omitted)
-                    throw new ValueError("second operand provided when ufunc is unary");
-                (AtUnaryRoute ?? throw MissingRoute(nameof(at)))(a, indices);
-                return;
-            }
-
-            if (omitted)
+            if (nin == 1 && hasSecond)
+                throw new ValueError("second operand provided when ufunc is unary");
+            if (nin == 2 && !hasSecond)
                 throw new ValueError("second operand needed for ufunc");
-            (AtBinaryRoute ?? throw MissingRoute(nameof(at)))(a, indices, b);
         }
 
         public (DType, DType) resolve_dtypes((object, object) dtypes, object signature = null, string casting = "same_kind",
@@ -239,7 +278,7 @@ namespace NumSharp
         private TypeError CallArityError(int supplied) => new TypeError(string.Create(CultureInfo.InvariantCulture,
             $"{__name__}() takes from {nin} to {nargs} positional arguments but {supplied} {(supplied == 1 ? "was" : "were")} given"));
 
-        private void CheckReduction(string method)
+        internal void CheckReduction(string method)
         {
             if (signature is not null)
                 throw new RuntimeError("Reduction not defined on ufunc with signature");
@@ -249,7 +288,7 @@ namespace NumSharp
                 throw new ValueError($"{method} only supported for functions returning a single value");
         }
 
-        private void CheckOuter()
+        internal void CheckOuter()
         {
             if (signature is not null)
                 throw new TypeError("method outer is not allowed in ufunc with non-trivial signature");

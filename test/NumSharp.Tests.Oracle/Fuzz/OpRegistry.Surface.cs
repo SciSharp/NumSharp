@@ -655,6 +655,8 @@ namespace NumSharp.Tests.Fuzz
         {
             if (op == "ufunc_object")
                 return UFuncObjectText(p, ops);
+            if (op == "array_dispatch")
+                return ArrayDispatchText(p);
             if (op == "array_exchange")
                 return ApplyArrayExchange(p);
             if (op == "record_metadata")
