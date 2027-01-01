@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
+using NumSharp.Backends.Printing;
 
 namespace NumSharp
 {
@@ -51,6 +53,9 @@ namespace NumSharp
         /// </summary>
         public char kind { get; }
 
+        /// <summary>The integer kind and bit width that identify the machine limits.</summary>
+        public string key => string.Create(CultureInfo.InvariantCulture, $"{kind}{bits}");
+
         /// <summary>
         /// Create iinfo for the specified dtype — NumPy's <c>iinfo(int_type)</c> class call.
         /// </summary>
@@ -79,9 +84,8 @@ namespace NumSharp
             if (!IsIntegerType(typeCode))
                 throw new ValueError($"Invalid integer data type '{int_type.kind}'.");
 
-            // The class, not the lane: np.iinfo(np.intc).dtype is the intc descriptor ('i') on Windows, although its limits
-            // are int32's lane's (a lane-sharing class has no storage code of its own to rebuild it from).
-            this.dtype = int_type.Meta is LegacyBuiltinDTypeMeta builtin ? builtin.singleton : typeCode;
+            // An explicit byte order and a lane-sharing C integer class both survive np.iinfo(...).dtype.
+            this.dtype = int_type;
             (bits, min, max, maxUnsigned, kind) = GetTypeInfo(typeCode);
         }
 
@@ -98,12 +102,16 @@ namespace NumSharp
         /// </remarks>
         public override string ToString()
         {
-            string maxText = kind == 'u'
-                ? maxUnsigned.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : max.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            return "iinfo(min=" + min.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", max=" + maxText
+            return "iinfo(min=" + min.ToString(CultureInfo.InvariantCulture) + ", max=" + MaxText()
                    + ", dtype=" + dtype.name + ")";
         }
+
+        /// <summary>Returns NumPy's machine-parameter table for this integer format.</summary>
+        public string __str__() => string.Create(CultureInfo.InvariantCulture,
+            $"Machine parameters for {dtype}\n{MachineLimitsRepr.Divider}min = {min}\nmax = {MaxText()}\n{MachineLimitsRepr.Divider}");
+
+        private string MaxText() => kind == 'u' ? maxUnsigned.ToString(CultureInfo.InvariantCulture)
+            : max.ToString(CultureInfo.InvariantCulture);
 
         private static bool IsIntegerType(NPTypeCode typeCode)
         {

@@ -121,6 +121,12 @@ def main():
              descriptor="i4", count=None, masked_count=True, large_masked_count=True)
         case("dtype", member, "masked-constant", lambda: dtype_protocol(member, "i4", masked_constant=True),
              descriptor="i4", count=None, masked_constant=True)
+
+    for descriptor in ("float16", "float32", "float64", "complex64", "complex128", ">f4", "int32"):
+        case("finfo", "__str__", descriptor, lambda: str(np.finfo(descriptor)), descriptor=descriptor)
+    for descriptor in ("int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", ">i4", "float64"):
+        case("iinfo", "key", descriptor, lambda: np.iinfo(descriptor).key, descriptor=descriptor)
+        case("iinfo", "__str__", descriptor, lambda: str(np.iinfo(descriptor)), descriptor=descriptor)
     write_jsonl(Path(CORPUS) / "runtime_metadata.jsonl", CASES)
 
 

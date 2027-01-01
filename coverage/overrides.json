@@ -1,11 +1,10 @@
 {
   "schema_version": 1,
-  "aliases": {
-  },
+  "aliases": {},
   "support": {
     "numpy.ndarray.data": {
-      "status": "partial",
-      "notes": "Returns np.MemoryView, NumSharp's analog of the memoryview (tobytes, hex, shape, strides, format, readonly and the contiguity flags are gated by surface.jsonl); the Python buffer protocol itself (cast, release, slicing) has no C# counterpart."
+      "status": "declared",
+      "notes": "Returns a disposable zero-copy np.MemoryView with its own storage lease and captured layout. Direct NumPy replay covers flags, metadata, release, first-axis slices, native casts, read-only aliases, list conversion and iteration. CPython's memoryview object comparison and hashing protocols are outside this adapter."
     },
     "numpy.complex64": {
       "status": "partial",
@@ -25,7 +24,7 @@
     },
     "numpy.errstate": {
       "status": "partial",
-      "notes": "Returns an IDisposable C# scope. Reports arithmetic status for 16 configured real ufuncs, including divide, square, exp, logarithms and inverse trigonometric functions. Dtype transfer flags and other loops are pending."
+      "notes": "The C# factory eagerly returns an IDisposable scope. NDErrState provides the lazy enter and exit protocols and reusable synchronous delegate wrappers. Floating-point status coverage is shared with numpy.seterr."
     },
     "numpy.seterr": {
       "status": "partial",

@@ -88,6 +88,32 @@ namespace NumSharp.Tests.IO
 
         private static NDArray Arange(int n) => np.arange(n).astype(NPTypeCode.Int32);
 
+        [TestMethod]
+        public void PickleStateKeepsTheOriginalMappingUntilTheLastMappedViewCloses()
+        {
+            string path = Path.Combine(_dir, "pickle-state.bin");
+            using NDMemmap mapped = np.memmap(path, DType.Int32, mode: "w+", shape: new Shape(2));
+            mapped.SetAtIndex(99, 0);
+            using NDArray newValues = np.arange(3, dtype: DType.Int32);
+            using NDArrayPickleReduction reduction = newValues.__reduce__();
+            mapped.__setstate__(reduction.State);
+            Assert.AreEqual(path, mapped.filename);
+            Assert.IsNull(mapped.@base);
+            mapped.flush();
+            CollectionAssert.AreEqual(new[] { 0, 1, 2 }, mapped.ToArray<int>());
+            if (OperatingSystem.IsWindows())
+                Assert.IsFalse(CanOpenExclusively(path));
+
+            using NDMemmap child = (NDMemmap)mapped["::2"];
+            mapped.Dispose();
+            child.flush();
+            if (OperatingSystem.IsWindows())
+                Assert.IsFalse(CanOpenExclusively(path));
+            child.Dispose();
+            Assert.IsTrue(CanOpenExclusively(path));
+            Assert.AreEqual(99, BinaryPrimitives.ReadInt32LittleEndian(File.ReadAllBytes(path)));
+        }
+
         // ---- working modes ----------------------------------------------------------
 
         [TestMethod]

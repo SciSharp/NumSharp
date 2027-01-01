@@ -60,14 +60,16 @@ namespace NumSharp.Backends
             internal readonly Mode Invalid;
             internal readonly object Callback;
             internal readonly FloatingPointStatus Needed;
+            internal readonly Scope Scope;
 
-            internal State(Mode divide, Mode over, Mode under, Mode invalid, object callback)
+            internal State(Mode divide, Mode over, Mode under, Mode invalid, object callback, Scope scope = null)
             {
                 Divide = divide;
                 Overflow = over;
                 Underflow = under;
                 Invalid = invalid;
                 Callback = callback;
+                Scope = scope;
                 // A call handler receives the complete status word, even for ignored categories.
                 if (divide == Mode.Call || over == Mode.Call || under == Mode.Call || invalid == Mode.Call)
                     Needed = FloatingPointStatus.All;
@@ -150,7 +152,7 @@ namespace NumSharp.Backends
         internal static Dictionary<string, string> SetModes(string all, string divide, string over, string under, string invalid)
         {
             State previous = Effective;
-            Current.Set(WithModes(previous, all, divide, over, under, invalid, previous.Callback));
+            Current.Set(WithModes(previous, all, divide, over, under, invalid, previous.Callback, previous.Scope));
             return GetModes(previous);
         }
 
@@ -158,7 +160,7 @@ namespace NumSharp.Backends
         {
             ValidateCallback(callback);
             State previous = Effective;
-            Current.Set(new State(previous.Divide, previous.Overflow, previous.Underflow, previous.Invalid, callback));
+            Current.Set(new State(previous.Divide, previous.Overflow, previous.Underflow, previous.Invalid, callback, previous.Scope));
             return previous.Callback;
         }
 
@@ -180,24 +182,38 @@ namespace NumSharp.Backends
         internal static IDisposable IgnoreDomainErrors(bool all = false)
         {
             State state = Active;
-            return state is null ? null : new Scope(new State(Mode.Ignore, all ? Mode.Ignore : state.Overflow,
-                all ? Mode.Ignore : state.Underflow, Mode.Ignore, state.Callback));
+            if (state is null)
+                return null;
+            Scope scope = new Scope(state, null);
+            Current.Set(new State(Mode.Ignore, all ? Mode.Ignore : state.Overflow,
+                all ? Mode.Ignore : state.Underflow, Mode.Ignore, state.Callback, scope));
+            return scope;
         }
 
         internal static IDisposable Push(string all, string divide, string over, string under, string invalid,
-            bool replaceCallback, object callback)
+            bool replaceCallback, object callback, NDErrState owner = null)
         {
             if (replaceCallback)
                 ValidateCallback(callback);
-            State previous = Effective;
-            return new Scope(WithModes(previous, all, divide, over, under, invalid, replaceCallback ? callback : previous.Callback));
+            State previous = Active;
+            State state = previous ?? Default;
+            Scope scope = new Scope(previous, owner);
+            Current.Set(WithModes(state, all, divide, over, under, invalid, replaceCallback ? callback : state.Callback, scope));
+            return scope;
         }
 
-        private static State WithModes(State previous, string all, string divide, string over, string under, string invalid, object callback)
+        internal static bool TryExit(NDErrState owner)
+        {
+            Scope scope = Active?.Scope;
+            return scope is not null && ReferenceEquals(scope.Owner, owner) && scope.TryDispose();
+        }
+
+        private static State WithModes(State previous, string all, string divide, string over, string under, string invalid,
+            object callback, Scope scope)
         {
             Mode? common = ParseMode(all);
             return new State(ParseMode(divide) ?? common ?? previous.Divide, ParseMode(over) ?? common ?? previous.Overflow,
-                ParseMode(under) ?? common ?? previous.Underflow, ParseMode(invalid) ?? common ?? previous.Invalid, callback);
+                ParseMode(under) ?? common ?? previous.Underflow, ParseMode(invalid) ?? common ?? previous.Invalid, callback, scope);
         }
 
         private static void ValidateCallback(object callback)
@@ -229,26 +245,34 @@ namespace NumSharp.Backends
             _ => throw new ArgumentOutOfRangeException(nameof(mode))
         };
 
-        private sealed class Scope : IDisposable
+        internal sealed class Scope : IDisposable
         {
-            private readonly State _previous = Active;
+            private readonly State _previous;
             private readonly long _bufferSize = NDIterBufferManager.CurrentBufferSize;
-            private bool _disposed;
+            internal readonly NDErrState Owner;
 
-            internal Scope(State state) => Current.Set(state);
-
-            public void Dispose()
+            internal Scope(State previous, NDErrState owner)
             {
-                if (_disposed)
-                    return;
-                _disposed = true;
+                _previous = previous;
+                Owner = owner;
+            }
+
+            // A captured ExecutionContext has its own copy of Current. Restoring it there cannot consume
+            // the parent's scope, even though both flows hold a reference to the same scope object.
+            internal bool TryDispose()
+            {
+                if (!ReferenceEquals(Active?.Scope, this))
+                    return false;
                 if (_previous is null)
                     Current.Reset();
                 else
                     Current.Set(_previous);
                 if (NDIterBufferManager.CurrentBufferSize != _bufferSize)
                     NDIterBufferManager.CurrentBufferSize = _bufferSize;
+                return true;
             }
+
+            public void Dispose() => TryDispose();
         }
     }
 }

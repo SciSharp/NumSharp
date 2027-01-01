@@ -136,7 +136,7 @@ namespace NumSharp.Tests.Fuzz
                     return true;
                 case "ndarray.data":
                 {
-                    var mv = ops[0].data;
+                    using np.MemoryView mv = ops[0].data;
                     text = SurfStr(p, "attr") switch
                     {
                         "hex" => mv.hex(),
@@ -517,7 +517,7 @@ namespace NumSharp.Tests.Fuzz
         /// <summary>One memoryview attribute of <c>a.data</c> as the generator's <c>_memview_attr</c> records it.</summary>
         private static NDArray MemoryViewAttribute(NDArray a, string attr)
         {
-            var mv = a.data;
+            using np.MemoryView mv = a.data;
             return attr switch
             {
                 "tobytes" => np.array(mv.tobytes()),

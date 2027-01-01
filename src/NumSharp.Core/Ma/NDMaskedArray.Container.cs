@@ -12,7 +12,7 @@ namespace NumSharp
     public partial class NDMaskedArray : IDLPackProvider
     {
         private const ArrayFlags IndependentFlags = ArrayFlags.ALIGNED | ArrayFlags.WRITEABLE;
-        private readonly ArrayFlags _initialDataFlags;
+        private ArrayFlags _initialDataFlags;
         private NDArray _flagView;
 
         private NDArray FlagAwareData

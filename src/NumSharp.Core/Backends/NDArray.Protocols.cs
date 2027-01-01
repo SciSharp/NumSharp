@@ -11,17 +11,39 @@ namespace NumSharp
         public NDArray __array__(DType dtype = null, bool? copy = null)
         {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
-            bool sameType = dtype is null || UnmanagedStorage.SatisfiesRequest(this, dtype);
+            bool byteLayout = !this.dtype.isnative || dtype is { isnative: false };
+            bool sameType = dtype is null || (byteLayout ? dtype == this.dtype : UnmanagedStorage.SatisfiesRequest(this, dtype));
             if (copy == false && !sameType)
                 throw new ValueError(UnableToAvoidCopyText);
 
+            if (byteLayout && sameType && copy != true && dtype is not null && !ReferenceEquals(dtype, this.dtype))
+                return WrapStorageView(Storage.GetFieldAliasDescr(dtype, 0), subok: false).MarkExplicitZeroDimArray();
             if (sameType && copy != true && GetType() == typeof(NDArray) && !IsNumPyScalar)
                 return this;
 
             NDArray plain = GetType() == typeof(NDArray) ? this : WrapStorageView(Storage.Alias(), subok: false);
-            NDArray result = !sameType ? plain.astype(dtype, order: 'C') : copy == true ? plain.copy('C')
+            NDArray result = byteLayout && (!sameType || copy == true) ? plain.CopyArrayProtocolBytes(dtype ?? this.dtype)
+                : !sameType ? plain.astype(dtype, order: 'C') : copy == true ? plain.copy('C')
                 : ReferenceEquals(plain, this) ? WrapStorageView(Storage.Alias(), subok: false) : plain;
             return result.MarkExplicitZeroDimArray();
+        }
+
+        private NDArray CopyArrayProtocolBytes(DType descriptor)
+        {
+            NDArray result = ForOverwrite(descriptor, new Shape(Shape.dimensions, copy: false), TensorEngine);
+            try
+            {
+                // A newly allocated numeric buffer uses native-order strides until a descriptor needs bytes.
+                if (result.dtype != descriptor && !descriptor.isnative)
+                    result.Storage.SetByteOrderForCopy(descriptor);
+                UnmanagedStorage.CopyByteLayout(result.Storage, Storage, preserveDestinationPadding: false);
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
         }
 
         /// <summary>Wraps a result in this array's class, following the NumPy subclass hook.</summary>

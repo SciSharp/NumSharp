@@ -50,7 +50,7 @@ namespace NumSharp
         /// <summary>The underlying data buffer. Never null. Masked positions still hold a data value
         /// (whatever the producing op left there); that value is semantically hidden but observable via
         /// <see cref="data"/> for parity with NumPy.</summary>
-        private readonly NDArray _dataOwner;
+        private NDArray _dataOwner;
         internal NDArray _data => FlagAwareData;
 
         /// <summary>The boolean mask (True = masked/ignored), or <c>null</c> for NumPy's <c>nomask</c>
@@ -1424,20 +1424,23 @@ namespace NumSharp
             // NumPy's do. The target only feeds the write.
             using (target)
             {
-                // On a 0-d fill `[()] = ` is an ELEMENT assignment (PyArray_Pack of the target), which refuses an array with
-                // dimensions, even of size 1: bool takes a size-1 one by its truth, complex raises complex()'s TypeError and
-                // text a period-less text (probed 2.4.2). A stored N-d fill (the deprecated kind) is a broadcast copy instead.
-                if (stored.ndim == 0 && target.ndim > 0 && !(stored.typecode == NPTypeCode.Boolean && target.size == 1))
-                {
-                    if (stored.typecode == NPTypeCode.Complex)
-                        throw new TypeError("only 0-dimensional arrays can be converted to Python scalars");
-                    throw new ValueError(stored.typecode == NPTypeCode.String
-                        ? "setting an array element with a sequence"
-                        : "setting an array element with a sequence.");
-                }
-                np.copyto(stored, target, casting: "unsafe");
+                CopyFillValue(stored, target);
             }
             return stored;
+        }
+
+        private static void CopyFillValue(NDArray stored, NDArray target)
+        {
+            // A 0-d fill uses scalar assignment. An existing N-d fill uses a broadcast copy instead.
+            if (stored.ndim == 0 && target.ndim > 0 && !(stored.typecode == NPTypeCode.Boolean && target.size == 1))
+            {
+                if (stored.typecode == NPTypeCode.Complex)
+                    throw new TypeError("only 0-dimensional arrays can be converted to Python scalars");
+                throw new ValueError(stored.typecode == NPTypeCode.String
+                    ? "setting an array element with a sequence"
+                    : "setting an array element with a sequence.");
+            }
+            np.copyto(stored, target, casting: "unsafe");
         }
 
         // ── Instance shape/manipulation/selection — wire through to the np.ma.* module funcs (which apply

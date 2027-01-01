@@ -6,7 +6,7 @@ using NumSharp.Backends.Printing;
 namespace NumSharp
 {
     /// <summary>A scalar record that retains access to its array's fields.</summary>
-    public sealed class NDRecord : NDArray
+    public sealed partial class NDRecord : NDArray
     {
         internal NDRecord(UnmanagedStorage storage) : base(storage) => IsStructuredScalar = true;
 

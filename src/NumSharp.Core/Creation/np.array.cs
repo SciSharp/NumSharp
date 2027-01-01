@@ -57,8 +57,7 @@ namespace NumSharp
         ///     Create an array from a <see cref="MemoryView"/> (obtained from <see cref="NDArray.data"/>) —
         ///     the consumer round-trip of <c>ndarray.data</c>. Matches NumPy's <c>np.array(a.data)</c>,
         ///     which reads the buffer's shape/strides/dtype and (by default) COPIES, preserving the
-        ///     source's N-D shape and layout. Equivalent to <c>np.array(buffer.obj, copy)</c>; a copy is
-        ///     always writeable, even from a read-only (broadcast) source.
+        ///     exported shape and layout. A copy is always writeable, even from a read-only broadcast source.
         /// </summary>
         /// <param name="buffer">A <see cref="MemoryView"/> over an array.</param>
         /// <param name="copy">When <c>true</c> (default) the source storage is cloned; when <c>false</c> the storage is shared (alias).</param>
@@ -68,7 +67,7 @@ namespace NumSharp
         {
             if (buffer is null)
                 throw new ArgumentNullException(nameof(buffer));
-            return array(buffer.obj, copy);
+            return buffer.AsArray(dtype: null, order: null, copy, like: null, device: null);
         }
 
         /// <summary>

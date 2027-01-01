@@ -28,7 +28,7 @@ namespace NumSharp
         public static object seterrcall(object func) => FloatingPointErrors.SetCallback(func);
 
         /// <summary>Applies error modes until the returned scope is disposed. Use a <c>using</c> statement.</summary>
-        /// <remarks>Like <see cref="seterr"/>, this scope reports status from supported real ufunc loops.</remarks>
+        /// <remarks>Use <see cref="NDErrState"/> to create a lazy context or wrap a synchronous delegate.</remarks>
         public static IDisposable errstate(string all = null, string divide = null, string over = null,
             string under = null, string invalid = null)
             => FloatingPointErrors.Push(all, divide, over, under, invalid, replaceCallback: false, callback: null);

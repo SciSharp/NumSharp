@@ -165,9 +165,11 @@ namespace NumSharp.Backends.Unmanaged
 
                 case np.MemoryView view:
                     // A memoryview re-exports its array; CPython's memoryview raises BufferError for the contiguous request.
-                    if (!IsOneSegment(view.obj))
+                    if (!view.contiguous)
                         throw new BufferError("memoryview: underlying buffer is not contiguous");
-                    return FromNDArray(view.obj, !view.@readonly);
+                    UnmanagedStorage snapshot = view.Snapshot;
+                    return new NDBuffer((byte*)view.Pointer, view.nbytes, !view.@readonly,
+                        snapshot, snapshot.BufferOwner, vstringCells: null);
 
                 case IArraySlice slice:
                     // NumSharp's raw buffer: borrowed, writable, and the base is a byte view built over it in TakeRoot. A
@@ -324,8 +326,8 @@ namespace NumSharp.Backends.Unmanaged
             // StringDType array: its elements have no fixed-width bytes of their own).
             int itemSize = storage.ItemBytes;
             // The first element in memory order: a contiguous array's data starts at its offset, whatever the order.
-            byte* start = (byte*)storage.Address + nd.Shape.offset * itemSize;
-            return new NDBuffer(start, nd.size * itemSize, writable, storage._baseStorage ?? storage, storage.InternalArray, storage.VStringSlice);
+            byte* start = storage.DataAddress;
+            return new NDBuffer(start, nd.size * itemSize, writable, storage._baseStorage ?? storage, storage.BufferOwner, storage.VStringSlice);
         }
 
         /// <summary>Pins a <see cref="Memory{T}"/> of bytes as a writable buffer.</summary>

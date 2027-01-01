@@ -43,7 +43,7 @@ namespace NumSharp.Tests.Fuzz
                 {
                     if (masked is not null)
                         return LifecycleDescription(masked.data, source);
-                    np.MemoryView view = data.data;
+                    using np.MemoryView view = data.data;
                     return $"buffer:{PyRepr(view.shape)}:{PyRepr(view.strides)}:{PythonBool(view.@readonly)}:" +
                         Convert.ToHexString(view.tobytes()).ToLowerInvariant();
                 }

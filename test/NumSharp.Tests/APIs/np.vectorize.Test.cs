@@ -16,6 +16,35 @@ namespace NumSharp.Tests.APIs
     [TestClass]
     public class np_vectorize_Test
     {
+        [TestMethod]
+        public void ConfiguredCallsRejectDisposedWrappersBeforeRunningTheDelegate()
+        {
+            foreach (bool cache in new[] { false, true })
+            {
+                int calls = 0;
+                Func<int, int> one = x => { calls++; return x; };
+                Vectorized single = np.vectorize((Delegate)one);
+                single.cache = cache;
+                using NDArray disposed = np.array(new[] { 10, 20 });
+                using NDArray alias = disposed.reshape(2);
+                disposed.Dispose();
+                Assert.ThrowsException<ObjectDisposedException>(() => single.Call(disposed));
+                Assert.AreEqual(0, calls);
+                Assert.AreEqual(10, alias.GetAtIndex<int>(0));
+
+                Func<int, int, int> two = (x, y) => { calls++; return x + y; };
+                Vectorized held = np.vectorize((Delegate)two);
+                held.cache = cache;
+                held.excluded.Add(1);
+                using NDArray scalar = np.array(3);
+                using NDArray scalarAlias = scalar.reshape(1);
+                scalar.Dispose();
+                Assert.ThrowsException<ObjectDisposedException>(() => held.Call(alias, scalar));
+                Assert.AreEqual(0, calls);
+                Assert.AreEqual(3, scalarAlias.GetAtIndex<int>(0));
+            }
+        }
+
         // ---- element-wise mode (typed Func-returning overloads) ----
 
         /// <summary>The docstring example: myfunc(a,b)=a>b?a-b:a+b, vectorized over an array and a scalar → [3 4 1 2].</summary>

@@ -1,439 +1,490 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
-using System.Runtime.CompilerServices;
+using System.Threading;
+using NumSharp.Backends;
+using NumSharp.Backends.Unmanaged;
 
 namespace NumSharp
 {
+    /// <summary>CPython buffer request flags accepted by the NumPy buffer protocol.</summary>
+    [Flags]
+    public enum BufferFlags
+    {
+        Simple = 0,
+        Writable = 0x01,
+        Format = 0x04,
+        Dimensions = 0x08,
+        Strides = 0x18,
+        CContiguous = 0x38,
+        FortranContiguous = 0x58,
+        AnyContiguous = 0x98,
+        Indirect = 0x118,
+        FullReadOnly = 0x11c,
+        Full = 0x11d
+    }
+
     public static partial class np
     {
-        // There is deliberately NO `np.memoryview(a)` factory: `memoryview` is a Python builtin,
-        // not a member of NumPy's `np.*` namespace. NumPy exposes the buffer object ONLY through the
-        // `ndarray.data` attribute, so NumSharp mirrors that — a `MemoryView` is obtained solely from
-        // <see cref="NDArray.data"/>.
-
         /// <summary>
-        ///     The NumSharp analog of Python's <c>memoryview</c> — the buffer object returned by
-        ///     <see cref="NDArray.data"/>. It is a lightweight, zero-copy HANDLE onto an array's raw
-        ///     memory plus the layout metadata needed to interpret it (NumPy's <c>ndarray.data</c> is
-        ///     literally <c>memoryview(self)</c>).
-        ///
-        ///     <para>
-        ///     It owns no memory of its own: every member reads LIVE through the source array's
-        ///     <see cref="NDArray.Storage"/> and <see cref="NDArray.Shape"/>, so it stays valid while
-        ///     the source array (held as <see cref="obj"/>, keeping it alive exactly as NumPy's
-        ///     <c>memoryview.obj</c> does) is alive and not structurally mutated. The
-        ///     <see cref="Pointer"/> addresses the LOGICAL first element (<c>base + offset·itemsize</c>),
-        ///     matching NumPy's <c>a.data</c> / <c>PyArray_DATA</c> / <c>a.ctypes.data</c> /
-        ///     <c>a.__array_interface__['data'][0]</c> — for a sliced or reversed view this is the offset
-        ///     element, not the buffer base.
-        ///     </para>
-        ///
-        ///     <para>
-        ///     Surface (probed against NumPy 2.4.2's <c>memoryview</c>): <see cref="obj"/>,
-        ///     <see cref="nbytes"/>, <see cref="itemsize"/>, <see cref="ndim"/>, <see cref="@readonly"/>
-        ///     (true for broadcast / non-writeable views), <see cref="shape"/>, <see cref="strides"/>
-        ///     (in BYTES like NumPy's — NumSharp's own strides are in elements), <see cref="format"/>
-        ///     (the struct-module type code), <see cref="c_contiguous"/> / <see cref="f_contiguous"/> /
-        ///     <see cref="contiguous"/>, <see cref="Length"/> (NumPy's <c>len(mv)</c>),
-        ///     <see cref="tobytes(string)"/> / <see cref="hex()"/>, the raw <see cref="Pointer"/> /
-        ///     <see cref="Address"/>, and write-through scalar element access via
-        ///     <see cref="this[long[]]"/>.
-        ///     </para>
-        ///
-        ///     <para>
-        ///     Deliberately NOT modelled (documented boundaries, not gaps to close): partial-index
-        ///     sub-views (<c>mv[1]</c> on an N-D memoryview yields a sub-<c>memoryview</c> in Python —
-        ///     use the <see cref="NDArray"/> indexer for sub-arrays), <c>cast</c>, <c>tolist</c>,
-        ///     <c>release</c> / the context-manager protocol, and element iteration. NumSharp has no
-        ///     Python buffer protocol, so these Python-object conveniences have no counterpart; the
-        ///     buffer ESSENCE (pointer + metadata + write-through + <c>tobytes</c>) is what
-        ///     <c>ndarray.data</c> is for.
-        ///     </para>
+        /// A zero-copy export with a fixed element layout and an independent reference to the backing memory.
+        /// Dispose the view when finished. A pointer is valid while the view remains open.
         /// </summary>
-        /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.ndarray.data.html</remarks>
-        [NDBorrowed] // a window onto the caller's array (NumPy's memoryview): it never owns the buffer it exposes
-        public sealed unsafe class MemoryView
+        public sealed unsafe partial class MemoryView : IDisposable, IEnumerable<object>
         {
-            private readonly NDArray _arr;
+            private UnmanagedStorage _storage;
+            private NDArray _array;
+            private object _exporter;
+            private readonly BufferFlags _flags;
+            private readonly bool _scalarBytes;
+            private readonly bool _readonly;
+            private readonly string _format;
+            private readonly long _bytes;
+            private IArraySlice _lease;
 
-            /// <summary>
-            ///     Creates the buffer handle of <paramref name="a"/> (NumPy's <c>memoryview(a)</c>, through
-            ///     <see cref="NDArray.data"/>).
-            /// </summary>
-            /// <param name="a">The exporting array.</param>
-            /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
-            /// <exception cref="ValueError"><paramref name="a"/> is a NEP 55 <c>StringDType</c> array: NumPy's buffer export
-            ///     refuses a reference dtype (<c>cannot include dtype 'numpy.dtypes.StringDType' in a buffer</c>) — its cells
-            ///     hold arena offsets and heap pointers that only the array's own allocator can read.</exception>
-            internal MemoryView(NDArray a)
+            internal MemoryView(NDArray array, object exporter, long flags, bool scalar)
             {
-                _arr = a ?? throw new ArgumentNullException(nameof(a));
-                if (a.Storage.IsVString)
-                    throw new ValueError("cannot include dtype 'numpy.dtypes.StringDType' in a buffer");
+                ArgumentNullException.ThrowIfNull(array);
+                ObjectDisposedException.ThrowIf(array.IsDisposed, array);
+                if (flags < int.MinValue || flags > int.MaxValue)
+                    throw new OverflowError("buffer flags out of range");
+
+                _flags = (BufferFlags)flags;
+                UnmanagedStorage snapshot = array.Storage.Alias();
+                DType dtype = snapshot.Descr;
+                Shape shape = snapshot.Shape;
+                bool byteString = scalar && dtype.kind == 'S';
+                _scalarBytes = byteString || (scalar && dtype.kind is 'M' or 'm');
+                _readonly = scalar || !shape.IsWriteable;
+                if (!scalar)
+                {
+                    if (Has(BufferFlags.CContiguous) && !shape.IsContiguous)
+                        throw new ValueError("ndarray is not C-contiguous");
+                    if (Has(BufferFlags.FortranContiguous) && !shape.IsFContiguous)
+                        throw new ValueError("ndarray is not Fortran contiguous");
+                    if (Has(BufferFlags.AnyContiguous) && !shape.IsContiguous && !shape.IsFContiguous)
+                        throw new ValueError("ndarray is not contiguous");
+                    if (!Has(BufferFlags.Strides) && !shape.IsContiguous)
+                        throw new ValueError("ndarray is not C-contiguous");
+                }
+                if (Has(BufferFlags.Writable) && _readonly)
+                {
+                    if (scalar)
+                        throw new BufferError(byteString ? "Object is not writable." : "scalar buffer is readonly");
+                    throw new ValueError("buffer source array is read-only");
+                }
+
+                // Reference-backed cells have no independent interpretation as a byte buffer.
+                if (dtype.Meta.HasReferences)
+                    throw new ValueError($"cannot include dtype '{dtype.Meta.FullName}' in a buffer");
+                _bytes = checked(shape.size * dtype.itemsize);
+                _format = !_scalarBytes && Has(BufferFlags.Format) ? BufferFormat.Describe(snapshot, scalar) : "B";
+
+                _array = array;
+                _exporter = exporter;
+                _storage = snapshot;
+                IArraySlice owner = snapshot.BufferOwner;
+                if (owner is null || !owner.TryAddRef())
+                    throw new ObjectDisposedException(nameof(array));
+                _lease = owner;
             }
 
-            /// <summary>
-            ///     The underlying array this view exposes (NumPy's <c>memoryview.obj</c>). Holding a
-            ///     <see cref="MemoryView"/> keeps this array reachable, mirroring how a Python
-            ///     <c>memoryview</c> keeps its exporter alive.
-            /// </summary>
-            public NDArray obj => _arr;
+            ~MemoryView() => Interlocked.Exchange(ref _lease, null)?.Abandon();
 
-            /// <summary>Size of one element in bytes (NumPy's <c>memoryview.itemsize</c>).</summary>
-            public int itemsize => _arr.dtypesize;
+            /// <summary>The array backing this view, kept for source compatibility with existing buffer clients.</summary>
+            public NDArray obj
+            {
+                get
+                {
+                    EnsureOpen();
+                    return _array;
+                }
+            }
 
-            /// <summary>Number of dimensions (NumPy's <c>memoryview.ndim</c>); <c>0</c> for a scalar array.</summary>
-            public int ndim => _arr.Shape.NDim;
+            /// <summary>The original exported object, including a masked array when its data are exported.</summary>
+            public object Exporter
+            {
+                get
+                {
+                    EnsureOpen();
+                    return _exporter;
+                }
+            }
 
-            /// <summary>
-            ///     Total LOGICAL byte count = <c>product(shape)·itemsize</c> (NumPy's
-            ///     <c>memoryview.nbytes</c>). A broadcast view reports its logical size, a 0-d array one
-            ///     itemsize, an empty array <c>0</c>.
-            /// </summary>
-            public long nbytes => _arr.Shape.Size * (long)_arr.dtypesize;
+            /// <summary>Size of each exported element in bytes.</summary>
+            public int itemsize => _scalarBytes ? EnsureOpenAndReturn(1) : Snapshot.Descr.itemsize;
 
-            /// <summary>
-            ///     <c>true</c> when the underlying memory may not be written (NumPy's
-            ///     <c>memoryview.readonly</c>) — set for broadcast views, which NumSharp (like NumPy)
-            ///     marks non-writeable. Named to match NumPy; because <c>readonly</c> is a C# keyword,
-            ///     access it as <c>mv.@readonly</c>.
-            /// </summary>
-            public bool @readonly => _arr is NDRecord || !_arr.Shape.IsWriteable;
+            /// <summary>Number of dimensions advertised by this request.</summary>
+            public int ndim => _scalarBytes ? EnsureOpenAndReturn(1) : Has(BufferFlags.Dimensions) ? Snapshot.Shape.NDim : EnsureOpenAndReturn(0);
 
-            /// <summary>The array's shape (NumPy's <c>memoryview.shape</c>). A fresh array per read.</summary>
+            /// <summary>Total logical bytes exported, including repeated elements in a broadcast view.</summary>
+            public long nbytes
+            {
+                get
+                {
+                    EnsureOpen();
+                    return _bytes;
+                }
+            }
+
+            /// <summary>Whether the export permits writes.</summary>
+            public bool @readonly
+            {
+                get
+                {
+                    EnsureOpen();
+                    return _readonly;
+                }
+            }
+
+            /// <summary>A copy of the exported dimensions.</summary>
             public long[] shape
             {
                 get
                 {
-                    var dims = _arr.Shape.dimensions;
-                    var ret = new long[dims.Length];
-                    Array.Copy(dims, ret, dims.Length);
-                    return ret;
+                    int rank = ndim;
+                    if (_scalarBytes)
+                        return [_bytes];
+                    return rank == 0 ? Array.Empty<long>() : (long[])_storage.Shape.dimensions.Clone();
                 }
             }
 
-            /// <summary>
-            ///     Strides in BYTES (NumPy's <c>memoryview.strides</c>), as NumPy's buffer export writes them
-            ///     (<c>_buffer_info_new</c> in <c>buffer.c</c>): a C-contiguous array reports the C strides of its
-            ///     shape, an F-contiguous one (not also C) the F strides of its shape, any other array its own
-            ///     strides scaled from NumSharp's elements to bytes. A fresh array per read.
-            /// </summary>
-            /// <remarks>
-            ///     The recomputation is what callers see on two kinds of array, where the memoryview's strides are
-            ///     NOT the array's <c>strides</c>: a zero-size array NumPy allocated (all-zero strides, while
-            ///     <c>np.empty((0, 3)).data.strides</c> is <c>(24, 8)</c> and <c>np.zeros((2, 0, 3)).data.strides</c>
-            ///     <c>(0, 24, 8)</c>: the zero extents are multiplied in) and a contiguous array whose extent-1 axis
-            ///     carries an arbitrary stride (contiguity ignores it; the export reports the canonical one). An
-            ///     empty F array is also C-contiguous, so it reports C strides, as NumPy's <c>memoryview(a)</c>
-            ///     request (<c>PyBUF_FULL_RO</c>, no <c>PyBUF_F_CONTIGUOUS</c>) does. A broadcast axis keeps its
-            ///     <c>0</c> stride and a reversed view its negative stride (neither array is contiguous).
-            /// </remarks>
+            /// <summary>Exported strides in bytes.</summary>
             public long[] strides
             {
                 get
                 {
-                    var dims = _arr.Shape.dimensions;
-                    var st = _arr.Shape.strides;
-                    long isz = _arr.dtypesize;
-                    var ret = new long[st.Length];
-                    if (_arr.Shape.IsContiguous)
+                    int rank = ndim;
+                    if (rank == 0)
+                        return Array.Empty<long>();
+                    if (_scalarBytes)
+                        return [1];
+                    if (_projectedStrides is not null)
+                        return (long[])_projectedStrides.Clone();
+
+                    Shape layout = _storage.Shape;
+                    long[] result = new long[rank];
+                    long stride = _storage.ItemBytes;
+                    if (layout.IsContiguous && !(Has(BufferFlags.FortranContiguous) && layout.IsFContiguous))
                     {
-                        // NumPy's first branch: the C strides of the shape, innermost first, each extent
-                        // multiplied in (a zero extent zeroes every stride outside it).
-                        long sd = isz;
-                        for (int i = ret.Length - 1; i >= 0; i--)
+                        for (int axis = rank - 1; axis >= 0; axis--)
                         {
-                            ret[i] = sd;
-                            sd *= dims[i];
+                            result[axis] = stride;
+                            stride = unchecked(stride * layout.dimensions[axis]);
                         }
                     }
-                    else if (_arr.Shape.IsFContiguous)
+                    else if (layout.IsFContiguous)
                     {
-                        // The F twin, outermost first: reached only by an array that is F- and not C-contiguous.
-                        long sd = isz;
-                        for (int i = 0; i < ret.Length; i++)
+                        for (int axis = 0; axis < rank; axis++)
                         {
-                            ret[i] = sd;
-                            sd *= dims[i];
+                            result[axis] = stride;
+                            stride = unchecked(stride * layout.dimensions[axis]);
                         }
                     }
                     else
                     {
-                        int unit = _arr.Storage.StrideUnit;
-                        for (int i = 0; i < st.Length; i++)
-                            ret[i] = st[i] * unit;
+                        int unit = _storage.StrideUnit;
+                        for (int axis = 0; axis < rank; axis++)
+                            result[axis] = layout.strides[axis] * unit;
                     }
-
-                    return ret;
+                    return result;
                 }
             }
 
-            /// <summary>
-            ///     The struct-module type code describing one element (NumPy's <c>memoryview.format</c>),
-            ///     e.g. <c>"d"</c> for float64, <c>"?"</c> for bool, <c>"Zd"</c> for complex128. The integer codes are
-            ///     platform-dependent exactly as NumPy's are, because they are the C type each dtype is on the host:
-            ///     int32 is <c>'l'</c> (the C <c>long</c>) on Windows and <c>'i'</c> on LP64, int64 is <c>'q'</c> on
-            ///     Windows and <c>'l'</c> on LP64; NumPy's C-type classes keep their own codes (<c>np.intc</c>
-            ///     <c>'i'</c>, <c>np.longlong</c> <c>'q'</c>, <c>np.longdouble</c> <c>'g'</c>, <c>np.clongdouble</c>
-            ///     <c>"Zg"</c>). The two NumSharp-only dtypes that have NO NumPy analog carry a documented
-            ///     NumSharp-specific code: <see cref="NPTypeCode.Char"/> (2-byte UTF-16) → <c>"u"</c>,
-            ///     <see cref="NPTypeCode.Decimal"/> (opaque 16-byte item) → <c>"16s"</c>. A fixed-width string array
-            ///     reports NumPy's character-count codes: <c>"3w"</c> for <c>&lt;U3</c> (three UCS-4 code points) and
-            ///     <c>"2s"</c> for <c>|S2</c> (two bytes) — the struct codes NumPy's <c>buffer.c</c> emits.
-            /// </summary>
+            /// <summary>The PEP 3118 format of the export, or B when a format was not requested.</summary>
             public string format
             {
                 get
                 {
-                    DType dtype = _arr.dtype;
-                    string code = _arr.typecode == NPTypeCode.String ? StringFormatCode(dtype) : FormatCode(dtype);
-                    if (!_arr.Storage.UsesByteStrides || dtype.itemsize <= 1)
-                        return code;
-                    if (!dtype.isnative)
-                        return dtype.byteorder + code;
-                    return _arr.Storage.IsDataAligned ? code : "=" + code;
+                    EnsureOpen();
+                    return _format;
                 }
             }
 
-            /// <summary><c>true</c> if the array is C-contiguous (NumPy's <c>memoryview.c_contiguous</c>).</summary>
-            public bool c_contiguous => _arr.Shape.IsContiguous;
+            /// <summary>Whether this export has a C-contiguous layout.</summary>
+            public bool c_contiguous => IsContiguous(fortran: false);
 
-            /// <summary><c>true</c> if the array is Fortran-contiguous (NumPy's <c>memoryview.f_contiguous</c>).</summary>
-            public bool f_contiguous => _arr.Shape.IsFContiguous;
+            /// <summary>Whether this export has a Fortran-contiguous layout.</summary>
+            public bool f_contiguous => IsContiguous(fortran: true);
 
-            /// <summary>
-            ///     <c>true</c> if the array is contiguous in EITHER C or Fortran order (NumPy's
-            ///     <c>memoryview.contiguous</c> ≡ <c>PyBuffer_IsContiguous(view, 'A')</c>).
-            /// </summary>
-            public bool contiguous => _arr.Shape.IsContiguous || _arr.Shape.IsFContiguous;
+            /// <summary>Whether this export has either contiguous layout.</summary>
+            public bool contiguous => c_contiguous || f_contiguous;
 
-            /// <summary>
-            ///     Raw pointer to the LOGICAL first byte of the array's data
-            ///     (<c>Storage.Address + offset·itemsize</c>) — the C-level analog of NumPy's
-            ///     <c>a.data</c> pointer / <c>PyArray_DATA(self)</c>. Reads and writes through it hit the
-            ///     underlying buffer directly (subject to <see cref="@readonly"/>).
-            /// </summary>
-            public void* Pointer => _arr.Storage.DataAddress;
+            private bool IsContiguous(bool fortran)
+            {
+                int rank = ndim;
+                if (rank == 0 || _scalarBytes)
+                    return true;
+                Shape layout = _storage.Shape;
+                if (rank == 1 && _projectedStrides is not null)
+                    return layout.size == 1 || _projectedStrides[0] == itemsize;
+                return fortran ? layout.IsFContiguous : layout.IsContiguous;
+            }
 
-            /// <summary>
-            ///     <see cref="Pointer"/> as an <see cref="IntPtr"/> — equal to NumPy's
-            ///     <c>a.ctypes.data</c> / <c>a.__array_interface__['data'][0]</c>. Convenient for P/Invoke
-            ///     and native interop.
-            /// </summary>
+            /// <summary>Pointer to the first logical element of the exported buffer.</summary>
+            public void* Pointer => Snapshot.DataAddress;
+
+            /// <summary>Address of the first logical element of the exported buffer.</summary>
             public IntPtr Address => (IntPtr)Pointer;
 
-            /// <summary>
-            ///     The size of the FIRST dimension (NumPy's <c>len(memoryview)</c>). Throws for a 0-d
-            ///     array, matching NumPy's <c>TypeError: len() of unsized object</c>.
-            /// </summary>
+            /// <summary>First dimension of the export.</summary>
             public long Length => ndim == 0
-                ? throw new InvalidOperationException("len() of unsized object")
-                : _arr.Shape.dimensions[0];
+                ? throw new TypeError("0-dim memory has no length")
+                : _scalarBytes ? _bytes : _storage.Shape.dimensions[0];
 
-            /// <summary>
-            ///     Write-through scalar element access (NumPy's <c>memoryview</c> full-index element get/set).
-            ///     Supply exactly one index per dimension (a 0-d array takes a length-0 index array);
-            ///     negative indices count from the end. Reads/writes go through the array's stride-aware
-            ///     accessors, so they honour any layout and write THROUGH to the base — a strided /
-            ///     transposed / reversed / offset view included. Partial indexing (fewer indices than
-            ///     <see cref="ndim"/>, which yields a sub-<c>memoryview</c> in Python) is not modelled;
-            ///     use the <see cref="NDArray"/> indexer for sub-arrays.
-            /// </summary>
-            /// <param name="indices">One index per dimension (length must equal <see cref="ndim"/>).</param>
-            /// <exception cref="ArgumentException">If <paramref name="indices"/>'s length does not equal <see cref="ndim"/>.</exception>
-            /// <exception cref="IndexOutOfRangeException">If any (normalized) index is out of bounds.</exception>
-            /// <exception cref="InvalidOperationException">On set, if this view is <see cref="@readonly"/>.</exception>
+            /// <summary>Reads or writes a single element through the captured layout.</summary>
+            /// <remarks>Complex scalar stores through a real format project the real component. Python also emits ComplexWarning.</remarks>
             public object this[params long[] indices]
             {
-                get => _arr.GetValue(ResolveCoords(indices));
+                get
+                {
+                    if (IsByteExport)
+                        return ReadByte(indices);
+                    if (NativeFormatCode(_format) == 'c')
+                        return new byte[] { ReadByte(indices) };
+                    ValidateElementFormat();
+                    object value = _storage.GetValue(ResolveCoords(indices));
+                    GC.KeepAlive(this);
+                    return value;
+                }
                 set
                 {
                     if (@readonly)
                         throw new InvalidOperationException("cannot modify read-only memory");
-                    _arr.SetValue(CoerceToDtype(value), ResolveCoords(indices));
+                    char code = NativeFormatCode(_format);
+                    if (IsByteExport)
+                        WriteByte(ResolveCoords(indices), BufferValue.Byte(value));
+                    else if (code == 'c')
+                    {
+                        long[] coordinates = ResolveCoords(indices);
+                        if (value is not byte[] bytes)
+                            throw new TypeError("memoryview: invalid type for format 'c'");
+                        if (bytes.Length != 1)
+                            throw new ValueError("memoryview: invalid value for format 'c'");
+                        WriteByte(coordinates, bytes[0]);
+                    }
+                    else
+                    {
+                        ValidateElementFormat();
+                        long[] coordinates = ResolveCoords(indices);
+                        _storage.SetValue(BufferValue.Convert(value, _storage.Descr, code), coordinates);
+                        GC.KeepAlive(this);
+                    }
                 }
             }
 
-            // The array's per-index setter demands the boxed value's CLR type match the dtype EXACTLY, so
-            // (like NumPy's memoryview, which casts an assigned value to the buffer's format) coerce first.
-            // A same-typed value passes straight through; anything else rides a 1-element astype — the same
-            // scalar-cast path NumSharp uses everywhere, so it covers all 15 dtypes (Half/Complex/Decimal
-            // included). NOTE: astype WRAPS an out-of-range integer (NumSharp's strong-cast rule) where
-            // NumPy's memoryview raises; assign through NDArray.flatiter for the weak-scalar bounds check.
-            private object CoerceToDtype(object value)
+            private bool IsByteExport => !Has(BufferFlags.Format) || _scalarBytes;
+
+            private byte ReadByte(long[] indices)
             {
-                if (value is null)
-                    throw new ArgumentNullException(nameof(value));
-                if (value.GetType() == _arr.dtype)
-                    return value;
-                using var src = new NDArray(value.GetType(), 1);
-                src.SetAtIndex(value, 0);
-                using var cast = src.astype(_arr.dtype);
-                return cast.GetAtIndex(0);
+                byte value = *ByteElement(ResolveCoords(indices));
+                GC.KeepAlive(this);
+                return value;
             }
 
-            // Validate arity, normalize negatives, and bounds-check — mirrors memoryview's IndexError contract.
+            private void WriteByte(long[] coords, byte value)
+            {
+                *ByteElement(coords) = value;
+                GC.KeepAlive(this);
+            }
+
+            private void ValidateElementFormat()
+            {
+                EnsureOpen();
+                char code = NativeFormatCode(_format);
+                if (code == '\0')
+                    throw new NotImplementedError($"memoryview: unsupported format {_format}");
+                if (code is not ('b' or 'B' or 'h' or 'H' or 'i' or 'I' or 'l' or 'L' or 'q' or 'Q'
+                    or 'n' or 'N' or 'P' or '?' or 'e' or 'f' or 'd'))
+                    throw new NotImplementedError($"memoryview: format {_format} not supported");
+            }
+
             private long[] ResolveCoords(long[] indices)
             {
-                indices ??= Array.Empty<long>();
-                int nd = ndim;
-                if (indices.Length != nd)
-                    throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"cannot index {nd}-dimensional memory with {indices.Length} indices"));
-
-                var dims = _arr.Shape.dimensions;
-                var coords = new long[nd];
-                for (int i = 0; i < nd; i++)
+                int rank = ndim;
+                int count = indices?.Length ?? 0;
+                if (rank > 1 && count == 1)
+                    throw new NotImplementedError("multi-dimensional sub-views are not implemented");
+                if (count != rank)
+                    throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"cannot index {rank}-dimensional memory with {count} indices"));
+                if (rank == 0)
+                    return Array.Empty<long>();
+                long[] coords = new long[rank];
+                for (int axis = 0; axis < rank; axis++)
                 {
-                    long ix = indices[i];
-                    long dim = dims[i];
-                    if (ix < 0)
-                        ix += dim;
-                    if (ix < 0 || ix >= dim)
-                        throw new IndexOutOfRangeException(string.Create(CultureInfo.InvariantCulture, $"index out of bounds on dimension {i + 1}"));
-                    coords[i] = ix;
+                    long dim = _scalarBytes ? _bytes : _storage.Shape.dimensions[axis];
+                    long index = indices[axis];
+                    if (index < 0)
+                        index += dim;
+                    if ((ulong)index >= (ulong)dim)
+                        throw new IndexOutOfRangeException(string.Create(CultureInfo.InvariantCulture, $"index out of bounds on dimension {axis + 1}"));
+                    coords[axis] = index;
                 }
                 return coords;
             }
 
-            /// <summary>
-            ///     Copies the array's elements into a fresh <c>byte[]</c> in the requested logical order
-            ///     (NumPy's <c>memoryview.tobytes(order='C')</c>): <c>'C'</c> row-major (default),
-            ///     <c>'F'</c> column-major, <c>'A'</c> = the physical order if the array is already
-            ///     contiguous (Fortran order when Fortran-contiguous, else C). Follows strides, so a
-            ///     strided / reversed / transposed view is materialized in logical order — matching
-            ///     <c>bytes(a.data)</c>.
-            /// </summary>
-            /// <param name="order"><c>"C"</c> (default), <c>"F"</c>, or <c>"A"</c>, upper case only; <c>null</c> is Python's
-            ///     <c>None</c>, which means <c>"C"</c>.</param>
-            /// <exception cref="ValueError">If <paramref name="order"/> is anything else (CPython's
-            ///     <c>memory_tobytes</c> text: <c>order must be 'C', 'F' or 'A'</c>).</exception>
-            /// <exception cref="NotSupportedException">If the byte count exceeds <see cref="int.MaxValue"/> (a <c>byte[]</c> limit, not a format one).</exception>
+            private byte* ByteElement(long[] coords)
+            {
+                if (_bytes == 0)
+                    throw new IndexOutOfRangeException("index out of bounds on dimension 1");
+                byte* pointer = _storage.DataAddress;
+                if (_scalarBytes)
+                    return pointer + coords[0];
+                Shape layout = _storage.Shape;
+                int unit = _storage.StrideUnit;
+                for (int axis = 0; axis < coords.Length; axis++)
+                    pointer += coords[axis] * layout.strides[axis] * unit;
+                return pointer;
+            }
+
+            /// <summary>Copies the logical byte stream in C, Fortran, or physical (A) order.</summary>
             public byte[] tobytes(string order = "C")
             {
-                char o = ResolveOrder(order);
-                long total = nbytes;
-                if (total > int.MaxValue)
-                    throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"tobytes(): result of {total} bytes exceeds the maximum byte[] length ({int.MaxValue})."));
-
-                var ret = new byte[total];
-                if (total == 0)
-                    return ret;
-
-                // 'A' means: keep the physical layout if already contiguous, else fall back to C-order.
-                char effective = o == 'A' ? (f_contiguous && !c_contiguous ? 'F' : 'C') : o;
-
-                // Read the bytes contiguously off an array whose buffer, from its logical start, already
-                // holds the elements in `effective` order. If we're already contiguous in that order,
-                // read directly off Pointer; otherwise materialize a contiguous copy through the existing
-                // copy machinery (which drives NDIter / the IL copy kernels internally).
-                bool alreadyOrdered = (effective == 'C' && c_contiguous) || (effective == 'F' && f_contiguous);
-                // The copy is this call's own: disposed after it was read, which also keeps it from being collected while its
-                // bytes are copied (nothing else refers to it once its address is taken).
-                using NDArray ordered = alreadyOrdered ? null : _arr.copy(effective);
-                NDArray src = ordered ?? _arr;
-                byte* p = (byte*)src.Storage.Address + src.Shape.Offset * src.dtypesize;
-
-                fixed (byte* dst = ret)
-                    Buffer.MemoryCopy(p, dst, total, total);
-
-                GC.KeepAlive(src);   // the viewed array itself, when nothing was copied
-                return ret;
-            }
-
-            /// <summary>
-            ///     The array's bytes as a lower-case hex string (NumPy's <c>memoryview.hex()</c>), in
-            ///     logical C-order. Equivalent to hex-encoding <see cref="tobytes(string)"/>.
-            /// </summary>
-            public string hex() => Convert.ToHexString(tobytes("C")).ToLowerInvariant();
-
-            /// <summary>
-            ///     CPython's <c>memory_tobytes</c> order argument (<c>Objects/memoryobject.c</c>): <c>None</c> is C order,
-            ///     and only the upper-case strings <c>"C"</c>, <c>"F"</c> and <c>"A"</c> are accepted — the memoryview is
-            ///     Python's, not NumPy's, so the lowercase letters NumPy's order converter takes are refused here.
-            /// </summary>
-            /// <param name="order">The order string, or null.</param>
-            /// <returns>The order letter.</returns>
-            /// <exception cref="ValueError">Any other string (CPython's text, verbatim: <c>order must be 'C', 'F' or
-            ///     'A'</c>).</exception>
-            private static char ResolveOrder(string order)
-            {
-                if (order is null)
-                    return 'C';
-                if (order != "C" && order != "F" && order != "A")
+                if (order is not (null or "C" or "F" or "A"))
                     throw new ValueError("order must be 'C', 'F' or 'A'");
-                return order[0];
+                long length = nbytes;
+                if (length > int.MaxValue)
+                    throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"tobytes(): result of {length} bytes exceeds the maximum byte[] length ({int.MaxValue})."));
+                if (length == 0)
+                    return Array.Empty<byte>();
+
+                bool fortran = order == "F" || order == "A" && f_contiguous && !c_contiguous;
+                byte[] result = GC.AllocateUninitializedArray<byte>((int)length);
+                fixed (byte* target = result)
+                {
+                    byte* source = _storage.DataAddress;
+                    if (fortran ? f_contiguous : c_contiguous)
+                        Buffer.MemoryCopy(source, target, length, length);
+                    else
+                        CopyStrided(source, target, fortran);
+                }
+                GC.KeepAlive(this);
+                return result;
             }
 
-            /// <summary>
-            ///     NumPy's dtype -> struct format code (<c>_buffer_format_string</c>, numpy/_core/src/multiarray/buffer.c)
-            ///     for a native, aligned array — the only kind NumSharp has, so NumPy's "prefer native types" branch always
-            ///     applies: each integer is the C type its descriptor is on this host (NPY_LONG emits <c>'l'</c>, the
-            ///     standard-size <c>'q'</c> only for a swapped or unaligned array), which is exactly the descriptor's type
-            ///     character.
-            /// </summary>
-            /// <param name="descr">The array's (native) numeric descriptor.</param>
-            /// <returns>The format code.</returns>
-            /// <exception cref="NotSupportedException">A descriptor with no buffer code (the datetime classes before Stage C).</exception>
-            private static string FormatCode(DType descr)
+            private void CopyStrided(byte* input, byte* output, bool fortran)
             {
-                switch (descr.typecode)
+                Shape layout = _storage.Shape;
+                ReadOnlySpan<long> dimensions = layout.dimensions;
+                ReadOnlySpan<long> strides = layout.strides;
+                int rank = dimensions.Length;
+                int unit = _storage.StrideUnit;
+                int width = _storage.ItemBytes;
+                Span<long> coord = stackalloc long[rank];
+                long offset = 0;
+                int first = fortran ? 0 : rank - 1;
+                int step = fortran ? 1 : -1;
+                for (long i = 0; i < layout.size; i++)
                 {
-                    case NPTypeCode.Boolean: return "?";
-                    case NPTypeCode.SByte: return "b";
-                    case NPTypeCode.Byte: return "B";
-                    case NPTypeCode.Int16: return "h";
-                    case NPTypeCode.UInt16: return "H";
-                    // The 4- and 8-byte integers: int32 is 'l' on Windows and 'i' on LP64, int64 'q' on Windows and 'l' on
-                    // LP64, and the C-type classes keep theirs (np.intc 'i', np.longlong 'q') — the type character each time.
-                    case NPTypeCode.Int32:
-                    case NPTypeCode.UInt32:
-                    case NPTypeCode.Int64:
-                    case NPTypeCode.UInt64: return descr.@char.ToString();
-                    case NPTypeCode.Half: return "e";
-                    case NPTypeCode.Single: return "f";
-                    case NPTypeCode.Double: return descr.@char == 'g' ? "g" : "d";     // np.longdouble is NPY_LONGDOUBLE's 'g'
-                    case NPTypeCode.Complex: return descr.@char == 'G' ? "Zg" : "Zd"; // np.clongdouble is NPY_CLONGDOUBLE's 'Zg'
-                    case NPTypeCode.Char: return "u";    // NumSharp-only: 2-byte UTF-16 code unit (no NumPy dtype)
-                    case NPTypeCode.Decimal: return "16s"; // NumSharp-only: opaque 16-byte item (no NumPy dtype)
-                    default: throw new NotSupportedException($"No memoryview format code for {descr.typecode}.");
+                    Buffer.MemoryCopy(input + offset * unit, output + i * width, width, width);
+                    for (int axis = first; (uint)axis < (uint)rank; axis += step)
+                    {
+                        offset += strides[axis];
+                        if (++coord[axis] != dimensions[axis])
+                            break;
+                        offset -= coord[axis] * strides[axis];
+                        coord[axis] = 0;
+                    }
                 }
             }
 
-            /// <summary>
-            ///     NumPy's buffer format of a fixed-width string descriptor (<c>_buffer_format_string</c>): the character count
-            ///     followed by <c>w</c> for <c>U</c> (4-byte code points) or <c>s</c> for <c>S</c> (bytes). The width is part of
-            ///     the code because a struct format names one whole item.
-            /// </summary>
-            /// <param name="descr">A string descriptor.</param>
-            /// <returns>The format code, e.g. <c>"3w"</c>.</returns>
-            private static string StringFormatCode(DType descr)
+            /// <summary>The logical C-order bytes as a lower-case hexadecimal string.</summary>
+            public string hex() => Convert.ToHexString(tobytes()).ToLowerInvariant();
+
+            /// <summary>Releases this view's reference. Safe to call again.</summary>
+            public void release() => Dispose();
+
+            /// <inheritdoc/>
+            public void Dispose()
             {
-                var meta = (StringDTypeMeta)descr.Meta;
-                return (descr.itemsize / meta.UnitSize).ToString(System.Globalization.CultureInfo.InvariantCulture) + (meta.IsUnicode ? "w" : "s");
+                IArraySlice owner = Interlocked.Exchange(ref _lease, null);
+                _storage = null;
+                _array = null;
+                _exporter = null;
+                owner?.Release();
+                GC.SuppressFinalize(this);
             }
 
-            /// <summary>An informative debug string (NumPy's <c>memoryview</c> repr is the opaque <c>&lt;memory at 0x…&gt;</c>).</summary>
+            private void EnsureOpen()
+            {
+                if (_lease is null)
+                    throw new ValueError("operation forbidden on released memoryview object");
+            }
+
+            private int EnsureOpenAndReturn(int value)
+            {
+                EnsureOpen();
+                return value;
+            }
+
+            internal UnmanagedStorage Snapshot
+            {
+                get
+                {
+                    EnsureOpen();
+                    return _storage;
+                }
+            }
+
+            private bool Has(BufferFlags bits) => (_flags & bits) == bits;
+
+            private NDArray CreateArrayAlias()
+            {
+                if (NativeFormatCode(format) == 'P')
+                    throw new ValueError($"'{_format}' is not a valid PEP 3118 buffer format string");
+                if (IsByteExport)
+                {
+                    int width = itemsize;
+                    if (width != 1)
+                        throw new RuntimeError(FormattableString.Invariant(
+                            $"Item size {width} for PEP 3118 buffer format string B does not match the dtype B item size 1."));
+                    if (_scalarBytes || !Has(BufferFlags.Dimensions))
+                        return ndarray(_scalarBytes ? Shape.Vector(_bytes) : Shape.Scalar, DType.Byte, this);
+                }
+
+                NDArray snapshot = new(Snapshot.Alias());
+                if (_readonly)
+                {
+                    snapshot.Storage.WriteProtected = true;
+                    snapshot.Storage.SetShapeUnsafe(snapshot.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
+                }
+                snapshot.MarkExplicitZeroDimArray();
+                if (!IsByteExport || snapshot.dtype == DType.Byte)
+                    return snapshot;
+                using (snapshot)
+                    return snapshot.view(DType.Byte);
+            }
+
+            /// <inheritdoc/>
             public override string ToString()
-                => $"<NumSharp.MemoryView shape=[{string.Join(",", _arr.Shape.dimensions)}] format='{format}' readonly={@readonly}>";
+                => $"<NumSharp.MemoryView shape=[{string.Join(",", shape)}] format='{format}' readonly={@readonly}>";
         }
     }
 
     public partial class NDArray
     {
-        /// <summary>
-        ///     Python buffer object pointing to the start of the array's data — the NumSharp analog of
-        ///     NumPy's <c>ndarray.data</c> (which is literally <c>memoryview(self)</c>). Returns a
-        ///     zero-copy <see cref="np.MemoryView"/> handle over this array's memory: it exposes the raw
-        ///     <see cref="np.MemoryView.Pointer"/> at the LOGICAL first element (so a sliced or reversed
-        ///     view reports its offset element, matching NumPy's <c>a.data</c> / <c>a.ctypes.data</c>),
-        ///     the buffer metadata (<c>nbytes</c> / <c>itemsize</c> / <c>ndim</c> / <c>shape</c> /
-        ///     <c>strides</c> in bytes / <c>format</c> / <c>readonly</c> / contiguity), write-through
-        ///     element access, and <c>tobytes</c>. Read-only, like NumPy's attribute (which raises
-        ///     <c>AttributeError</c> on assignment); a fresh handle is returned per access. See
-        ///     <see cref="Data{T}"/> / <see cref="GetData()"/> for the typed / raw-slice accessors.
-        /// </summary>
-        /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.ndarray.data.html</remarks>
-        /// <exception cref="ValueError">A NEP 55 <c>StringDType</c> array (NumPy's buffer export refuses reference dtypes).</exception>
-        public np.MemoryView data => new np.MemoryView(this);
+        /// <summary>Returns a disposable view of the array's memory, shape and PEP 3118 format.</summary>
+        public np.MemoryView data => new(this, this, (int)BufferFlags.FullReadOnly, this is NDRecord);
+
+        /// <summary>Exports the array or scalar under the requested CPython buffer flags.</summary>
+        public np.MemoryView __buffer__(long flags)
+        {
+            bool scalar = IsNumPyScalar || this is NDRecord;
+            if (scalar && dtype.@char is ('g' or 'G'))
+                throw new NotSupportedException("Native long-double scalar buffer export is unavailable.");
+            return new(this, this, flags, scalar);
+        }
+
+        /// <summary>Exports the array or scalar under the requested buffer flags.</summary>
+        public np.MemoryView __buffer__(BufferFlags flags) => __buffer__((int)flags);
+    }
+
+    public partial class NDMaskedArray
+    {
+        /// <summary>Exports the underlying data bytes and layout. The mask is not part of the buffer.</summary>
+        public np.MemoryView __buffer__(long flags) => new(_data, this, flags, scalar: false);
+
+        /// <summary>Exports the underlying data bytes under the requested buffer flags.</summary>
+        public np.MemoryView __buffer__(BufferFlags flags) => __buffer__((int)flags);
     }
 }

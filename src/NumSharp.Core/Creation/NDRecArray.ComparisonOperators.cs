@@ -71,7 +71,7 @@ namespace NumSharp
             return CompareStructuredArrays(this, right, operation == ComparisonOp.Equal);
         }
 
-        internal static NDArray CompareStructuredArrays(NDArray left, NDArray right, bool equals)
+        internal static NDArray CompareStructuredArrays(NDArray left, NDArray right, bool equals, bool preserveRecordResult = true)
         {
             if ((left.dtype.RecordLayout is null) != (right.dtype.RecordLayout is null))
                 throw new TypeError("Cannot compare structured with unstructured void arrays. (unreachable error, please report to NumPy devs.)");
@@ -86,7 +86,7 @@ namespace NumSharp
                     throw new TypeError("Cannot compare structured arrays unless they have a common dtype.  I.e. `np.result_type(arr1, arr2)` must be defined.");
                 }
             }
-            return CompareRecordFields(left, right, equals);
+            return CompareRecordFields(left, right, equals, preserveRecordResult);
         }
 
         private static void ValidateComparisonFields(DType left, DType right)
@@ -114,7 +114,7 @@ namespace NumSharp
             _ = DTypePromotion.PromoteTypes(left, right);
         }
 
-        private static NDArray CompareRecordFields(NDArray left, NDArray right, bool equals)
+        private static NDArray CompareRecordFields(NDArray left, NDArray right, bool equals, bool preserveRecordResult)
         {
             if (left.dtype.RecordLayout is not { } layout)
                 return CompareRawFields(left, right, equals, temporal: false);
@@ -127,7 +127,7 @@ namespace NumSharp
             {
                 using NDArray a = ReadComparableField(left, leftFields[index]);
                 using NDArray b = ReadComparableField(right, rightFields[index]);
-                NDArray matches = CompareField(a, b, equals);
+                NDArray matches = CompareField(a, b, equals, preserveRecordResult);
                 // NumPy's opaque and fieldless comparisons return bare ndarrays.
                 recordResult |= a.typecode != NPTypeCode.Void || matches is NDRecArray;
                 int rank = Math.Max(left.ndim, right.ndim);
@@ -157,7 +157,7 @@ namespace NumSharp
 
             if (result is not null)
             {
-                if (recordResult)
+                if (preserveRecordResult && recordResult)
                     return WrapRecordResult(result);
                 return result.IsNumPyScalar ? result.PyArray_Return() : result;
             }
@@ -168,10 +168,10 @@ namespace NumSharp
             return result;
         }
 
-        private static NDArray CompareField(NDArray left, NDArray right, bool equals)
+        private static NDArray CompareField(NDArray left, NDArray right, bool equals, bool preserveRecordResult)
         {
             if (left.typecode == NPTypeCode.Void)
-                return CompareRecordFields(left, right, equals);
+                return CompareRecordFields(left, right, equals, preserveRecordResult);
             char a = left.dtype.kind, b = right.dtype.kind;
             if (a == 'M' && b == 'm' || a == 'm' && b == 'M'
                 || a != b && (a is 'S' or 'U' || b is 'S' or 'U') && a != 'T' && b != 'T')

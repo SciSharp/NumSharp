@@ -129,6 +129,8 @@ namespace NumSharp
             // Idempotent: only the first call performs the Release.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             Storage?.BufferOwner?.Release();
+            if (this is NDMemmap mapped)
+                mapped.ReleaseRestoredMapping();
             // For a subclass that has a finalizer: this class has none.
             GC.SuppressFinalize(this);
         }

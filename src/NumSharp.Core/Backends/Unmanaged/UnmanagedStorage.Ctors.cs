@@ -788,7 +788,9 @@ namespace NumSharp.Backends
                 if (buf is null)
                     return NdarrayAllocate(dims, dtype, typeCode, strides, fortran);
 
-                return NdarrayOverBuffer(buf, dims, dtype, typeCode, offset, strides, fortran);
+                NDArray result = NdarrayOverBuffer(buf, dims, dtype, typeCode, offset, strides, fortran);
+                GC.KeepAlive(buffer);
+                return result;
             }
             catch
             {

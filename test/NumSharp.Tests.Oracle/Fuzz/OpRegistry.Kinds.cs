@@ -621,9 +621,15 @@ namespace NumSharp.Tests.Fuzz
             // The series classes' printers and str attributes (OpRegistry.PolyClass.cs).
             if (IsPolyClassOp(op))
                 return PolyClassText(op, p, ops);
+            if (op.StartsWith("poly1d.__", StringComparison.Ordinal))
+                return Poly1dProtocolText(op["poly1d.".Length..], p);
             switch (op)
             {
                 case "array_operator": return ApplyArrayOperator(p, ops);
+                case "buffer_export": return ApplyBufferExport(p);
+                case "ndarray_pickle": return ApplyNdarrayPickle(p);
+                case "pickle_protocol": return DescribePickleProtocol(p);
+                case "pickle_wire": return ApplyPickleWire(p);
                 case "ndarray.__abs__":
                 case "ndarray.__floordiv__":
                 case "ndarray.__rfloordiv__":
@@ -637,9 +643,18 @@ namespace NumSharp.Tests.Fuzz
                 // np.nditer's state contract between construction and close (OpRegistry.Nditer.cs).
                 case "nditer_protocol": return NditerProtocolFromCorpus(p, ops);
                 case "array_str": return np.array_str(ops[0]);
+                case "info":
+                case "show_config":
+                case "show_runtime":
+                    return DiagnosticContract(op, p);
                 // numpy.polynomial's printing helpers (OpRegistry.PolySeries.cs).
                 case "polyutils.format_float": return PolyFormatFloat(p, ops);
                 case "set_default_printstyle": return PolySetDefaultPrintstyle(p, ops);
+                case "vectorize.cache":
+                case "vectorize.excluded":
+                case "vectorize.otypes":
+                case "vectorize.pyfunc":
+                    return VectorizePropertyText(op, p);
                 case "array_repr": return np.array_repr(ops[0]);
                 case "mintypecode": return np.mintypecode(p["typechars"].GetString()).ToString();
                 // np.mintypecode(x) of an ARRAY: its elements along the first axis (a 0-d array raises NumPy's TypeError).

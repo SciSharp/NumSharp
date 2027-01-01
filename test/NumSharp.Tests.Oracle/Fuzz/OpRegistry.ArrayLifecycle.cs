@@ -12,6 +12,8 @@ namespace NumSharp.Tests.Fuzz
     {
         private static string ApplyArrayLifecycle(string op, IReadOnlyDictionary<string, JsonElement> parameters)
         {
+            if (parameters.ContainsKey("masked_state"))
+                return ApplyMaskedState(parameters);
             string path = Path.GetTempFileName();
             try
             {

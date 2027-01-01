@@ -2,6 +2,7 @@ using System;
 using System.IO.MemoryMappedFiles;
 using System.Threading;
 using NumSharp.Backends;
+using NumSharp.Backends.Unmanaged;
 
 namespace NumSharp
 {
@@ -11,6 +12,7 @@ namespace NumSharp
         // The buffer's actual backing survives an explicit finalization that clears the Python-level metadata.
         private readonly Mapping _backingMapping;
         private Mapping _mapping;
+        private IArraySlice _retainedBacking;
 
         internal NDMemmap(UnmanagedStorage storage, Mapping mapping) : this(storage, mapping, mapping)
         {
@@ -35,7 +37,7 @@ namespace NumSharp
         /// <summary>The root file mapping or the array whose memory this view shares.</summary>
         /// <remarks>For a root mapping, this exposes its identity token. Hold a live mapped array or view
         /// to keep the underlying mapping and buffer alive.</remarks>
-        public new object @base => (object)base.@base ?? _backingMapping;
+        public new object @base => (object)base.@base ?? (_retainedBacking is null ? _backingMapping : null);
 
         internal bool HasMapping => _mapping != null;
 
@@ -86,7 +88,24 @@ namespace NumSharp
         }
 
         internal NDMemmap WrapView(UnmanagedStorage storage)
-            => new NDMemmap(storage, storage.Shape.size == 0 ? null : _mapping, _backingMapping);
+        {
+            NDMemmap view = new(storage, storage.Shape.size == 0 ? null : _mapping, _backingMapping);
+            IArraySlice retained = _retainedBacking;
+            if (retained?.TryAddRef() == true)
+                view._retainedBacking = retained;
+            return view;
+        }
+
+        // __setstate__ replaces the array payload but leaves the file mapping and its metadata attached.
+        internal bool KeepMappingAfterStateRestore(IArraySlice previous)
+        {
+            if (_backingMapping is null || _retainedBacking is not null || previous is null)
+                return false;
+            _retainedBacking = previous;
+            return true;
+        }
+
+        internal void ReleaseRestoredMapping() => Interlocked.Exchange(ref _retainedBacking, null)?.Release();
 
         // Both the array and the buffer's external release callback share this state. Views and the callback
         // reference the same object, so flush and disposal need no independent reference counts.

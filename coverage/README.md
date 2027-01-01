@@ -199,6 +199,22 @@ docfx docs/website-src/docfx.json
 
 Documentation URLs resolve from `numpy_documentation_inventory.json`, a checked-in index of identifiers and URLs from NumPy's official Sphinx inventory. Exact API targets are preferred; undocumented standalone exports link to their nearest documented parent. No guessed generated-page URLs are emitted. The live audit validates both pages and anchors. Refresh the offline link index explicitly with `python coverage/audit_documentation.py --refresh-inventory`; this does not change the pinned runtime NumPy version.
 
+### Batch 016 baseline
+
+[`fixtures/016-api-scope.json`](fixtures/016-api-scope.json) freezes the 269 counted dashboard gaps at NumSharp
+`8039d1138b787eb637b9cef6a3b7dc17b356bc69` with NumPy 2.5.4. The snapshot contained 266 missing and 3 partially
+supported APIs, with 4,224 of 4,493 available. The captured Windows x64 compiled reflection JSON has SHA-256
+`59a5ea249e44cc16801e7b125dd5c24018b2974aa74db38bf141f6e7d774015d`.
+
+To reproduce the list, generate the coverage artifact at that commit and load its `coverage.json`. Select rows for
+which `generate_coverage.is_api_row(row)` is true and `row["status"]` is `"missing"` or `"partial"`, then sort the
+`(id, status)` pairs by ID for comparison. The generator has already applied the dashboard projection to this file.
+Compare a new artifact against the same IDs to see implemented rows, reviewed runtime contracts and NumPy refusals.
+
+Batch 016 covers 265 of the historical gaps. It adds 193 available rows and verifies 51 Python-runtime contracts
+and 21 NumPy refusals. The four deferred rows are `numpy.genfromtxt`, `numpy.seterr`,
+`numpy.longdouble.__buffer__` and `numpy.clongdouble.__buffer__`. The snapshot remains the historical 269-row input.
+
 ## What the numbers mean
 
 The historical headline denominator includes NumPy top-level callables, `ndarray` methods and properties, and callables from `numpy.random`, `numpy.linalg`, and `numpy.fft`. The dashboard's expanded denominator adds extended function and object-member contracts, without the rows `excluded_from_percentages` names (a call NumPy refuses, an inherited repeat on a class NumSharp has no type for; see "Expanded API scope and object members"). NumPy types, constants, modules, and NumSharp-only APIs are catalogued separately and affect neither percentage.

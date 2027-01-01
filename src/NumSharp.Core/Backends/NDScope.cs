@@ -801,7 +801,7 @@ namespace NumSharp
         ///     by the time it is observable: routes to the same <c>Returns</c>/<c>YieldTo</c> family
         ///     the weaver emits for direct returns. Boxing is once-per-call on a completion path.
         /// </summary>
-        private void YieldBoxed(object value)
+        internal void YieldBoxed(object value)
         {
             switch (value)
             {
@@ -812,6 +812,9 @@ namespace NumSharp
                     break;
                 case NDArray[] arr:
                     Returns(arr);
+                    break;
+                case NDMaskedArray masked:
+                    MaskedArrayModule.Yield(this, masked);
                     break;
                 case INDArrayCarrier carrier:
                     carrier.YieldTo(this);

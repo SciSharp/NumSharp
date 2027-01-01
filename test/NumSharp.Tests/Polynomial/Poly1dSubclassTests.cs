@@ -10,6 +10,22 @@ namespace NumSharp.Tests.Polynomial
     [TestClass]
     public class Poly1dSubclassTests
     {
+        [TestMethod]
+        public void ProtocolsRejectDisposedCoefficientAndExponentWrappers()
+        {
+            using NDArray initial = np.array(new[] { 2, 3 });
+            using poly1d polynomial = new(initial);
+            using NDArray exponent = NDArray.Scalar(2);
+            using np.MemoryView exponentLease = exponent.data;
+            exponent.Dispose();
+            Assert.ThrowsException<ObjectDisposedException>(() => polynomial.__pow__(exponent));
+
+            using np.MemoryView coefficientLease = polynomial.coeffs.data;
+            polynomial.coeffs.Dispose();
+            Assert.ThrowsException<ObjectDisposedException>(() => polynomial.__str__());
+            Assert.ThrowsException<ObjectDisposedException>(() => polynomial.__array__());
+        }
+
         /// <summary>A consumer's subclass that counts the dispose calls reaching its override.</summary>
         private sealed class Named : poly1d
         {

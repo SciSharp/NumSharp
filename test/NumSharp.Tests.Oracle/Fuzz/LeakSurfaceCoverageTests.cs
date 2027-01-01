@@ -630,6 +630,10 @@ namespace NumSharp.Tests.Fuzz
                     return Has("recfunctions." + m.Name) ? "corpus: recfunctions" : null;
                 case "np.emath":
                     return Has("emath." + m.Name) ? "corpus: emath" : null;
+                case "np.dtypes":
+                    return Has("dtypes." + m.Name) ? "corpus: dtypes" : null;
+                case "np.ctypeslib":
+                    return Has("ctypeslib." + m.Name) ? "corpus: ctypeslib" : null;
                 // numpy.polynomial submodules: module-qualified corpus keys ("chebyshev.chebval", plan D5) —
                 // the key's prefix is the submodule's own name, so np.polynomial.X.f maps to "X.f"
                 // (polyutils included: "polyutils.mapparms").
@@ -702,6 +706,11 @@ namespace NumSharp.Tests.Fuzz
                     return Has("__array_namespace_info__." + m.Name) ? "corpus: array namespace metadata" : null;
                 case "DType":
                     return Has("dtype." + m.Name) ? "corpus: dtype protocols" : null;
+                case "poly1d":
+                    return Has("poly1d." + m.Name) ? "corpus: polynomial protocols" : null;
+                case "finfo":
+                case "iinfo":
+                    return Has(m.Owner + "." + m.Name) ? "corpus: machine limits" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
                 // every success needs LAPACK (fit: lstsq) is measured by the backend pass.
                 case "NDPolynomial":

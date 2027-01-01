@@ -897,7 +897,8 @@ namespace NumSharp.Tests.Fuzz
                 return "ma.MaskedArray." + maskedMember.GetString();
             if (c.Op is "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation" or "random_protocol"
                 or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch"
-                or "numpy_version" or "runtime_metadata" &&
+                or "numpy_version" or "runtime_metadata" or "buffer_export" or "ndarray_pickle" or "record_operator" or "pickle_protocol"
+                or "pickle_wire" &&
                 c.Params.TryGetValue("api", out System.Text.Json.JsonElement api))
                 return api.GetString();
             return null;

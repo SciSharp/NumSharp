@@ -655,6 +655,8 @@ namespace NumSharp.Tests.Fuzz
         /// <exception cref="NotSupportedException">The key is not a surface text op either.</exception>
         internal static string ApplySurfaceText(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (op == "floating_error_protocol")
+                return ApplyFloatingErrorProtocol(p);
             if (op == "ufunc_object")
                 return UFuncObjectText(p, ops);
             if (op == "array_dispatch")
@@ -674,6 +676,10 @@ namespace NumSharp.Tests.Fuzz
             switch (op)
             {
                 case "ndarray.__dlpack_device__": return ops[0].__dlpack_device__().ToString();
+                case "dtypes.register_dlpack_dtype": return ApplyDLPackRegistration(p);
+                case "ctypeslib.as_array":
+                case "ctypeslib.as_ctypes":
+                case "ctypeslib.load_library": return ApplyCtypesLib(op, p);
                 case "geterr":
                 {
                     using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all") ?? "warn",
@@ -750,6 +756,8 @@ namespace NumSharp.Tests.Fuzz
                 case "rec.fromrecords":
                 case "rec.fromstring":
                     return ApplyRecordConstructor(op, p);
+                case "record_operator":
+                    return ApplyRecordOperator(p);
                 case "record.__getitem__":
                 case "record.__repr__":
                 case "record.__str__":

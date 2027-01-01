@@ -13,6 +13,8 @@ namespace NumSharp.Tests.Fuzz
     {
         private static string ApplyMRecords(IReadOnlyDictionary<string, JsonElement> parameters)
         {
+            if (parameters.ContainsKey("value_methods"))
+                return ApplyMaskedRecordValueMethods(parameters);
             if (parameters.ContainsKey("record_slots"))
                 return ApplyMaskedRecordSlots(parameters);
             string api = parameters["api"].GetString();

@@ -46,10 +46,8 @@ namespace NumSharp
     //       whose "cannot call `vectorize` on size 0 inputs unless `otypes` is set" error we do not
     //       reproduce for the element-wise path.
     //
-    //    2. `excluded` is not a parameter. NumPy's `excluded` marks args passed through unvectorized;
-    //       in C# a captured variable (closure) does exactly that with no ceremony — write the
-    //       fixed argument into the lambda body. `doc`/`cache` likewise have no C# meaning (the
-    //       return type is known, so there is no nout to cache and no docstring to carry).
+    //    2. The typed shorthand needs no type-discovery call. The configurable wrapper exposes the
+    //       Python callback-count and exclusion semantics through its normal typed execution engines.
     //
     //    3. `frompyfunc` produces TYPED arrays, not object arrays. NumSharp has no object dtype, so
     //       the returned callable applies the delegate with the delegate's own typed output rather
@@ -72,10 +70,10 @@ namespace NumSharp
     ///         delegate to core sub-arrays, iterating the broadcast shape (one call per index, not per element).
     ///     </para>
     ///     <para>
-    ///         <b>Calls.</b> Element-wise, the delegate runs exactly once per element of the broadcast, whatever it
+    ///         <b>Calls.</b> With the typed shorthand the delegate runs exactly once per element of the broadcast, whatever it
     ///         returns: a <see cref="ValueTuple"/> of N components fills N arrays from the same call, so the outputs of a
-    ///         generator or a counter belong together. NumPy calls the function once more, to learn its output types, when
-    ///         it is not given <c>otypes</c>; here the delegate says them. The elements are visited in the memory order of
+    ///         generator or a counter belong together. The configurable mode can also run the type-discovery callback
+    ///         on the first element. The elements are visited in the memory order of
     ///         the result, as NumPy's ufunc does: column by column over a column-major array.
     ///     </para>
     ///     <para>
@@ -87,14 +85,14 @@ namespace NumSharp
     ///         wrapper's own broadcast views are released before the call returns.
     ///     </para>
     /// </remarks>
-    public sealed class Vectorized
+    public sealed partial class Vectorized
     {
         // The wrapped user function.
         private readonly Delegate _pyfunc;
 
         // Output dtype override(s), or null to use the delegate's own return type(s). Length == nout
         // when non-null (validated at construction).
-        private readonly DType[] _otypes;
+        private DType[] _otypes;
 
         // The verbatim gufunc signature string, or null for element-wise mode.
         private readonly string _signature;
@@ -129,7 +127,7 @@ namespace NumSharp
         private readonly Func<NDArray[], NDArray[]> _signatureInvoker;
 
         /// <summary>The number of input arrays this callable consumes (the delegate's parameter count).</summary>
-        public int nin => _nin;
+        public int nin => CurrentFunction._nin;
 
         /// <summary>
         ///     The number of output arrays this callable produces. For an element-wise callable this is the
@@ -137,7 +135,7 @@ namespace NumSharp
         ///     signature callable it is the signature's output-argument count. Use <see cref="CallMany"/> when this
         ///     exceeds 1.
         /// </summary>
-        public int nout => _nout;
+        public int nout => CurrentFunction._nout;
 
         /// <summary>The gufunc signature string this callable was built with, or <c>null</c> for element-wise mode.</summary>
         public string signature => _signature;
@@ -162,11 +160,13 @@ namespace NumSharp
         ///     <paramref name="signature"/> is not a valid gufunc signature, its input-argument count does not match
         ///     the delegate's arity, or <paramref name="otypes"/> length does not match the output count.
         /// </exception>
-        internal Vectorized(Delegate pyfunc, DType[] otypes, string signature)
+        internal Vectorized(Delegate pyfunc, DType[] otypes, string signature, IEnumerable<object> excluded = null, bool? cache = null)
         {
             _pyfunc = pyfunc ?? throw new ArgumentNullException(nameof(pyfunc));
+            _excluded = excluded is null ? null : new HashSet<object>(excluded);
+            _probeCache = cache;
 
-            MethodInfo mi = pyfunc.Method;
+            MethodInfo mi = pyfunc.GetType().GetMethod("Invoke");
             _paramTypes = mi.GetParameters().Select(p => p.ParameterType).ToArray();
             _nin = _paramTypes.Length;
             _returnComponentTypes = ReturnComponentTypes(mi.ReturnType);
@@ -181,7 +181,7 @@ namespace NumSharp
                 (_inputCoreDims, _outputCoreDims) = ParseGufuncSignature(signature);
                 _nout = _outputCoreDims.Length;
 
-                if (_inputCoreDims.Length != _nin)
+                if (_inputCoreDims.Length != _nin && excluded is null)
                     throw new ValueError(
                         string.Create(CultureInfo.InvariantCulture, $"vectorize signature has {_inputCoreDims.Length} input argument(s) but the delegate takes {_nin}"));
 
@@ -194,8 +194,8 @@ namespace NumSharp
                 // NDArray element type, but the error there is opaque — give a directed one here).
                 _nout = _returnComponentTypes.Length;
 
-                foreach (Type pt in _paramTypes)
-                    if (pt == typeof(NDArray))
+                for (int i = 0; i < _paramTypes.Length; i++)
+                    if (_paramTypes[i] == typeof(NDArray) && !IsExcludedParameter(i))
                         throw new ArgumentException(
                             "vectorize: an NDArray parameter means the delegate takes whole sub-arrays — pass a gufunc " +
                             "signature (e.g. \"(n)->()\") to use signature mode. Element-wise mode needs scalar element types.",
@@ -209,13 +209,8 @@ namespace NumSharp
                             nameof(pyfunc));
             }
 
-            if (otypes != null)
-            {
-                if (otypes.Length != _nout)
-                    throw new ValueError(
-                        string.Create(CultureInfo.InvariantCulture, $"vectorize: otypes has {otypes.Length} entr(y/ies) but the function has {_nout} output(s)"));
-                _otypes = otypes;
-            }
+            ValidateOutputTypes(otypes, _nout);
+            _otypes = otypes;
         }
 
         /// <summary>
@@ -239,11 +234,7 @@ namespace NumSharp
         /// <exception cref="IncorrectShapeException">The inputs do not broadcast together (message lists every operand shape, as NumPy does).</exception>
         public NDArray Call(params NDArray[] args)
         {
-            NDArray[] outputs = CallCore(args);
-            if (outputs.Length != 1)
-                throw new InvalidOperationException(
-                    string.Create(CultureInfo.InvariantCulture, $"vectorize: this function has {outputs.Length} outputs; use CallMany(...) to receive all of them."));
-            return outputs[0];
+            return SingleOutput(CallCore(args));
         }
 
         /// <summary>
@@ -261,7 +252,7 @@ namespace NumSharp
         public NDArray[] CallMany(params NDArray[] args) => CallCore(args);
 
         // Validates arity and dispatches to the element-wise or signature path.
-        private NDArray[] CallCore(NDArray[] args)
+        private NDArray[] RunArrayCall(NDArray[] args, DType[] outputTypes, bool? probeCache)
         {
             if (args is null) throw new ArgumentNullException(nameof(args));
             for (int i = 0; i < args.Length; i++)
@@ -271,13 +262,21 @@ namespace NumSharp
                 throw new ArgumentException(
                     string.Create(CultureInfo.InvariantCulture, $"vectorize: expected {_nin} input array(s), got {args.Length}."), nameof(args));
 
-            return _signature != null ? CallWithSignature(args) : CallElementwise(args);
+            if (_signature is not null || probeCache.HasValue && outputTypes is null)
+                foreach (NDArray input in args)
+                    ObjectDisposedException.ThrowIf(input.IsDisposed, input);
+
+            if (_signature is not null)
+                return CallWithSignature(args, outputTypes);
+            if (probeCache.HasValue && outputTypes is null && args.Length != 0)
+                ProbeFirst(args, probeCache.Value);
+            return CallElementwise(args, outputTypes);
         }
 
         // ---------------------------------------------------------------------------------
         //  Element-wise mode — the fused NDExpr.Call fast path.
         // ---------------------------------------------------------------------------------
-        private NDArray[] CallElementwise(NDArray[] args)
+        private NDArray[] CallElementwise(NDArray[] args, DType[] outputTypes)
         {
             var leaves = new NDExpr[args.Length];
             for (int i = 0; i < args.Length; i++)
@@ -286,7 +285,7 @@ namespace NumSharp
             // One fused pass: broadcast + per-element delegate + typed store, kernel cached by structure.
             // otypes (if any) is a trailing cast, matching NumPy's asanyarray(out, dtype).
             if (_nout == 1)
-                return new[] { InOutputDtype(np.evaluate(NDExpr.Call(_pyfunc, leaves)), 0) };
+                return new[] { InOutputDtype(np.evaluate(NDExpr.Call(_pyfunc, leaves)), outputTypes?[0]) };
 
             // Several outputs are one pass too. The expression's value is the first component; the others are put aside as the
             // delegate returns them, in the order the pass visits the elements, which is the memory order of its result. NumPy's
@@ -306,7 +305,7 @@ namespace NumSharp
                 for (int k = 1; k < results.Length; k++)
                     results[k] = InMemoryOrderOf(first, aside[k - 1]);
                 for (int k = 0; k < results.Length; k++)
-                    results[k] = InOutputDtype(results[k], k);
+                    results[k] = InOutputDtype(results[k], outputTypes?[k]);
                 done = true;
                 return results;
             }
@@ -322,16 +321,16 @@ namespace NumSharp
 
         /// <summary>An output in the dtype <c>otypes</c> asks for.</summary>
         /// <param name="result">The output in the delegate's dtype; released when another array takes its place.</param>
-        /// <param name="k">The output's position.</param>
+        /// <param name="dtype">The output descriptor, or null to keep the delegate's.</param>
         /// <returns>The output, cast when its dtype is another one; a matrix stays one, as in NumPy's
         ///     <c>asanyarray(result, dtype)</c>.</returns>
         [NDScoped]
-        private NDArray InOutputDtype(NDArray result, int k)
+        private static NDArray InOutputDtype(NDArray result, DType dtype)
         {
-            if (_otypes is null || Equals(result.dtype, _otypes[k]))
+            if (dtype is null || Equals(result.dtype, dtype))
                 return result;
             using (result)
-                return NDSubclass.ArrayWrap(result.astype(_otypes[k]), null, result, null, null);
+                return NDSubclass.ArrayWrap(result.astype(dtype), null, result, null, null);
         }
 
         /// <summary>The values of a flat array as an array laid out like another, and of its class.</summary>
@@ -544,7 +543,7 @@ namespace NumSharp
         // ---------------------------------------------------------------------------------
         //  Signature (gufunc) mode — port of NumPy's _vectorize_call_with_signature.
         // ---------------------------------------------------------------------------------
-        private NDArray[] CallWithSignature(NDArray[] args)
+        private NDArray[] CallWithSignature(NDArray[] args, DType[] outputTypes)
         {
             // 1. Broadcast + core dimensions: split each arg into leading (broadcast) and trailing
             //    (core) dims, record core-dim sizes, broadcast the leading parts together.
@@ -593,7 +592,7 @@ namespace NumSharp
                     {
                         for (int j = 0; j < _nout; j++)
                             UpdateDimSizes(dimSizes, results[j], _outputCoreDims[j]);
-                        outputs = CreateArrays(broadcastShape, dimSizes, _outputCoreDims, _otypes, results);
+                        outputs = CreateArrays(broadcastShape, dimSizes, _outputCoreDims, outputTypes, results);
 
                         slotBytes = new long[_nout];
                         for (int j = 0; j < _nout; j++)
@@ -614,7 +613,7 @@ namespace NumSharp
                 //    cannot invent an unknown output core dim without running the function.
                 if (outputs is null)
                 {
-                    if (_otypes is null)
+                    if (outputTypes is null)
                         throw new ValueError(
                             "cannot call `vectorize` on size 0 inputs unless `otypes` is set");
                     foreach (string[] dims in _outputCoreDims)
@@ -622,7 +621,7 @@ namespace NumSharp
                             if (!dimSizes.ContainsKey(dim))
                                 throw new ValueError(
                                     "cannot call `vectorize` with a signature including new output dimensions on size 0 inputs");
-                    outputs = CreateArrays(broadcastShape, dimSizes, _outputCoreDims, _otypes, results: null);
+                    outputs = CreateArrays(broadcastShape, dimSizes, _outputCoreDims, outputTypes, results: null);
                 }
 
                 return outputs;

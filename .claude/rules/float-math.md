@@ -12,9 +12,10 @@ paths:
 
 ## Floating-point error modes
 
-`np.errstate(...)` installs modes and an optional callback or writer in the current .NET execution context. Use a
-`using` statement to restore the previous modes, handler and ufunc buffer size. `geterr` and `seterr` read and set those modes, and
-`geterrcall` and `seterrcall` address the handler. `warn` reports through .NET Trace, `print` uses standard error,
+`np.errstate(...)` installs modes and an optional handler in the current .NET execution context. Use a `using` statement
+to restore the previous modes, handler and ufunc buffer size. Construct `NDErrState` for a lazy, single-entry context
+or to wrap a synchronous delegate with a fresh scope per invocation. `geterr` and `seterr` read and set the modes,
+and `geterrcall` and `seterrcall` address the handler. `warn` reports through .NET Trace, `print` uses standard error,
 and `log` writes to a `TextWriter`. `call` receives the error kind and NumPy's combined status bits.
 
 The real `add`, `subtract`, `multiply`, `divide`, `sqrt`, `exp`, `log`, `log2`, `log10`, `log1p`, `arcsin`,

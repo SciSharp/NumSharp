@@ -27,7 +27,7 @@ namespace NumSharp.Interop
                 Shape sourceLayout = array.Shape;
                 int itemSize = array.dtypesize;
                 for (int axis = 0; axis < sourceLayout.NDim; axis++)
-                    if (sourceLayout.dimensions[axis] != 1 && sourceLayout.strides[axis] % itemSize != 0)
+                    if (itemSize != 0 && sourceLayout.dimensions[axis] != 1 && sourceLayout.strides[axis] % itemSize != 0)
                         throw new BufferError("DLPack only supports strides which are a multiple of itemsize.");
             }
             if (!array.dtype.isnative)
@@ -169,12 +169,31 @@ namespace NumSharp.Interop
                 if (tensor.DType.Lanes != 1)
                     throw new BufferError("Unsupported lanes in DLTensor dtype.");
                 NPTypeCode type = ImportDType(tensor.DType);
+                DType registered = null;
+                if (type == NPTypeCode.Empty)
+                {
+                    registered = DLPackTypeRegistry.GetImport(tensor.DType.Code, tensor.DType.Bits)
+                        ?? throw new BufferError("Unsupported dtype in DLTensor.");
+                    ValidateRegisteredTransfer(registered);
+                    type = registered.typecode;
+                }
                 int itemBytes = tensor.DType.Bits / 8;
                 bool writable = (flags & ReadOnly) == 0;
                 Shape layout = ImportLayout(tensor, itemBytes, writable, out void* address);
-                IArraySlice slice = ArraySlice.WrapOwned(type, address, layout.bufferSize, capsule.ReleaseClaimed);
+                IArraySlice slice;
+                if (type is NPTypeCode.String or NPTypeCode.Void)
+                {
+                    ArraySlice<byte> bytes = new(new UnmanagedMemoryBlock<byte>((byte*)address,
+                        checked(layout.bufferSize * itemBytes), capsule.ReleaseClaimed));
+                    slice = type == NPTypeCode.String ? new StringArraySlice(bytes, registered)
+                        : new VoidArraySlice(bytes, registered, layout.bufferSize);
+                }
+                else
+                {
+                    slice = ArraySlice.WrapOwned(type, address, layout.bufferSize, capsule.ReleaseClaimed);
+                }
                 // A DLPack capsule itself does not expose a writable buffer for re-enabling a cleared flag.
-                UnmanagedStorage storage = UnmanagedStorage.OverExternalBuffer(slice, layout, writeProtected: true);
+                UnmanagedStorage storage = UnmanagedStorage.OverExternalBuffer(slice, layout, writeProtected: true, registered);
                 NDArray array = new NDArray(storage).MarkExplicitZeroDimArray();
                 transferred = true;
                 if (copy != true || (flags & IsCopied) != 0)
@@ -244,17 +263,30 @@ namespace NumSharp.Interop
 
         private static DLDataType ExportDType(DType dtype)
         {
-            byte code = dtype.GetTypeCode() switch
+            int code = dtype.GetTypeCode() switch
             {
                 NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.Int32 or NPTypeCode.Int64 => 0,
                 NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.UInt32 or NPTypeCode.UInt64 => 1,
                 NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double => 2,
                 NPTypeCode.Complex64 or NPTypeCode.Complex => 5,
                 NPTypeCode.Boolean => 6,
-                _ => throw new BufferError("DLPack only supports signed/unsigned integers, float and complex dtypes " +
-                    "(or dtypes registered by third-party packages).")
+                _ => -1
             };
-            return new DLDataType { Code = code, Bits = (byte)(8 * dtype.itemsize), Lanes = 1 };
+            if (code >= 0)
+                return new DLDataType { Code = (byte)code, Bits = (byte)(8 * dtype.itemsize), Lanes = 1 };
+            if (!DLPackTypeRegistry.TryGetExport(dtype, out (byte Code, byte Bits) key))
+                throw new BufferError("DLPack only supports signed/unsigned integers, float and complex dtypes " +
+                    "(or dtypes registered by third-party packages).");
+            ValidateRegisteredTransfer(dtype);
+            return new DLDataType { Code = key.Code, Bits = key.Bits, Lanes = 1 };
+        }
+
+        private static void ValidateRegisteredTransfer(DType dtype)
+        {
+            if (!dtype.isnative)
+                throw new BufferError("DLPack only supports native byte order.");
+            if (dtype.itemsize == 0 || dtype.hasobject || dtype.SubarrayLayout is not null || dtype.typecode == NPTypeCode.Empty)
+                throw new BufferError("This registered dtype cannot be represented as DLPack tensor data in NumSharp.");
         }
 
         private static NPTypeCode ImportDType(DLDataType dtype) => (dtype.Code, dtype.Bits) switch
@@ -273,7 +305,7 @@ namespace NumSharp.Interop
             (5, 64) => NPTypeCode.Complex64,
             (5, 128) => NPTypeCode.Complex,
             (6, 8) => NPTypeCode.Boolean,
-            _ => throw new BufferError("Unsupported dtype in DLTensor.")
+            _ => NPTypeCode.Empty
         };
     }
 }

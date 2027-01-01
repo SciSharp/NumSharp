@@ -259,7 +259,8 @@ namespace NumSharp.Tests.Fuzz
                         "array_operator" => "member=\"",
                         "random_protocol" => "api=\"",
                         "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation"
-                            or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch" => "api=\"",
+                            or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch"
+                            or "buffer_export" or "ndarray_pickle" or "pickle_wire" => "api=\"",
                         _ => null,
                     };
                     if (key is null)

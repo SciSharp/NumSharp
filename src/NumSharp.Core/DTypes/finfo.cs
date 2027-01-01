@@ -276,6 +276,9 @@ namespace NumSharp
         /// </remarks>
         public override string ToString() => Backends.Printing.MachineLimitsRepr.Finfo(dtype, resolution, min, max);
 
+        /// <summary>Returns NumPy's machine-parameter table for this floating-point format.</summary>
+        public string __str__() => Backends.Printing.MachineLimitsRepr.FinfoTable(this);
+
         /// <summary>
         ///     NumPy 2.5's refusal of a dtype without floating-point constants: <c>data type %R not compatible with
         ///     finfo</c> (<c>_populate_finfo_constants</c>), where <c>%R</c> is the repr of the native descriptor

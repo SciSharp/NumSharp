@@ -4,8 +4,8 @@
 # path<TAB>text<TAB>numeric[<TAB># reason]
 APIs/np.evaluate.Subclass.cs	0	1	# stays (no dtype test): a switch over the reduction a node stands for (NDExprReduceKind), which picks the np function that NumPy's statement calls on a matrix
 APIs/np.expressions.cs	0	1	# stays (no dtype test): np.iscomplex over an expression, whose node is made by the factory NDExpr.IsComplex
-APIs/np.iinfo.cs	1	21	# stays (D): iinfo describes a dtype - each integer class's range
-APIs/np.memoryview.cs	2	16	# stays (D): the buffer protocol's format characters of each dtype
+APIs/np.iinfo.cs	1	20	# stays (D): iinfo describes a dtype - each integer class's range
+APIs/np.memoryview.cs	0	3	# stays (D): the buffer protocol's format characters of each dtype
 APIs/np.nditer.Typed.cs	0	1	# stays (C): nditer<T>'s C# element-type check (a typed ref needs the exact type)
 APIs/np.vectorize.cs	0	2	# stays (C): the C# delegate's return type and the output's dtype
 Casting/Implicit/NDArray.Explicit.ManagedArrays.cs	18	2	# stays (C) CLR array casts write fixed-width and StringDType elements directly to the destination, check ASCII and preserve Char units and Decimal scale

@@ -22,8 +22,11 @@ namespace NumSharp.Interop
         internal long Size => _shape.size;
         internal int Rank => _shape.NDim;
         internal bool Aligned { get; }
+        internal ReadOnlySpan<long> Dimensions => _shape.dimensions;
+        internal ReadOnlySpan<long> ElementStrides => _shape.strides;
+        internal int StrideUnit => _strideUnit;
 
-        internal unsafe NDArrayInterface(NDArray source)
+        internal unsafe NDArrayInterface(NDArray source, bool includeDescriptor = true)
         {
             ObjectDisposedException.ThrowIf(source.IsDisposed, source);
             UnmanagedStorage storage = source.Storage;
@@ -32,13 +35,17 @@ namespace NumSharp.Interop
                 throw new ObjectDisposedException(nameof(source));
             try
             {
-                Descriptor = storage.Descr;
-                if (Descriptor.typecode == NPTypeCode.Decimal)
-                    throw new NotSupportedException("NumPy's array interface cannot represent System.Decimal storage.");
-
                 _shape = storage.Shape;
                 _strideUnit = storage.StrideUnit;
                 _address = (nint)storage.DataAddress;
+                Descriptor = storage.Descr;
+                if (!includeDescriptor)
+                {
+                    _owner = owner;
+                    return;
+                }
+                if (Descriptor.typecode == NPTypeCode.Decimal)
+                    throw new NotSupportedException("NumPy's array interface cannot represent System.Decimal storage.");
                 typestr = Descriptor.str;
                 if (Descriptor.RecordLayout is { } record)
                 {
@@ -70,6 +77,30 @@ namespace NumSharp.Interop
             {
                 owner.Release();
                 throw;
+            }
+        }
+
+        private NDArrayInterface(NDArrayInterface source)
+        {
+            _shape = source._shape;
+            _address = source._address;
+            _strideUnit = source._strideUnit;
+            Descriptor = source.Descriptor;
+            _owner = source.AcquireOwner();
+        }
+
+        internal NDArrayInterface RetainAddress() => new NDArrayInterface(this);
+
+        internal unsafe long RemainingBytes
+        {
+            get
+            {
+                IArraySlice owner = Volatile.Read(ref _owner);
+                ObjectDisposedException.ThrowIf(owner is null, this);
+                Int128 offset = (Int128)(nuint)_address - (nuint)owner.Address;
+                if (offset < 0 || offset > owner.BytesLength)
+                    return 0;
+                return owner.BytesLength - (long)offset;
             }
         }
 

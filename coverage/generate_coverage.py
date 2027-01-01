@@ -1480,7 +1480,7 @@ def excluded_from_percentages(row: dict[str, Any]) -> str | None:
       inherits unchanged from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
       type); that class's own row counts the API, and the missing class shows through its class row and its own
       members (object_surfaces.object_surface_rows).
-    * ``python_runtime``: the API exposes a specific Python runtime object, with a reviewed contract and
+    * ``python_runtime``: the API depends directly on the Python runtime or distribution, with a reviewed contract and
       a pinned NumPy probe (runtime_contracts).
 
     All stay in the artifact and in the dashboard explorer with their status.
@@ -1944,7 +1944,7 @@ def markdown_text(summary: dict[str, Any], rows: list[dict[str, Any]], numpy_ver
         f"**{all_apis['excluded']['not_applicable']}** calls NumPy itself refuses, "
         f"**{all_apis['excluded']['inherited_repeat']}** members a class NumSharp has no type for (recarray, "
         "record, MaskedRecords) inherits unchanged from a class whose own rows count them, and "
-        f"**{all_apis['excluded']['python_runtime']}** APIs that expose Python runtime objects.",
+        f"**{all_apis['excluded']['python_runtime']}** APIs tied to the Python runtime or distribution.",
         "",
         f"The catalog includes **{summary['ufunc_protocols']['total']} per-ufunc protocol methods** "
         "(each public `numpy.ufunc` method on every ufunc export of the compared namespaces, plus the "
@@ -1960,7 +1960,7 @@ def markdown_text(summary: dict[str, Any], rows: list[dict[str, Any]], numpy_ver
         f"**{summary['python_protocols']['not_applicable']}** slots NumPy fills only to refuse every call "
         "(`del a[i]`, ordering comparisons on `ndarray.flags`), "
         f"**{summary['python_protocols']['inherited_repeat']}** inherited unchanged by a class NumSharp has no "
-        f"type for, and **{summary['python_protocols']['python_runtime']}** returning Python runtime objects.",
+        f"type for, and **{summary['python_protocols']['python_runtime']}** tied to the Python runtime.",
         "",
         f"Headline API availability: **{headline['coverage_percent']:.1f}%** "
         f"({headline['available']} of {headline['total']} default-scope APIs). "

@@ -6,6 +6,7 @@ import csv
 import importlib
 import inspect
 import io
+import json
 import sys
 import unittest
 import warnings
@@ -128,6 +129,16 @@ class CatalogTests(unittest.TestCase):
         # once the invented numpy.ndarray.interop.__array__) come from the ndarray object surface.
         actual = {row["id"] for row in self.catalog}
         self.assertEqual(set(), baseline - actual)
+
+    def test_frozen_016_gaps_remain_catalogued(self):
+        path = Path(__file__).with_name("fixtures") / "016-api-scope.json"
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        rows = snapshot["rows"]
+        ids = {row["id"] for row in rows}
+        self.assertEqual(269, len(ids))
+        self.assertEqual(len(ids), len(rows))
+        self.assertEqual({"missing": 266, "partial": 3}, collections.Counter(row["status"] for row in rows))
+        self.assertEqual(set(), ids - {row["id"] for row in self.catalog})
 
     def test_every_declared_extended_family_contributes_rows(self):
         surfaces = {row["surface"] for row in self.extended}

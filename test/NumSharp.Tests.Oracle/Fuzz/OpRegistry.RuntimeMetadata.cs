@@ -17,6 +17,13 @@ namespace NumSharp.Tests.Fuzz
             string member = api[(api.LastIndexOf('.') + 1)..];
             if (api.StartsWith("dtype.", StringComparison.Ordinal))
                 return ApplyDtypeProtocol(member, parameters);
+            if (api == "finfo.__str__")
+                return np.finfo(SurfStr(parameters, "descriptor")).__str__();
+            if (api is "iinfo.__str__" or "iinfo.key")
+            {
+                iinfo limits = np.iinfo(SurfStr(parameters, "descriptor"));
+                return member == "key" ? limits.key : limits.__str__();
+            }
             if (api.StartsWith("exceptions.AxisError.", StringComparison.Ordinal))
             {
                 AxisError error = parameters.ContainsKey("message")

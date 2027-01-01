@@ -50,8 +50,13 @@ namespace NumSharp.Backends
         }
 
         /// <summary>Creates a view with a foreign owner and an explicitly supplied layout.</summary>
-        internal static UnmanagedStorage OverExternalBuffer(IArraySlice slice, Shape layout, bool writeProtected)
-            => OverBuffer(slice, layout, baseStorage: null, externalBase: true, writeProtected: writeProtected);
+        internal static UnmanagedStorage OverExternalBuffer(IArraySlice slice, Shape layout, bool writeProtected, DType descr = null)
+        {
+            UnmanagedStorage storage = OverBuffer(slice, layout, baseStorage: null, externalBase: true, writeProtected: writeProtected);
+            if (descr is not null)
+                storage._descr = descr;
+            return storage;
+        }
 
         // ---------------------------------------------------------------------------------------------
         // ctors.c's PyArray_FromBuffer, the body of np.frombuffer (the np-layer dtype plan's Appendix D home): np.frombuffer's

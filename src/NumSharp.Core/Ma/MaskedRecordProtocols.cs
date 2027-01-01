@@ -63,12 +63,13 @@ namespace NumSharp
             return new TypeError($"Iterator operand 1 dtype could not be cast from {descriptor} to dtype('bool') according to the rule 'unsafe'");
         }
 
-        private NDMaskedArray RecordEquality(NDMaskedRecords source, object other, bool equals)
+        private object RecordEquality(NDMaskedArray source, object other, bool equals)
         {
-            source.CheckComparisonMask(other);
+            bool recordSubtype = source is NDMaskedRecords;
             using NDScope scope = NDScope.Open();
             NDArray leftMask = source._mask;
             NDArray rightMask = (other as NDMaskedArray)?._mask;
+            NDMaskedRecords.CheckComparisonMasks(leftMask, rightMask);
             NDArray inputMask = leftMask ?? rightMask;
             bool structuredMask = inputMask?.dtype.RecordLayout is not null;
             if (other is null)
@@ -105,7 +106,9 @@ namespace NumSharp
                     fullyMasked = fullyMasked.copy('K');
             }
 
-            NDArray check = NDRecArray.CompareStructuredArrays(left, right, equals);
+            NDArray check = NDRecArray.CompareStructuredArrays(left, right, equals, preserveRecordResult: recordSubtype);
+            if (!recordSubtype && check.IsNumPyScalar)
+                return fullyMasked is not null && (bool)fullyMasked ? NDMasked : scope.Returns(check);
             shape = check.Shape;
             if (fullyMasked is not null)
             {
@@ -123,7 +126,8 @@ namespace NumSharp
                     np.copyto(check, sameMask, where: fullyMasked);
                 }
             }
-            NDMaskedArray result = new NDMaskedRecords(check, fullyMasked).UpdateFrom(source);
+            NDMaskedArray result = recordSubtype ? new NDMaskedRecords(check, fullyMasked) : new NDMaskedArray(check, fullyMasked);
+            result.UpdateFrom(source);
             if (source._fill_value is { } fillValue)
                 result._fill_value = NDMaskedArray.ConvertFinalizeFill(fillValue, DType.Boolean);
             return Yield(scope, result);

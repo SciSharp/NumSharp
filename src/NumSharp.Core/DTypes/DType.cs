@@ -118,7 +118,7 @@ namespace NumSharp
     /// </example>
     /// </remarks>
     /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.dtype.html#numpy.dtype</remarks>
-    public sealed class DType : IEquatable<DType>
+    public sealed partial class DType : IEquatable<DType>
     {
         /// <summary>
         ///     The LEGACY kind map the old promotion engine (<see cref="np._FindCommonType(NPTypeCode[], NPTypeCode[])"/>)

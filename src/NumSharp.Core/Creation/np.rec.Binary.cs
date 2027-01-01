@@ -52,7 +52,7 @@ namespace NumSharp
                 {
                     NDArray ndarray when ndarray.ndim > 0 => ndarray.Shape.dimensions[0],
                     NDArray => throw new TypeError("len() of unsized object"),
-                    MemoryView memory when memory.ndim > 0 => memory.obj.Shape.dimensions[0],
+                    MemoryView memory when memory.ndim > 0 => memory.Length,
                     MemoryView => throw new TypeError("0-dim memory has no length"),
                     ReadOnlyMemory<byte> bytes => bytes.Length,
                     Memory<byte> bytes => bytes.Length,

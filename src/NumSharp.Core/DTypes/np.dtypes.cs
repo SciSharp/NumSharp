@@ -27,6 +27,15 @@ namespace NumSharp
         [ModuleName("np.dtypes")]
         public static class dtypes
         {
+            /// <summary>Registers a DLPack (code, bits) pair and a NumPy dtype descriptor for CPU tensor exchange.</summary>
+            /// <remarks>Pass a <see cref="DType"/> instance. Built-in wire types take precedence over the registry.</remarks>
+            public static void register_dlpack_dtype((long code, long bits) dlpack_key, object dtype)
+                => Interop.DLPackTypeRegistry.Register(dlpack_key.code, dlpack_key.bits, dtype);
+
+            /// <summary>Registers a DLPack key provided as a two-element tuple or sequence.</summary>
+            public static void register_dlpack_dtype(object dlpack_key, object dtype)
+                => Interop.DLPackTypeRegistry.Register(dlpack_key, dtype);
+
             /// <summary><c>numpy.dtypes.BoolDType</c>.</summary>
             public static LegacyBuiltinDTypeMeta BoolDType => DTypeRegistry.Bool;
             /// <summary><c>numpy.dtypes.Int8DType</c>.</summary>

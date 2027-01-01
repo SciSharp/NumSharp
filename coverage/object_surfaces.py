@@ -139,6 +139,10 @@ MEMBER_ALIASES = {
     ("ma.MaskedArray", "get_real"): "GetReal",
     ("ma.MaskedArray", "get_imag"): "GetImag",
     ("ma.MaskedArray", "set_fill_value"): "SetFillValue",
+    ("ma.mrecords.MaskedRecords", "get_fill_value"): "GetFillValue",
+    ("ma.mrecords.MaskedRecords", "get_real"): "GetReal",
+    ("ma.mrecords.MaskedRecords", "get_imag"): "GetImag",
+    ("ma.mrecords.MaskedRecords", "set_fill_value"): "SetFillValue",
 }
 
 
@@ -366,6 +370,9 @@ _DELETE_REFUSED = ("NumPy fills the item-deletion slot only to refuse it: `del x
 _ORDERING_REFUSED = ("NumPy's comparison slot on this type supports only == and !=: every ordering "
                      "comparison returns NotImplemented, so Python raises TypeError (CPython derives all six "
                      "comparison methods from one C slot).")
+_RECORD_UNARY_REFUSED = ("The scalar slot in numpy/_core/src/multiarray/scalartypes.c.src calls PyArray_FromScalar "
+                         "and the corresponding unary ufunc. A record has VoidDType whether it is named or opaque. "
+                         "The ufunc has no VoidDType loop and the slot has no second operand or override fallback.")
 _TYPE_VARS_REFUSED = ("NumPy's numbertype_class_getitem always raises TypeError because this concrete "
                       "scalar class has no remaining type variables (scalartypes.c.src).")
 
@@ -375,6 +382,7 @@ _TYPE_VARS_REFUSED = ("NumPy's numbertype_class_getitem always raises TypeError 
 #: (the protocol is public and can be called) and marked ``not_applicable``, as a ufunc method NumPy
 #: rejects is. test_object_surfaces calls every entry on a NumPy instance and asserts the refusal.
 REFUSED_PROTOCOLS: dict[tuple[str, str], str] = {
+    **{("record", name): _RECORD_UNARY_REFUSED for name in ("__pos__", "__neg__", "__invert__")},
     **{(owner, "__delitem__"): _DELETE_REFUSED for owner in (
         "ndarray", "matrix", "recarray", "char.chararray", "memmap", "ma.MaskedArray",
         "ma.mrecords.MaskedRecords", "record", "flatiter", "nditer", "ndarray.flags", "void")},
@@ -384,7 +392,6 @@ REFUSED_PROTOCOLS: dict[tuple[str, str], str] = {
         "byte", "ubyte", "short", "ushort", "intc", "uintc", "long", "ulong", "longlong", "ulonglong",
         "half", "single", "double", "longdouble", "csingle", "cdouble", "clongdouble", "timedelta64")},
 }
-
 
 def protocol_refusal(owner: str, name: str) -> str | None:
     """Return why NumPy refuses every call of a protocol on an owner, or None when calls can succeed.
@@ -1378,12 +1385,13 @@ def scalar_type_rows(
             seen_ids.add(row_id)
             kind = member_kind(cls, name)
             refusal = protocol_refusal(canonical, name)
-            member = None if refusal else members.get(name)
+            unsupported_buffer = name == "__buffer__" and canonical in {"generic", "object_", "longdouble", "clongdouble"}
+            member = None if refusal or unsupported_buffer else members.get(name)
             if member and (member["kind"] == "method") != (kind == "method"):
                 member = None
             # ndarray's adapters and spelling rules apply: the scalar IS the 0-d NDArray those rules describe.
             credit = None
-            if member is None and ndarray is not None and is_protocol_name(name) and not refusal:
+            if member is None and ndarray is not None and is_protocol_name(name) and not refusal and not unsupported_buffer:
                 credit = protocol_credit("ndarray", name, SCALAR_CLR_TYPE, ndarray)
             matched = member is not None or credit is not None
             paths: list[str] = []
@@ -1401,6 +1409,13 @@ def scalar_type_rows(
                           "(NumPy's scalar repr and its no-op mutators, for example, differ from a 0-d array's).")
                 if credit is not None:
                     notes += " " + credit.note
+            elif unsupported_buffer:
+                if canonical == "generic":
+                    notes += " The custom scalar buffer slot is unavailable."
+                elif canonical == "object_":
+                    notes += " NumSharp has no object-pointer dtype to export."
+                else:
+                    notes += " Extended-precision scalar buffer export is deferred."
             else:
                 notes += " NDArray has no member of this name and no C# spelling of this protocol."
             if refusal:
@@ -1457,6 +1472,7 @@ def scalar_type_rows(
 #: DType properties, == / != DType's operators, hash and str / repr DType's adapters (REVIEWED_PROTOCOL_ADAPTERS).
 #: Without the entry the class-name match finds no NumSharp type named StringDType and credits nothing.
 CLASS_MEMBER_OWNERS: dict[str, str] = {
+    "numpy.errstate": "NumSharp.NDErrState",
     "numpy.dtypes.StringDType": "NumSharp.DType",
     "numpy.ma.mvoid": "NumSharp.NDMVoid",
 }

@@ -18,7 +18,10 @@ namespace NumSharp.Tests.Fuzz
             {
                 using NDScope scope = NDScope.Open();
                 string variant = SurfNullableStr(parameters, "variant");
-                object source = ExchangeSource(owner, path, variant);
+                object source = member == "ctypes" && variant == "wide-axis"
+                    ? np.broadcast_to(NDArray.Scalar((byte)7), Shape.Vector(70_000)) : ExchangeSource(owner, path, variant);
+                if (member == "ctypes" && variant == "temporal")
+                    ((NDArray)source).SetAtIndex(new TimeDelta64Value(7), 0);
                 if (parameters.ContainsKey("reverse"))
                     source = source switch
                     {
@@ -29,6 +32,8 @@ namespace NumSharp.Tests.Fuzz
                     };
                 NDMaskedArray masked = source as NDMaskedArray;
                 NDArray data = masked?._data ?? (NDArray)source;
+                if (member == "ctypes")
+                    return DescribeCtypes(masked, data);
                 if (member == "__array_namespace__")
                 {
                     object version = parameters.TryGetValue("version", out JsonElement option) ? ExchangeVersion(option) : null;
@@ -160,7 +165,10 @@ namespace NumSharp.Tests.Fuzz
                 $"{RecordValueText(result.data)}/{RecordValueText(result.mask)}";
 
         private static string RecordMemoryViewText(np.MemoryView data)
-            => $"buffer:{PyRepr(data.shape)}:{PyRepr(data.strides)}:{PythonBool(data.@readonly)}:" +
-                Convert.ToHexString(data.tobytes()).ToLowerInvariant();
+        {
+            using (data)
+                return $"buffer:{PyRepr(data.shape)}:{PyRepr(data.strides)}:{PythonBool(data.@readonly)}:" +
+                    Convert.ToHexString(data.tobytes()).ToLowerInvariant();
+        }
     }
 }

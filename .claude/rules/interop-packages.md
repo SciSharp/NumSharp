@@ -387,8 +387,22 @@ None of these computes NumSharp operations: each converts tensors between NumSha
   an imported buffer because its base is the capsule.
 - Export uses one native block for the DLPack header, shape and strides. The deleter holds and releases one ARC reference.
   Use `max_version: (1, 0)` for the versioned ABI and read-only exports. `copy: true` requests an independent array.
-- The CPU ABI supports bool, integers, float16/32/64, and complex128 at native byte order. DLPack complex64 does
-  not yet have a NumSharp storage lane. GPU tensors need a separate backend.
+- The CPU ABI supports bool, integers, float16/32/64, and complex64/128 at native byte order. GPU tensors need a
+  separate backend.
+- `np.dtypes.register_dlpack_dtype((code, bits), dtype)` adds a process-wide fallback for additional CPU descriptors.
+  Registered types can exchange native fixed-width data, including text, records and temporal units. Built-in wire
+  types take precedence. Zero-width, reference-containing and top-level subarray descriptors cannot be transferred
+  through NumSharp's raw tensor buffer.
+
+## Native buffers and libraries
+
+- `np.ctypeslib.as_array` shares managed array storage through a pin or views a native pointer with a supplied shape.
+  The caller keeps raw memory alive. An `NDArrayPointer<T>` carries its own reference, and an imported view retains
+  the buffer independently. The importer checks the available extent and preserves write protection for leased memory.
+- `np.ctypeslib.as_ctypes` leases a writable C-contiguous buffer of C scalar values. The lease carries its native
+  address, dtype, dimensions and byte strides.
+- `np.ctypeslib.load_library` loads a shared library by path. Keep its disposable handle open while using an export
+  address. Suffix inference uses the platform's shared-library extension.
 
 ## The pythonnet bridge carries text
 

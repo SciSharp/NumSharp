@@ -83,8 +83,9 @@ namespace NumSharp
     {
         internal object EqualityOperator(ComparisonOp operation, NDMaskedArray left, object other)
         {
-            if (left is NDMaskedRecords records && records.dtype.RecordLayout is not null)
-                return RecordEquality(records, other, operation == ComparisonOp.Equal);
+            if (left is NDMaskedRecords && left.dtype.RecordLayout is not null ||
+                left.typecode == NPTypeCode.Void && other is NDRecord)
+                return RecordEquality(left, other, operation == ComparisonOp.Equal);
             using NDScope scope = NDScope.Open();
             NDMaskedArray result = ComparisonOperator(operation, left, other);
             if (result.ndim == 0 && result._mask is null)
