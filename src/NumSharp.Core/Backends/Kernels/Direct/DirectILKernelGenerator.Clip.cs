@@ -5,6 +5,8 @@ using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
 // DirectILKernelGenerator.Clip — IL-generated clip kernels
@@ -53,7 +55,7 @@ using System.Runtime.CompilerServices;
 // The same kernel handles in-place (src == dst) and fused copy+clip
 // (src != dst) — the pointers are independent.
 //
-// Non-SIMD dtypes (Char, Decimal, Half, Complex) get a pure scalar IL loop.
+// Decimal and Complex use the scalar IL loop. Half has a dedicated bitwise kernel.
 // Complex / Half delegate the per-element clamp to small static helpers
 // that implement NaN-aware semantics; the loop itself is IL.
 // =============================================================================
@@ -98,6 +100,13 @@ namespace NumSharp.Backends.Kernels
             NPTypeCode dtype, ClipMode mode, ClipBoundsKind kind,
             void* src, void* dst, long size, void* lo, void* hi)
         {
+            if (dtype == NPTypeCode.Complex && mode == ClipMode.BothBounds && kind == ClipBoundsKind.Scalar &&
+                size >= 16 && Avx.IsSupported && !ComplexIsNaN(*(Complex*)lo) && !ComplexIsNaN(*(Complex*)hi))
+            {
+                ClipComplexPairs((Complex*)src, (Complex*)dst, size, *(Complex*)lo, *(Complex*)hi);
+                return;
+            }
+            dtype = ClipLane(dtype, mode);
             // Bit 24 = the streaming-store variant (Complex = 128 occupies bit 23 of the dtype field, so no collision).
             bool streaming = UseClipStreamingStores(dtype, src, dst, size);
             int key = (streaming ? 1 << 24 : 0) | ((int)dtype << 16) | ((int)mode << 8) | (int)kind;
@@ -118,7 +127,37 @@ namespace NumSharp.Backends.Kernels
         /// 4-10 MB results gain at most ~1.2x for the producer while evicting a result a consumer could still read from
         /// L3, so they keep plain stores.
         /// </remarks>
-        internal const long ClipStreamingMinBytes = 16L << 20;
+        private const long ClipStreamingMinBytes = 16L << 20;
+
+        // Two independent (real, imaginary) pairs. NumPy clip uses strict
+        // lexicographic comparisons, so a tie selects the bound, including
+        // its zero signs. Either NaN component preserves the whole input.
+        private static unsafe void ClipComplexPairs(Complex* src, Complex* dst, long n, Complex lo, Complex hi)
+        {
+            var low = Vector256.Create(lo.Real, lo.Imaginary, lo.Real, lo.Imaginary);
+            var high = Vector256.Create(hi.Real, hi.Imaginary, hi.Real, hi.Imaginary);
+            long i = 0;
+            for (; i <= n - 2; i += 2)
+            {
+                var z = Avx.LoadVector256((double*)(src + i));
+                var nan = Avx.CompareUnordered(z, z);
+                var preserve = nan | Avx.Permute(nan, 5);
+                var above = GreaterPairs(z, low);
+                var x = Avx.BlendVariable(low, z, above);
+                var below = GreaterPairs(high, x);
+                var y = Avx.BlendVariable(high, x, below);
+                Avx.Store((double*)(dst + i), Avx.BlendVariable(y, z, preserve));
+            }
+            if (i < n) dst[i] = ComplexClipMin(ComplexClipMax(src[i], lo), hi);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<double> GreaterPairs(Vector256<double> a, Vector256<double> b)
+        {
+            var gt = Avx.CompareGreaterThan(a, b);
+            var eq = Avx.CompareEqual(a, b);
+            return Avx.UnpackLow(gt, gt) | (Avx.UnpackLow(eq, eq) & Avx.UnpackHigh(gt, gt));
+        }
 
         /// <summary>
         /// Test hook: forces the streaming-store variant on (<c>true</c>) or off (<c>false</c>) whatever the size; <c>null</c>
@@ -279,10 +318,17 @@ namespace NumSharp.Backends.Kernels
             return (ClipKernel)dm.CreateDelegate(typeof(ClipKernel));
         }
 
-        // Vector<T>.Min/Max exist for: byte, sbyte, short, ushort, int, uint,
-        // long, ulong (since .NET 8), float, double. They don't exist for
-        // Char (unsigned 16-bit but no overload) — we route Char through the
-        // scalar IL loop.
+        // Char has the unsigned ordering and storage of a UInt16.
+        // NumPy's two-bound BOOL_clip compares raw unsigned bytes (including values
+        // other than 0 and 1). One-bound Boolean calls use the logical ufunc instead.
+        // Select the lane only after dtype resolution and any required buffering.
+        internal static NPTypeCode ClipLane(NPTypeCode type, ClipMode? mode) => type switch
+        {
+            NPTypeCode.Boolean when mode == ClipMode.BothBounds => NPTypeCode.Byte,
+            NPTypeCode.Char => NPTypeCode.UInt16,
+            _ => type
+        };
+
         private static bool SupportsVectorMinMax(NPTypeCode dtype) => dtype switch
         {
             NPTypeCode.Byte or NPTypeCode.SByte or
@@ -476,7 +522,7 @@ namespace NumSharp.Backends.Kernels
         /// as commutative only for integer lanes), which the oracle's signed-zero tie cases pin: a
         /// swapped pair would turn <c>clip(-0.0, 0.0, 1.0)</c> from -0.0 into +0.0.
         /// </remarks>
-        internal static bool TryGetX86OrderedMaxMin(Type laneType, out MethodInfo max, out MethodInfo min)
+        private static bool TryGetX86OrderedMaxMin(Type laneType, out MethodInfo max, out MethodInfo min)
         {
             max = null;
             min = null;
@@ -792,7 +838,7 @@ namespace NumSharp.Backends.Kernels
         /// sized numerics and decimal call <c>Math.Max</c> / <c>Math.Min</c>; char, which has no <c>Math.Max</c> overload,
         /// gets an inline compare-and-select.
         /// </remarks>
-        internal static void EmitScalarClamp(ILGenerator il, NPTypeCode dtype, bool isMax, bool nanIgnore = false, bool clipSelection = false)
+        private static void EmitScalarClamp(ILGenerator il, NPTypeCode dtype, bool isMax, bool nanIgnore = false, bool clipSelection = false)
         {
             // Refused before anything is emitted, so a bad request cannot leave a half-written body behind.
             if (nanIgnore && clipSelection)
@@ -898,14 +944,14 @@ namespace NumSharp.Backends.Kernels
         // Returning canonical Half.NaN here — as this once did — silently rewrote the payload
         // on every emitted-IL route (mixed-dtype keys, SimdChunk, np.clip's Half clamp).
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Half HalfMaxNaN(Half a, Half b)
+        private static Half HalfMaxNaN(Half a, Half b)
         {
             if (Half.IsNaN(a)) return a;
             if (Half.IsNaN(b)) return b;
             return a >= b ? a : b;
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Half HalfMinNaN(Half a, Half b)
+        private static Half HalfMinNaN(Half a, Half b)
         {
             if (Half.IsNaN(a)) return a;
             if (Half.IsNaN(b)) return b;
@@ -915,14 +961,14 @@ namespace NumSharp.Backends.Kernels
         // Half NaN-IGNORING max/min (np.fmax / np.fmin): the non-NaN operand wins.
         // Tie convention follows HalfMaxNaN/HalfMinNaN (first operand on an equal tie).
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Half HalfMaxNum(Half a, Half b)
+        private static Half HalfMaxNum(Half a, Half b)
         {
             if (Half.IsNaN(b)) return a;   // b-first: both-NaN -> a (first), per the array ufunc loop
             if (Half.IsNaN(a)) return b;
             return a >= b ? a : b;
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Half HalfMinNum(Half a, Half b)
+        private static Half HalfMinNum(Half a, Half b)
         {
             if (Half.IsNaN(b)) return a;
             if (Half.IsNaN(a)) return b;
@@ -947,7 +993,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="b">The second operand (the bound).</param>
         /// <returns><paramref name="a"/> when it is NaN or strictly greater, else <paramref name="b"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatMaxNaN(float a, float b) => float.IsNaN(a) ? a : (a > b ? a : b);
+        private static float FloatMaxNaN(float a, float b) => float.IsNaN(a) ? a : (a > b ? a : b);
 
         /// <summary>
         /// float32 <c>np.minimum</c> of one pair: a NaN in either operand propagates (the first one's when both are NaN),
@@ -957,7 +1003,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="b">The second operand (the bound).</param>
         /// <returns><paramref name="a"/> when it is NaN or strictly less, else <paramref name="b"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatMinNaN(float a, float b) => float.IsNaN(a) ? a : (a < b ? a : b);
+        private static float FloatMinNaN(float a, float b) => float.IsNaN(a) ? a : (a < b ? a : b);
 
         /// <summary>
         /// float64 <c>np.maximum</c> of one pair: a NaN in either operand propagates (the first one's when both are NaN),
@@ -967,7 +1013,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="b">The second operand (the bound).</param>
         /// <returns><paramref name="a"/> when it is NaN or strictly greater, else <paramref name="b"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleMaxNaN(double a, double b) => double.IsNaN(a) ? a : (a > b ? a : b);
+        private static double DoubleMaxNaN(double a, double b) => double.IsNaN(a) ? a : (a > b ? a : b);
 
         /// <summary>
         /// float64 <c>np.minimum</c> of one pair: a NaN in either operand propagates (the first one's when both are NaN),
@@ -977,7 +1023,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="b">The second operand (the bound).</param>
         /// <returns><paramref name="a"/> when it is NaN or strictly less, else <paramref name="b"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleMinNaN(double a, double b) => double.IsNaN(a) ? a : (a < b ? a : b);
+        private static double DoubleMinNaN(double a, double b) => double.IsNaN(a) ? a : (a < b ? a : b);
 
         // float32/float64 clip with two SCALAR bounds — NumPy's const fast path (clip.cpp
         // _npy_clip_const_minmax_, floating_point_tag): x < lo ? lo : x, then x > hi ? hi : x. A tie keeps
@@ -993,28 +1039,28 @@ namespace NumSharp.Backends.Kernels
         /// <param name="lo">The lower bound (never NaN here).</param>
         /// <returns><paramref name="lo"/> when <c>x &lt; lo</c>, else <paramref name="x"/> (a tie or a NaN element keeps the element).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatClipLowSelect(float x, float lo) => x < lo ? lo : x;
+        private static float FloatClipLowSelect(float x, float lo) => x < lo ? lo : x;
 
         /// <summary>The upper half of NumPy's float32 const clip: the bound replaces the element only when the element is strictly above it.</summary>
         /// <param name="x">The element (after the lower half).</param>
         /// <param name="hi">The upper bound (never NaN here).</param>
         /// <returns><paramref name="hi"/> when <c>x &gt; hi</c>, else <paramref name="x"/> (a tie or a NaN element keeps the element).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatClipHighSelect(float x, float hi) => x > hi ? hi : x;
+        private static float FloatClipHighSelect(float x, float hi) => x > hi ? hi : x;
 
         /// <summary>The lower half of NumPy's float64 const clip: the bound replaces the element only when the element is strictly below it.</summary>
         /// <param name="x">The element.</param>
         /// <param name="lo">The lower bound (never NaN here).</param>
         /// <returns><paramref name="lo"/> when <c>x &lt; lo</c>, else <paramref name="x"/> (a tie or a NaN element keeps the element).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleClipLowSelect(double x, double lo) => x < lo ? lo : x;
+        private static double DoubleClipLowSelect(double x, double lo) => x < lo ? lo : x;
 
         /// <summary>The upper half of NumPy's float64 const clip: the bound replaces the element only when the element is strictly above it.</summary>
         /// <param name="x">The element (after the lower half).</param>
         /// <param name="hi">The upper bound (never NaN here).</param>
         /// <returns><paramref name="hi"/> when <c>x &gt; hi</c>, else <paramref name="x"/> (a tie or a NaN element keeps the element).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleClipHighSelect(double x, double hi) => x > hi ? hi : x;
+        private static double DoubleClipHighSelect(double x, double hi) => x > hi ? hi : x;
 
         // float32/float64 NaN-IGNORING max/min — np.fmax / np.fmin ARRAY semantics (probed
         // 2.4.2): a NaN operand is skipped and the OTHER operand returned. The NaN checks are
@@ -1025,13 +1071,13 @@ namespace NumSharp.Backends.Kernels
         // np.fmax([+0],[-0]) -> -0 like np.maximum. Used by EmitScalarClamp(nanIgnore:true) and
         // the strided fmax/fmin loop.
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatMaxNum(float a, float b) => float.IsNaN(b) ? a : (float.IsNaN(a) ? b : (a > b ? a : b));
+        private static float FloatMaxNum(float a, float b) => float.IsNaN(b) ? a : (float.IsNaN(a) ? b : (a > b ? a : b));
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatMinNum(float a, float b) => float.IsNaN(b) ? a : (float.IsNaN(a) ? b : (a < b ? a : b));
+        private static float FloatMinNum(float a, float b) => float.IsNaN(b) ? a : (float.IsNaN(a) ? b : (a < b ? a : b));
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleMaxNum(double a, double b) => double.IsNaN(b) ? a : (double.IsNaN(a) ? b : (a > b ? a : b));
+        private static double DoubleMaxNum(double a, double b) => double.IsNaN(b) ? a : (double.IsNaN(a) ? b : (a > b ? a : b));
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleMinNum(double a, double b) => double.IsNaN(b) ? a : (double.IsNaN(a) ? b : (a < b ? a : b));
+        private static double DoubleMinNum(double a, double b) => double.IsNaN(b) ? a : (double.IsNaN(a) ? b : (a < b ? a : b));
 
         // Complex: lexicographic order on (real, imag), in two families that differ on ties and on a bound's NaN:
         //   * the ufunc loops (loops.c.src CDOUBLE_maximum / minimum / fmax / fmin), which compare with
@@ -1065,7 +1111,7 @@ namespace NumSharp.Backends.Kernels
         /// NaN, <c>CGE(a, b)</c> is false whatever <c>a</c> is, so <c>b</c> is returned.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Complex ComplexMaxNaN(Complex a, Complex b)
+        private static Complex ComplexMaxNaN(Complex a, Complex b)
         {
             if (ComplexIsNaN(a)) return a;
             if (ComplexIsNaN(b)) return b;
@@ -1087,7 +1133,7 @@ namespace NumSharp.Backends.Kernels
         /// <remarks>The last line keeps <paramref name="a"/> unless its imaginary part is strictly greater — <c>CLE</c>'s
         /// non-strict tie, the mirror of <see cref="ComplexMaxNaN"/>.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Complex ComplexMinNaN(Complex a, Complex b)
+        private static Complex ComplexMinNaN(Complex a, Complex b)
         {
             if (ComplexIsNaN(a)) return a;
             if (ComplexIsNaN(b)) return b;
@@ -1111,7 +1157,7 @@ namespace NumSharp.Backends.Kernels
         /// NaN guard and <c>a.im &gt;= b.im</c> — so <paramref name="b"/> is returned, as the second test here does.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Complex ComplexMaxNum(Complex a, Complex b)
+        private static Complex ComplexMaxNum(Complex a, Complex b)
         {
             if (ComplexIsNaN(b)) return a;   // b-first: both-NaN -> a (first)
             if (ComplexIsNaN(a)) return b;
@@ -1132,7 +1178,7 @@ namespace NumSharp.Backends.Kernels
         /// <c>&lt;=</c> it; else <paramref name="b"/> (also when only <paramref name="a"/> holds a NaN).</returns>
         /// <remarks>The mirror of <see cref="ComplexMaxNum"/>; the last line is <c>CLE</c>'s non-strict tie.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Complex ComplexMinNum(Complex a, Complex b)
+        private static Complex ComplexMinNum(Complex a, Complex b)
         {
             if (ComplexIsNaN(b)) return a;
             if (ComplexIsNaN(a)) return b;
@@ -1155,7 +1201,7 @@ namespace NumSharp.Backends.Kernels
         /// lexicographically; else <paramref name="b"/> (a NaN real part in <paramref name="b"/> fails every comparison, so
         /// such a bound is returned).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Complex ComplexClipMax(Complex a, Complex b)
+        private static Complex ComplexClipMax(Complex a, Complex b)
             => ComplexIsNaN(a) || (a.Real == b.Real ? a.Imaginary > b.Imaginary : a.Real > b.Real) ? a : b;
 
         /// <summary>
@@ -1170,7 +1216,7 @@ namespace NumSharp.Backends.Kernels
         /// <returns><paramref name="a"/> when it holds a NaN or is strictly less than <paramref name="b"/>
         /// lexicographically; else <paramref name="b"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Complex ComplexClipMin(Complex a, Complex b)
+        private static Complex ComplexClipMin(Complex a, Complex b)
             => ComplexIsNaN(a) || (a.Real == b.Real ? a.Imaginary < b.Imaginary : a.Real < b.Real) ? a : b;
 
         #endregion

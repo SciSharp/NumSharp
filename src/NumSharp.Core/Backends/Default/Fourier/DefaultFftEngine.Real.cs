@@ -57,8 +57,10 @@ namespace NumSharp.Backends
             if (aa.Length == 0)
                 throw new IndexError("list index out of range");
             a = RawFft(a, ss[aa.Length - 1], aa[aa.Length - 1], isReal: true, isForward: true, norm, @out, "rfft", floatPrec);
+            // Every complex pass's operand is an intermediate (the rfft's result or the previous pass's): it may be
+            // written in place when its length keeps the shape - NumPy's bytes and layout, one array for every pass.
             for (int ii = aa.Length - 2; ii >= 0; ii--)
-                a = RawFft(a, ss[ii], aa[ii], isReal: false, isForward: true, norm, @out, "fft", floatPrec);
+                a = RawFft(a, ss[ii], aa[ii], isReal: false, isForward: true, norm, @out, "fft", floatPrec, operandIsIntermediate: true);
             return a;
         }
 
@@ -87,8 +89,12 @@ namespace NumSharp.Backends
             // CookNdArgs reaches that access first — see the report's shared-core escalation.)
             if (aa.Length == 0)
                 throw new IndexError("list index out of range");
+            // NumPy runs these passes without the provided out; from the second one on, each may write into the previous
+            // pass's own result when its length keeps the shape - the caller's operand is never written.
+            NDArray operand = a;
             for (int ii = 0; ii < aa.Length - 1; ii++)
-                a = RawFft(a, ss[ii], aa[ii], isReal: false, isForward: false, norm, @out: null, "ifft", floatPrec);
+                a = RawFft(a, ss[ii], aa[ii], isReal: false, isForward: false, norm, @out: null, "ifft", floatPrec,
+                    operandIsIntermediate: !ReferenceEquals(a, operand));
             a = RawFft(a, ss[aa.Length - 1], aa[aa.Length - 1], isReal: true, isForward: false, norm, @out, "irfft", floatPrec);
             return a;
         }

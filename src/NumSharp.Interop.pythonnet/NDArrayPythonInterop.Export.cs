@@ -70,10 +70,9 @@ namespace NumSharp.Interop.PythonNet
             // The converted array is a TEMPORARY nobody but this export can ever dispose: the numpy view
             // is built over ITS buffer, so the ExportKeeper takes ownership of it (ownsSource) and
             // disposes it when Python lets go. Without that, the temporary's own ARC reference would
-            // only ever be dropped by ~NDArray — which merely ABANDONS the buffer (no free at zero;
-            // the block is reclaimed a GC cycle after the finalizer runs) — so every Decimal export left
-            // its float64 buffer to two collections' worth of finalizer latency instead of freeing it
-            // the moment the last Python-side view died.
+            // stay counted for good (an array has no finalizer), so every Decimal export left its float64
+            // buffer to a collection's finalizer instead of freeing it the moment the last Python-side
+            // view died.
             NDArray converted = null;
             if (source.typecode == NPTypeCode.Decimal)
                 source = converted = source.astype(NPTypeCode.Double);

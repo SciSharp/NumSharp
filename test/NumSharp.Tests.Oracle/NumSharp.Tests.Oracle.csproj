@@ -63,6 +63,9 @@
 
   <!-- Differential-fuzzer oracle corpus: committed JSONL replayed by MSTest (no Python in CI). -->
   <ItemGroup>
+    <None Update="Fuzz\ctan.linux-x64.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fuzz\libm.linux-x64.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fuzz\fft79.numpy.bin" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fuzz\corpus\**\*.jsonl">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

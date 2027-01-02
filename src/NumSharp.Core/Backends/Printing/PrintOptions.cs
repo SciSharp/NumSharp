@@ -46,7 +46,8 @@ namespace NumSharp.Backends.Printing
         /// <summary>Legacy print mode as an int. <see cref="long.MaxValue"/> (sys.maxsize) means no legacy mode.</summary>
         public long legacy = long.MaxValue;
 
-        internal PrintOptions Clone() => (PrintOptions)MemberwiseClone();
+        /// <summary>Copy the current field values into independently editable print options.</summary>
+        public PrintOptions Clone() => (PrintOptions)MemberwiseClone();
 
         /// <summary>
         ///     The options of the current flow: NumPy keeps them in a <c>ContextVar</c> (<c>format_options</c>), and

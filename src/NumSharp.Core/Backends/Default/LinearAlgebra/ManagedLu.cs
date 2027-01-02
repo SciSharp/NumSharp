@@ -131,7 +131,7 @@ namespace NumSharp.Backends
             T DetFromSign(T sign, double logabsdet);
         }
 
-        internal readonly struct DoubleOps : ILuOps<double>
+        private readonly struct DoubleOps : ILuOps<double>
         {
             public double One => 1.0;
             public double Zero => 0.0;
@@ -160,7 +160,7 @@ namespace NumSharp.Backends
             public double DetFromSign(double sign, double logabsdet) => sign * Math.Exp(logabsdet);
         }
 
-        internal readonly struct ComplexOps : ILuOps<Complex>
+        private readonly struct ComplexOps : ILuOps<Complex>
         {
             public Complex One => Complex.One;
             public Complex Zero => Complex.Zero;
@@ -171,7 +171,11 @@ namespace NumSharp.Backends
             // so the pivot SEQUENCE matches NumPy's.
             public double PivotMag(Complex v) => Math.Abs(v.Real) + Math.Abs(v.Imaginary);
 
-            public Complex Div(Complex a, Complex b) => a / b;
+            /// <summary>A quotient by Smith's formula, spelled out because the operator's answer for NaN parts depends on the runtime.</summary>
+            /// <param name="a">The dividend.</param>
+            /// <param name="b">The divisor, a pivot.</param>
+            /// <returns><see cref="NDComplexMath.SmithDivide"/>'s quotient.</returns>
+            public Complex Div(Complex a, Complex b) => NDComplexMath.SmithDivide(a, b);
 
             public void AxpyNeg(Complex* y, Complex* x, Complex alpha, long n)
             {
@@ -203,7 +207,7 @@ namespace NumSharp.Backends
             public void DivRow(Complex* y, Complex d, long n)
             {
                 for (long i = 0; i < n; i++)
-                    y[i] /= d;
+                    y[i] = NDComplexMath.SmithDivide(y[i], d);
             }
 
             public void FoldStep(Complex z, ref Complex sign, ref double logacc)
@@ -460,6 +464,7 @@ namespace NumSharp.Backends
             return result;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static NDArray SolveCore<T, TOps>(NDArray a, NDArray b, bool oneDim)
             where T : unmanaged
             where TOps : struct, ILuOps<T>

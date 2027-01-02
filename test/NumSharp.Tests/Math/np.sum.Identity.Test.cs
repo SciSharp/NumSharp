@@ -163,7 +163,7 @@ namespace NumSharp.Tests.Math
             Check(fails, "evaluate NanMean f32 (1,1) axis0", () => np.evaluate(NDExpr.NanMean((NDExpr)F32(1).reshape(1, 1), 0)),
                   "float32 (1,) 00000000");
             Check(fails, "evaluate Sum c128 (1,3) axis0 keepdims",
-                  () => np.evaluate(NDExpr.Sum((NDExpr)C128(3).reshape(1, 3), 0, true)),
+                  () => np.evaluate(NDExpr.Sum((NDExpr)C128(3).reshape(1, 3), 0, keepdims: true)),
                   "complex128 (1,3) " + z64x3 + " " + z64x3);
             Check(fails, "evaluate Mean c128 (1,1) axis1", () => np.evaluate(NDExpr.Mean((NDExpr)C128(1).reshape(1, 1), 1)),
                   "complex128 (1,) 0000000000000000 0000000000000000");

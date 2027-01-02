@@ -21,11 +21,20 @@ namespace NumSharp.Tests.Fuzz.Lifetime
     /// </remarks>
     internal static class LifetimeChildProgram
     {
-        /// <summary>Dispatches <c>--numsharp-lifetime …</c> to <see cref="LifetimeChild.Run"/>; anything else is a no-op.</summary>
+        /// <summary>
+        ///     Dispatches <c>--numsharp-lifetime …</c> to <see cref="LifetimeChild.Run"/> and
+        ///     <c>--numsharp-cpu-profiles</c> to <see cref="Cpu.CpuProfileTable.Print"/>; anything else is a no-op.
+        /// </summary>
         /// <param name="args">The command line.</param>
         /// <returns>The child's exit code (0 on completion), or 0 for any other invocation.</returns>
         public static int Main(string[] args)
-            => args.Length > 0 && args[0] == LifetimeChild.Flag ? LifetimeChild.Run(args) : 0;
+        {
+            if (args.Length > 0 && args[0] == LifetimeChild.Flag)
+                return LifetimeChild.Run(args);
+            if (args.Length > 0 && args[0] == Cpu.CpuProfileTable.Flag)
+                return Cpu.CpuProfileTable.Print();
+            return 0;
+        }
     }
 
     /// <summary>

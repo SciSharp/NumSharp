@@ -190,14 +190,14 @@ namespace NumSharp.Backends
         ///     The TypeError Python's <c>int()</c> raises for <c>None</c> — what NumPy's integer setitem (and NumSharp's
         ///     <c>char</c>, NumPy's uint16) raises when <c>None</c> is stored into an integer array.
         /// </summary>
-        internal const string NoneIntoIntegerText =
+        private const string NoneIntoIntegerText =
             "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'";
 
         /// <summary>
         ///     The TypeError Python's <c>decimal.Decimal(None)</c> raises — NumSharp's answer for <c>None</c> stored into a
         ///     <c>decimal</c> array, a dtype NumPy does not have and one that cannot hold a NaN.
         /// </summary>
-        internal const string NoneIntoDecimalText = "conversion from NoneType to Decimal is not supported";
+        private const string NoneIntoDecimalText = "conversion from NoneType to Decimal is not supported";
 
         /// <summary>
         ///     Packs Python's <c>None</c> into one element of <paramref name="loop"/> — the element NumPy's setitem stores
@@ -313,7 +313,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The loop dtype's element type.</typeparam>
         /// <param name="slot">A slot filled by <see cref="TryPack"/>.</param>
         /// <returns>The packed value.</returns>
-        internal static T Read<T>(ReadOnlySpan<byte> slot) where T : unmanaged
+        private static T Read<T>(ReadOnlySpan<byte> slot) where T : unmanaged
             => Unsafe.ReadUnaligned<T>(ref Unsafe.AsRef(in slot[0]));
 
         /// <summary>

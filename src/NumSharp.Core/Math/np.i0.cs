@@ -43,14 +43,14 @@ namespace NumSharp
         // IMPLEMENTATION — one fused np.evaluate pass per precision:
         //   The cephes routine is a data-dependent Chebyshev recurrence (a Clenshaw
         //   loop over 30 / 25 coefficients with a per-element |x| <= 8 branch). It
-        //   CANNOT be an unrolled NDExpr tree — Clenshaw reuses b0 as both b1 and b2,
-        //   so a tree with no common-subexpression sharing explodes Fibonacci-like
-        //   and stack-overflows the emitter. Instead the whole scalar routine rides
-        //   ONE NDExpr.Call node (the np.kaiser pattern), so np.evaluate drives it
-        //   through NDIter: one pass, every memory layout (C/F/strided/broadcast/
-        //   negative-stride/sliced), no intermediate arrays (NumPy materializes ~30).
-        //   The per-precision delegate is a static readonly field so the compiled
-        //   kernel is cached once (a method group would JIT a fresh kernel per call).
+        //   is no use as an unrolled NDExpr tree: 55 coefficients in both branches of
+        //   every element, and one of the two is thrown away. The whole scalar routine
+        //   is a method instead, which the node NDExpr.I0 calls per element (NDExprI0
+        //   in NDExpr.Functions.cs picks the one of the operand's dtype), so np.evaluate
+        //   drives it through NDIter: one pass, every memory layout (C/F/strided/
+        //   broadcast/negative-stride/sliced), no intermediate arrays (NumPy
+        //   materializes ~30). The per-precision delegates are fields because
+        //   np.kaiser applies the double one itself.
         //
         // PERF (NPY/NS, Release, best-of-30 warm): the fused pass is COMPUTE-bound
         // (one scalar Clenshaw per element, zero intermediate arrays) where NumPy is

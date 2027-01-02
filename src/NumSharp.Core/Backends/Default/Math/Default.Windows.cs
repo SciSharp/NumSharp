@@ -19,12 +19,9 @@
 // IEEE-exact, and float64 cos is the same scalar Math.Cos the CRT and NumPy both call. Measured NPY/NS about 1.8x-9x at
 // 100K / 10M; at 1K a window sits at NumSharp's per-op NDIter-setup floor (window generation is compute-once).
 //
-// The M-dependent values (M-1, alpha, beta, i0(beta)) ride as 0-d float64 OPERANDS, never as literals: a literal is baked
-// into the fused kernel's IL (and its cache key), so every distinct M - the one parameter a window is called with - would
-// JIT its own kernel (about 1 ms) and hold its own program-cache entry. The operand form serves every M with ONE kernel per
-// window kind; the arithmetic is the same float64 arithmetic on a value loaded from memory instead of an IL constant, so the
-// result is bit-identical (a 0-d float64 operand promotes exactly like a weak float literal meeting a float64 array). The
-// fixed cost of a stride-0 operand (about 0.25 us, NDIter-level) is the price; the JIT it replaces is 4000x it.
+// The M-dependent values (M-1, alpha, beta, i0(beta)) ride as 0-d float64 OPERANDS, which the kernel reads from its parameter
+// block (NDExpr.Params.cs), as it reads a literal's value (NDExpr.Literals.cs): one kernel per window kind serves every M. The
+// two are the same float64 arithmetic here, a 0-d float64 operand and a weak float literal that meets a float64 array.
 
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Unmanaged;
@@ -110,8 +107,8 @@ namespace NumSharp.Backends
         /// <param name="a1">The cosine's weight (0.5 for hanning, 0.46 for hamming).</param>
         /// <returns>A new 1-D float64 array.</returns>
         /// <exception cref="ValueError"><paramref name="M"/> is NaN, +infinity or too large for arange to size.</exception>
-        /// <remarks>The weights are C# constants baked into the fused kernel: one kernel per (a0, a1) pair - one for hanning
-        ///     and one for hamming - serves every M, since M itself rides as a 0-d operand.</remarks>
+        /// <remarks>M is no part of the fused kernel, which serves every M. Hanning and hamming have one each, because 0.5 is a
+        ///     number that a kernel holds (NDExpr.Literals.cs) and 0.54 is not.</remarks>
         [NDScoped]
         private NDArray CosineWindow(double M, double a0, double a1)
         {

@@ -328,7 +328,7 @@ namespace NumSharp
         /// <param name="a">A polynomial argument (points, coefficients, a domain, an offset), or null.</param>
         /// <exception cref="NotSupportedException"><paramref name="a"/> is an S, U or <c>StringDType</c> array, or a
         ///     string.</exception>
-        internal static void ThrowIfText(object a)
+        private static void ThrowIfText(object a)
         {
             if (a is NDArray nd && Backends.Strings.NDStringUfuncs.IsText(nd))
                 throw TextArithmeticRefusal(nd);
@@ -1323,7 +1323,7 @@ namespace NumSharp
         ///     would be a measurable part of a short call.</para>
         /// </remarks>
         [SkipLocalsInit]
-        internal static bool TryDomainBlocked(in PolySeriesView v, NPTypeCode t, byte* dst, int size)
+        private static bool TryDomainBlocked(in PolySeriesView v, NPTypeCode t, byte* dst, int size)
         {
             if (DisableBlockedDomain || NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(v.Dtype))
                 return false;

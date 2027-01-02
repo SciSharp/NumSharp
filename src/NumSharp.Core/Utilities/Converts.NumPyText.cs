@@ -48,7 +48,7 @@ namespace NumSharp.Utilities
         /// <returns>The text, or null when <paramref name="value"/> is not a value of a NumSharp dtype or a string (a
         ///     <see cref="DateTime"/>, an array, null): the caller keeps its own rule for those.</returns>
         /// <remarks>See the class remarks for the rule per dtype.</remarks>
-        internal static string NumPyStr(object value) => value switch
+        private static string NumPyStr(object value) => value switch
         {
             string s => s,
             bool b => NumPyStrBool(b),
@@ -75,12 +75,12 @@ namespace NumSharp.Utilities
         /// <param name="value">The value.</param>
         /// <returns>The text.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static string NumPyStrBool(bool value) => value ? "True" : "False";
+        private static string NumPyStrBool(bool value) => value ? "True" : "False";
 
         /// <summary><c>str()</c> of a signed integer: its decimal digits, a leading <c>-</c> when negative (no culture).</summary>
         /// <param name="value">The value (any signed width, widened).</param>
         /// <returns>The text.</returns>
-        internal static string NumPyStrSigned(long value)
+        private static string NumPyStrSigned(long value)
         {
             Span<char> buf = stackalloc char[24];
             int n = NDTextFormat.FormatInt64(value, buf);
@@ -90,7 +90,7 @@ namespace NumSharp.Utilities
         /// <summary><c>str()</c> of an unsigned integer (or NumSharp's char as its uint16): its decimal digits.</summary>
         /// <param name="value">The value (any unsigned width, widened).</param>
         /// <returns>The text.</returns>
-        internal static string NumPyStrUnsigned(ulong value)
+        private static string NumPyStrUnsigned(ulong value)
         {
             Span<char> buf = stackalloc char[24];
             int n = NDTextFormat.FormatUInt64(value, buf);
@@ -106,7 +106,7 @@ namespace NumSharp.Utilities
         ///     to double).</param>
         /// <param name="kind">The precision whose digits and window apply.</param>
         /// <returns>The text.</returns>
-        internal static string NumPyStrFloat(double value, FloatKind kind)
+        private static string NumPyStrFloat(double value, FloatKind kind)
         {
             Span<char> buf = stackalloc char[NDTextFormat.MaxTextLength];
             int n = NDTextFormat.FormatFloat(value, kind, buf);
@@ -116,7 +116,7 @@ namespace NumSharp.Utilities
         /// <summary><c>str(np.complex128)</c>: <c>(1+2j)</c>, a pure imaginary value as <c>2j</c>, each part like a float64.</summary>
         /// <param name="value">The value.</param>
         /// <returns>The text.</returns>
-        internal static string NumPyStrComplex(Complex value)
+        private static string NumPyStrComplex(Complex value)
         {
             Span<char> buf = stackalloc char[NDTextFormat.MaxTextLength];
             int n = NDTextFormat.FormatComplex(value, buf);
@@ -130,7 +130,7 @@ namespace NumSharp.Utilities
         /// </summary>
         /// <param name="value">The value.</param>
         /// <returns>The text (null for a null value).</returns>
-        internal static string ToStringTarget(object value)
+        private static string ToStringTarget(object value)
         {
             if (value == null)
                 return null;
@@ -169,7 +169,7 @@ namespace NumSharp.Utilities
         /// <param name="text">The text, or null (False, C#'s "no value").</param>
         /// <returns>True when the text has at least one character.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool NumPyTextTruth(string text) => !string.IsNullOrEmpty(text);
+        private static bool NumPyTextTruth(string text) => !string.IsNullOrEmpty(text);
 
         /// <summary>
         ///     Converts a Python <c>str</c> into any of NumSharp's dtypes by NumPy's store rules (see
@@ -182,7 +182,7 @@ namespace NumSharp.Utilities
         /// <exception cref="ValueError">The text is not a literal of the target's kind.</exception>
         /// <exception cref="OverflowError">An integer literal outside the target.</exception>
         /// <exception cref="InvalidCastException"><paramref name="target"/> is <see cref="NPTypeCode.Empty"/>.</exception>
-        internal static object ParseNumPyTextBoxed(string text, NPTypeCode target) => target switch
+        private static object ParseNumPyTextBoxed(string text, NPTypeCode target) => target switch
         {
             NPTypeCode.Boolean => NumPyTextTruth(text),
             NPTypeCode.Byte => ParseNumPyText<byte>(text, target),

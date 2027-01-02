@@ -41,7 +41,7 @@ namespace NumSharp.Backends
         ///     otherwise). See docs/UNMANAGED_STORAGE_UNION_DESIGN.md.
         /// </summary>
         [StructLayout(LayoutKind.Explicit)]
-        private struct TypedSlices
+        internal struct TypedSlices
         {
             // %foreach supported_dtypes,supported_dtypes_lowercase%
             // [FieldOffset(0)] public ArraySlice<#2> #1;
@@ -1360,12 +1360,20 @@ namespace NumSharp.Backends
 
         protected void _Allocate(Shape shape, IArraySlice values)
         {
-            //if (shape.IsSliced)
-            //{
-            //    values = values.Clone();
-            //    shape = Shape.Clean();
-            //}
+            _typecode = values.TypeCode;
+            if (_typecode == NPTypeCode.Empty)
+                throw new NotSupportedException($"{values.TypeCode} as a dtype is not supported.");
 
+            _dtype = _typecode.AsType();
+            // A parametric descriptor survives only while its class still owns this lane.
+            if (_descr != null && _descr.typecode != _typecode)
+                _descr = null;
+            SetInternalArray(values);
+            SetAllocatedShape(shape);
+        }
+
+        private void SetAllocatedShape(Shape shape)
+        {
             // A fresh storage re-reports ALIGNED even when its shape was borrowed verbatim from a
             // setflags(align: false)-cleared source (GetData's identity subshape, sliced views, …):
             // NumPy recomputes alignment for every new array object, and NumSharp data is always
@@ -1375,17 +1383,6 @@ namespace NumSharp.Backends
                 shape = shape.WithFlags(flagsToSet: ArrayFlags.ALIGNED);
 
             _shape = shape;
-            _typecode = values.TypeCode;
-
-            if (_typecode == NPTypeCode.Empty)
-                throw new NotSupportedException($"{values.TypeCode} as a dtype is not supported.");
-
-            _dtype = _typecode.AsType();
-            // The descriptor follows the lane: a builtin re-resolves lazily from the (possibly new) typecode; an
-            // explicitly carried parametric descriptor survives only while its class still owns this lane.
-            if (_descr != null && _descr.typecode != _typecode)
-                _descr = null;
-            SetInternalArray(values);
             Count = shape.size;
 
             // OWNDATA mirrors this storage's actual ownership (NumPy ctors.c: allocating constructors
@@ -1551,7 +1548,7 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError">A dimension is negative, or the byte count overflows.</exception>
         /// <exception cref="OutOfMemoryException">The allocator has no memory for the buffer (the caller turns it into
         ///     NumPy's <see cref="ArrayMemoryError"/>).</exception>
-        private void AllocateChecked(Shape shape, DType dtype, bool fillZeros, bool overwriteAll)
+        private unsafe void AllocateChecked(Shape shape, DType dtype, bool fillZeros, bool overwriteAll)
         {
             var typeCode = dtype.GetTypeCode(); // throws the descriptive "no storage yet" for a descriptor-only class
             if (dtype.Meta is VStringDTypeMeta)
@@ -1582,8 +1579,16 @@ namespace NumSharp.Backends
             }
             AllocationGuard.CheckDimensions(shape.dimensions, typeCode);
 
-            _Allocate(shape.ForFreshAllocation(), ArraySlice.Allocate(typeCode, shape.size, fillZeros));
+            var layout = shape.ForFreshAllocation();
+            InternalArray = ArraySlice.Allocate(typeCode, layout.size, fillZeros, ref _slices);
+            Address = (byte*)InternalArray.Address;
+            if (_typecode != typeCode)
+            {
+                _typecode = typeCode;
+                _dtype = typeCode.AsType();
+            }
             _descr = dtype.isnative ? dtype : dtype.Meta.ensure_canonical(dtype);
+            SetAllocatedShape(layout);
         }
 
         /// <summary>

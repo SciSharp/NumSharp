@@ -76,7 +76,8 @@ namespace NumSharp.Backends
         /// dtype same_kind cast is validated later, inside <c>ExecuteBinaryOp</c>). When it is absent the
         /// loop is resolved from the inputs' promoted common type. Either way, a non-integer resolution
         /// (bool, any float/complex/decimal, or a uint64+signed pair promoting to float64) raises NumPy's
-        /// no-loop <see cref="TypeError"/> — text verbatim, with the input operand dtype CLASS names and a
+        /// no-loop <see cref="TypeError"/> — text verbatim, with the input operand dtype CLASS names
+        /// (<see cref="OperandClass"/>) and a
         /// <c>-&gt; None</c> tail (inputs path) or a <c>-&gt; {dtype}DType</c> tail (dtype= path). Char rides
         /// along as the NumSharp unsigned-16-bit integer extension (<see cref="NDExprTypeRules.IsIntegerKind"/>
         /// treats it as an integer kind).
@@ -95,7 +96,7 @@ namespace NumSharp.Backends
                 if (NDExprTypeRules.IsIntegerKind(typeCode.Value))
                     return;
                 // A non-integer dtype= has no loop: "(lhs, rhs) -> {dtype}DType".
-                throw GcdLcmNoLoopError(ufuncName, lhs.GetTypeCode, rhs.GetTypeCode, typeCode.Value);
+                throw GcdLcmNoLoopError(ufuncName, lhs, rhs, typeCode.Value);
             }
 
             // No dtype=: resolve the loop from the inputs' NEP50 common type (uint64+signed -> float64,
@@ -103,22 +104,39 @@ namespace NumSharp.Backends
             var common = np._FindCommonType(lhs, rhs);
             if (NDExprTypeRules.IsIntegerKind(common))
                 return;
-            throw GcdLcmNoLoopError(ufuncName, lhs.GetTypeCode, rhs.GetTypeCode, null);
+            throw GcdLcmNoLoopError(ufuncName, lhs, rhs, null);
         }
 
         /// <summary>
         /// Build NumPy's no-loop refusal for gcd/lcm (the <c>PyUFunc_SimpleUniformOperationTypeResolver</c> form): the
         /// two INPUT operand dtype classes, then <c>-&gt; None</c> when the loop was resolved from the inputs, or
-        /// <c>-&gt; {out}DType</c> when an explicit <c>dtype=</c> named the (missing) output loop. The classes are the
-        /// descriptors' own <see cref="DTypeMeta"/> objects (NumPy's error holds the classes), printed as NumPy prints them.
+        /// <c>-&gt; {out}DType</c> when an explicit <c>dtype=</c> named the (missing) output loop. The error holds the class
+        /// objects, as NumPy's does, printed as NumPy prints them.
         /// </summary>
         /// <param name="ufuncName">"gcd" or "lcm".</param>
-        /// <param name="lhsType">First input's dtype.</param>
-        /// <param name="rhsType">Second input's dtype.</param>
+        /// <param name="lhs">First input.</param>
+        /// <param name="rhs">Second input.</param>
         /// <param name="outType">The requested output loop dtype, or null for the inputs-resolution form.</param>
-        /// <returns>The exception (not thrown), its text byte-identical to NumPy 2.4.2.</returns>
-        private static UFuncNoLoopError GcdLcmNoLoopError(string ufuncName, NPTypeCode lhsType, NPTypeCode rhsType, NPTypeCode? outType)
-            => new UFuncNoLoopError(ufuncName, 2, ((DType)lhsType).Meta, ((DType)rhsType).Meta,
+        /// <returns>The exception (not thrown), its text byte-identical to NumPy's.</returns>
+        private static UFuncNoLoopError GcdLcmNoLoopError(string ufuncName, NDArray lhs, NDArray rhs, NPTypeCode? outType)
+        {
+            var (isFirstWeak, isSecondWeak) = NDArray.WeakOperands(lhs, rhs);
+            return new UFuncNoLoopError(ufuncName, 2, OperandClass(lhs.typecode, isFirstWeak), OperandClass(rhs.typecode, isSecondWeak),
                 outType.HasValue ? ((DType)outType.Value).Meta : null);
+        }
+
+        /// <summary>
+        /// The class by which NumPy's ufunc dispatcher names an operand of numbers in a refusal.
+        /// </summary>
+        /// <param name="type">The operand's dtype; for a C# number that of its type.</param>
+        /// <param name="isWeak">Whether it is one of Python's own numbers to the ufunc (<see cref="NDArray.WeakOperands"/>).</param>
+        /// <returns><c>Float64DType</c> for an array, and for a 2.5 beside it NEP 50's abstract <c>_PyFloatDType</c>. A bool is a
+        ///     <c>BoolDType</c> either way.</returns>
+        internal static DTypeMeta OperandClass(NPTypeCode type, bool isWeak) => !isWeak || type == NPTypeCode.Boolean ? ((DType)type).Meta : type switch
+        {
+            NPTypeCode.Complex => DTypeRegistry.PyComplex,
+            NPTypeCode.Single or NPTypeCode.Double => DTypeRegistry.PyFloat,
+            _ => DTypeRegistry.PyLong,
+        };
     }
 }

@@ -628,7 +628,7 @@ namespace NumSharp
         /// <summary>The C runtime's <c>hypot</c> (overflow-safe, as CPython calls it).</summary>
         /// <param name="x">One leg.</param><param name="y">The other.</param>
         /// <returns><c>sqrt(x² + y²)</c>.</returns>
-        private static double Hypot(double x, double y) => double.Hypot(x, y);
+        private static double Hypot(double x, double y) => NumSharp.Utilities.NDHypotMath.Hypot(x, y);
 
         // ---------------------------------------------------------------------------------------------
         //  linspace

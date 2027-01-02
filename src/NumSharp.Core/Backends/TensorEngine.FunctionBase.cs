@@ -503,6 +503,50 @@ namespace NumSharp
         public abstract NDArray Diff(NDArray a, int n = 1, int axis = -1, object prepend = null, object append = null);
 
         /// <summary>
+        ///     NumPy's <c>np.cumulative_sum(x, axis=None, dtype=None, out=None, include_initial=False)</c>: the sum so far along an
+        ///     axis. Unlike <see cref="ReduceCumAdd"/> it never makes a row of an array with several axes, and it can put the sum's
+        ///     identity, 0, before the first.
+        /// </summary>
+        /// <param name="x">The input (not null); a 0-d one is read as 1-D.</param>
+        /// <param name="axis">The axis (negative counts from the end), or null for the only one.</param>
+        /// <param name="dtype">The dtype to add in, and the result's; null for the accumulate's own rule.</param>
+        /// <param name="out">The output array, one longer along the axis with <paramref name="include_initial"/>, or null.</param>
+        /// <param name="include_initial">Whether a 0 stands before the first sum.</param>
+        /// <returns>The sums: a new array, or <paramref name="out"/> itself.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="x"/> is null.</exception>
+        /// <exception cref="ValueError">No <paramref name="axis"/> for an input of several, or an <paramref name="out"/> that does not
+        ///     fit.</exception>
+        /// <exception cref="AxisError"><paramref name="axis"/> is out of range.</exception>
+        /// <exception cref="IndexError"><paramref name="axis"/> is out of range with both <paramref name="out"/> and
+        ///     <paramref name="include_initial"/>: NumPy indexes a Python list with it first.</exception>
+        /// <remarks>
+        ///     DefaultEngine runs the statements of NumPy's <c>_cumulative_func</c> over <see cref="ReduceCumAdd"/>.
+        ///     <c>np.cumulative_sum</c> calls this after the null check, a subclass operand handed in as its plain view; an override
+        ///     replaces it for every array whose engine it is.
+        /// </remarks>
+        [SubclassRule(typeof(NDSubclassRules), nameof(NDSubclassRules.Cumulative))]
+        public abstract NDArray CumulativeSum(NDArray x, int? axis = null, DType dtype = null, NDArray @out = null, bool include_initial = false);
+
+        /// <summary>
+        ///     NumPy's <c>np.cumulative_prod(x, axis=None, dtype=None, out=None, include_initial=False)</c>: the product so far along
+        ///     an axis, <see cref="CumulativeSum"/> with <see cref="ReduceCumMul"/> and the identity 1.
+        /// </summary>
+        /// <param name="x">The input (not null); a 0-d one is read as 1-D.</param>
+        /// <param name="axis">The axis (negative counts from the end), or null for the only one.</param>
+        /// <param name="dtype">The dtype to multiply in, and the result's; null for the accumulate's own rule.</param>
+        /// <param name="out">The output array, one longer along the axis with <paramref name="include_initial"/>, or null.</param>
+        /// <param name="include_initial">Whether a 1 stands before the first product.</param>
+        /// <returns>The products: a new array, or <paramref name="out"/> itself.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="x"/> is null.</exception>
+        /// <exception cref="ValueError">No <paramref name="axis"/> for an input of several, or an <paramref name="out"/> that does not
+        ///     fit.</exception>
+        /// <exception cref="AxisError"><paramref name="axis"/> is out of range.</exception>
+        /// <exception cref="IndexError"><paramref name="axis"/> is out of range with both <paramref name="out"/> and
+        ///     <paramref name="include_initial"/>.</exception>
+        [SubclassRule(typeof(NDSubclassRules), nameof(NDSubclassRules.Cumulative))]
+        public abstract NDArray CumulativeProd(NDArray x, int? axis = null, DType dtype = null, NDArray @out = null, bool include_initial = false);
+
+        /// <summary>
         ///     NumPy's <c>np.digitize(x, bins, right=False)</c>: the index of the bin each value of <paramref name="x"/>
         ///     falls in, <c>searchsorted</c> on the bins (reversed for decreasing bins) with the side <paramref name="right"/>
         ///     selects.

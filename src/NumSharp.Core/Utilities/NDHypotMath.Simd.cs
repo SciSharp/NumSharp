@@ -83,6 +83,7 @@ namespace NumSharp.Utilities
         // =====================================================================
         // float64 contiguous: r[i] = hypot(a[i], b[i])
         // =====================================================================
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static unsafe void HypotContiguousF64(double* a, double* b, double* r, long n)
         {
             long i = 0;
@@ -109,10 +110,32 @@ namespace NumSharp.Utilities
                 r[i] = Hypot(a[i], scalar);
         }
 
+        /// <summary>
+        /// <c>r[i] = hypot(scalar, b[i])</c>: the repeated number is the FIRST operand. That shows only where both operands are NaN, of which
+        /// NumPy returns the first; <see cref="HypotScalarF64"/>, which takes the number second, would return the array's.
+        /// </summary>
+        /// <param name="scalar">The first leg of every pair.</param>
+        /// <param name="b">The second legs.</param>
+        /// <param name="r">Receives the hypotenuses; it may be <paramref name="b"/>.</param>
+        /// <param name="n">The number of elements.</param>
+        internal static unsafe void HypotXScalarF64(double scalar, double* b, double* r, long n)
+        {
+            if (!double.IsNaN(scalar))
+            {
+                HypotScalarF64(b, scalar, r, n);
+                return;
+            }
+
+            // Nothing is left to compute: every result is this NaN, or infinity beside an infinite leg.
+            for (long i = 0; i < n; i++)
+                r[i] = Hypot(scalar, b[i]);
+        }
+
         // =====================================================================
         // float32 contiguous: widen a quad to double (VCVTPS2PD), Core, narrow (VCVTPD2PS). Byte-exact
         // with NumPy's hypotf — rounding the correctly-rounded double down to float coincides with it.
         // =====================================================================
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static unsafe void HypotContiguousF32(float* a, float* b, float* r, long n)
         {
             long i = 0;
@@ -143,6 +166,23 @@ namespace NumSharp.Utilities
             }
             for (; i < n; i++)
                 r[i] = HypotF(a[i], scalar);
+        }
+
+        /// <summary><see cref="HypotXScalarF64"/> for float32.</summary>
+        /// <param name="scalar">The first leg of every pair.</param>
+        /// <param name="b">The second legs.</param>
+        /// <param name="r">Receives the hypotenuses; it may be <paramref name="b"/>.</param>
+        /// <param name="n">The number of elements.</param>
+        internal static unsafe void HypotXScalarF32(float scalar, float* b, float* r, long n)
+        {
+            if (!float.IsNaN(scalar))
+            {
+                HypotScalarF32(b, scalar, r, n);
+                return;
+            }
+
+            for (long i = 0; i < n; i++)
+                r[i] = HypotF(scalar, b[i]);
         }
 
         // float32 quad already widened to double: Core + safe mask, scalar completion reads the f32 sources.

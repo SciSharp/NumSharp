@@ -116,7 +116,7 @@ namespace NumSharp.Backends
         ///     <see cref="DTypeMeta.discover_descr_from_pyobject"/>, which <see cref="FindScalarDescriptor"/> asks next
         ///     (a Python int is int64 or uint64 by its value there).
         /// </remarks>
-        internal static DTypeMeta DiscoverDTypeFromPyObject(object obj, DTypeMeta fixedDType)
+        private static DTypeMeta DiscoverDTypeFromPyObject(object obj, DTypeMeta fixedDType)
         {
             // None: NoneType maps to no DType class, with or without a request (a requested class still discovers it, as
             // the second chance of find_scalar_descriptor).
@@ -159,7 +159,7 @@ namespace NumSharp.Backends
         ///     array.</c>), or a descriptor the requested class cannot hold (<c>cannot cast dtype %S to %S.</c>).</exception>
         /// <exception cref="ValueError">A Python int of more than 4300 decimal digits under a string class (CPython
         ///     refuses its <c>str()</c>).</exception>
-        internal static DType FindScalarDescriptor(DTypeMeta fixedDType, DTypeMeta discovered, object obj)
+        private static DType FindScalarDescriptor(DTypeMeta fixedDType, DTypeMeta discovered, object obj)
         {
             DType descr;
             if (discovered == null && fixedDType == null)
@@ -344,7 +344,7 @@ namespace NumSharp.Backends
         /// <param name="span">The elements.</param>
         /// <returns>A new array holding a copy of them.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static T[] SpanToArrayFast<T>(ReadOnlySpan<T> span)
+        private static T[] SpanToArrayFast<T>(ReadOnlySpan<T> span)
         {
             var arr = GC.AllocateUninitializedArray<T>(span.Length);
             span.CopyTo(arr);
@@ -391,7 +391,7 @@ namespace NumSharp.Backends
         /// <returns>The element type: <see cref="decimal"/> as soon as one item is a decimal, the items' one type when they
         ///     share it, else <c>np._FindCommonType_Scalar</c> of their type codes (NumSharp's scalar promotion, not NumPy's
         ///     array-coercion promotion of the values' discovered dtypes).</returns>
-        internal static Type FindCommonNumericType(List<object> items)
+        private static Type FindCommonNumericType(List<object> items)
         {
             var span = CollectionsMarshal.AsSpan(items);
 
@@ -447,7 +447,7 @@ namespace NumSharp.Backends
         ///     and a <see cref="Complex"/> target read every non-complex item through that same call (a float16 item threw
         ///     there too).
         /// </remarks>
-        internal static NDArray ConvertObjectListToNDArray(List<object> items, Type elementType)
+        private static NDArray ConvertObjectListToNDArray(List<object> items, Type elementType)
         {
             var span = CollectionsMarshal.AsSpan(items);
 

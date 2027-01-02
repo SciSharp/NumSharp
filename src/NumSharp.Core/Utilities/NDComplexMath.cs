@@ -75,7 +75,7 @@ namespace NumSharp.Utilities
         private static readonly double NAN = BitConverter.Int64BitsToDouble(unchecked((long)0x7FF8000000000000L));
 
         // ctanh large-|x| threshold (npy_ctanh TANH_HUGE) and DBL_MAX/4 + DBL_MIN clog rescale bounds.
-        private const double TANH_HUGE = 22.0;
+        internal const double TANH_HUGE = 22.0;
         private const double DBL_MAX_4 = 1.7976931348623157e+308 / 4.0;
         private const double DBL_MIN = 2.2250738585072014e-308;
         private const int DBL_MANT_DIG = 53;
@@ -136,6 +136,53 @@ namespace NumSharp.Utilities
 
             double ratio = smaller / larger;
             return Math.Sqrt(Math.FusedMultiplyAdd(ratio, ratio, 1.0)) * larger;
+        }
+
+        /// <summary>
+        /// The direction of <paramref name="z"/>, <c>z / |z|</c> part by part: <c>np.sign</c>'s complex loop (<c>CDOUBLE_sign</c>).
+        /// </summary>
+        /// <param name="z">The complex value.</param>
+        /// <returns>A number of magnitude 1 whose zero parts keep their sign; 0 for a zero, and for a non-finite number what
+        /// <see cref="SignOfUnusual"/> says.</returns>
+        /// <remarks>
+        /// NumPy divides by <c>npy_hypot</c>, the C library's, and not by <c>np.abs</c>'s vector kernel (<see cref="Abs"/>), which rounds
+        /// the other way for a quarter of all numbers: with it, 405,553 of 1.6 million random signs had another last bit than NumPy's.
+        /// The runtime's <c>Complex / double</c> would not do either: since .NET 11 it loses the sign of a zero part.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Complex Sign(Complex z)
+        {
+            double re = z.Real, im = z.Imaginary, square = re * re + im * im;
+            // Between these bounds neither square has overflowed or lost bits to underflow that count, so hypot IS the root of their sum
+            // (NDHypotMath.Hypot takes the same step, after looking at the exponents). A zero, an infinity and a NaN are outside.
+            if (square > 1e-300 && square < 1e300)
+            {
+                double magnitude = Math.Sqrt(square);
+                return new Complex(re / magnitude, im / magnitude);
+            }
+
+            return SignOfUnusual(re, im);
+        }
+
+        /// <summary><see cref="Sign"/> of a number that is 0, not finite, very large or very small: NumPy's branches in its order.</summary>
+        /// <param name="re">The real part.</param>
+        /// <param name="im">The imaginary part.</param>
+        /// <returns><c>0+0j</c> for a zero; NumPy's positive NaN in both parts for a NaN without an infinity and for two infinities, which
+        /// have no direction; the unit on the axis of a single infinity, <c>±1+0j</c> or <c>0±1j</c>; otherwise <c>z / |z|</c>.</returns>
+        private static Complex SignOfUnusual(double re, double im)
+        {
+            double magnitude = NDHypotMath.Hypot(re, im);
+            if (double.IsNaN(magnitude))
+                return new Complex(NAN, NAN);
+            if (double.IsInfinity(magnitude))
+            {
+                bool infiniteReal = double.IsInfinity(re);
+                return infiniteReal && double.IsInfinity(im) ? new Complex(NAN, NAN)
+                    : infiniteReal ? new Complex(Math.CopySign(1.0, re), 0.0)
+                    : new Complex(0.0, Math.CopySign(1.0, im));
+            }
+
+            return magnitude == 0.0 ? Complex.Zero : new Complex(re / magnitude, im / magnitude);
         }
 
         /// <summary>
@@ -251,7 +298,8 @@ namespace NumSharp.Utilities
             {
                 if (!double.IsFinite(y))            // cosh(+-Inf +- I(Inf|NaN)) = +Inf + I NaN
                     return new Complex(double.PositiveInfinity, NAN);
-                return new Complex((x * x) * Math.Cos(y), (x * x) * Math.Sin(y));
+                // glibc uses sinh(x)'s sign on the imaginary component.
+                return new Complex((x * x) * Math.Cos(y), (UseGlibc ? x : x * x) * Math.Sin(y));
             }
             // cosh(NaN + I y) = NaN + I NaN
             return new Complex(NAN, NAN);
@@ -331,10 +379,16 @@ namespace NumSharp.Utilities
                 double beta = 1.0 + t * t;          // = 1 / cos^2(y)
                 double s = Math.Sinh(x);
                 double rho = Math.Sqrt(1.0 + s * s); // = cosh(x)
-                double denom = 1.0 + beta * s * s;
-                return new Complex((beta * rho * s) / denom, t / denom);
+                return TanhFinite(t, beta, s, rho);
             }
             return TanhSpecial(x, y);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex TanhFinite(double t, double beta, double s, double rho)
+        {
+            double denom = 1.0 + beta * s * s;
+            return new Complex((beta * rho * s) / denom, t / denom);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -377,6 +431,11 @@ namespace NumSharp.Utilities
                 Complex cs = CasinhNonFinite(y, x);
                 return new Complex(cs.Imaginary, cs.Real);
             }
+            // NumPy _do_hard_work(|y|, |x|) at a branch point. The
+            // correction to pi/2 rounds away but sqrt(|y|) survives even
+            // when halving the subnormal y would round it to zero.
+            if (Math.Abs(x) == 1.0 && Math.Abs(y) < DBL_EPSILON * DBL_EPSILON / 128)
+                return new Complex(Math.CopySign(Math.PI / 2, x), Math.CopySign(Math.Sqrt(Math.Abs(y)), y));
             Complex r = Complex.Asin(z);
             double re = r.Real, im = r.Imaginary;
             // asin is odd + conjugate-symmetric: Re follows sign(x), Im follows sign(y).
@@ -396,6 +455,13 @@ namespace NumSharp.Utilities
             double x = z.Real, y = z.Imaginary;
             if (!double.IsFinite(x) || !double.IsFinite(y))
                 return CacosNonFinite(x, y);
+            if (Math.Abs(x) == 1.0 && Math.Abs(y) < DBL_EPSILON * DBL_EPSILON / 128)
+            {
+                // In the same branch as Asin, A rounds to one and
+                // sqrt(A*A - x*x) reduces to sqrt(|y|) for the atan2.
+                double t = Math.Sqrt(Math.Abs(y));
+                return new Complex(Math.Atan2(t, x), -Math.CopySign(t, y));
+            }
             Complex r = Complex.Acos(z);
             double re = r.Real, im = r.Imaginary;
             // cacos negates the imaginary part when signbit(y)==0 (NumPy npy_cacos). The BCL emits
@@ -413,6 +479,8 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Atan(Complex z)
         {
+            if (z.Imaginary == 0)
+                return new Complex(Math.Atan(z.Real), z.Imaginary);
             Complex w = Catanh(new Complex(z.Imaginary, z.Real));
             return new Complex(w.Imaginary, w.Real);
         }
@@ -621,7 +689,11 @@ namespace NumSharp.Utilities
         public static Complex Exp(Complex z)
         {
             if (double.IsFinite(z.Real) && double.IsFinite(z.Imaginary))
+            {
+                // glibc cexp(x +/- 0i) preserves that zero even when exp(x) overflows.
+                if (UseGlibc && z.Imaginary == 0.0) return new Complex(Math.Exp(z.Real), z.Imaginary);
                 return Complex.Exp(z);
+            }
             return ExpSpecial(z.Real, z.Imaginary);
         }
 
@@ -671,6 +743,7 @@ namespace NumSharp.Utilities
             // the fast path is one combined guard instead of four sequential special branches.
             if (double.IsFinite(a) & !double.IsInfinity(b))
             {
+                if (UseGlibc && double.IsNaN(b)) return new Complex(NAN, NAN);
                 if (a == 0.0 && b == 0.0)                           // sqrt(+-0 +- I0) = +0 +- I0 (keeps b's sign)
                     return new Complex(0.0, b);
                 return CsqrtCore(a, b);
@@ -687,6 +760,9 @@ namespace NumSharp.Utilities
                 return new Complex(double.PositiveInfinity, b);
             if (double.IsNaN(a))
             {
+                // glibc returns two positive quiet NaNs for a NaN real
+                // component and a finite or NaN imaginary component.
+                if (UseGlibc) return new Complex(NAN, NAN);
                 double t = (b - b) / (b - b);                       // raise invalid if b is not NaN
                 return new Complex(a, t);
             }
@@ -708,19 +784,23 @@ namespace NumSharp.Utilities
                 b *= 0.25;
                 scale = 1;
             }
+            double radius = UseGlibc ? GlibcHypot(a, b) : Hypot(a, b);
             double t;
             Complex result;
             if (a >= 0.0)                                           // Algorithm 312, CACM vol 10, Oct 1967.
             {
-                t = Math.Sqrt((a + Hypot(a, b)) * 0.5);
+                t = Math.Sqrt((a + radius) * 0.5);
                 result = new Complex(t, b / (2.0 * t));
             }
             else
             {
-                t = Math.Sqrt((-a + Hypot(a, b)) * 0.5);
+                t = Math.Sqrt((-a + radius) * 0.5);
                 result = new Complex(Math.Abs(b) / (2.0 * t), Math.CopySign(t, b));
             }
-            return scale == 1 ? new Complex(result.Real * 2.0, result.Imaginary) : result;
+            // glibc csqrt undoes the factor of four on both components.
+            // NumPy's bundled csqrt on Windows rescales only the real part.
+            if (scale == 0) return result;
+            return new Complex(result.Real * 2.0, UseGlibc ? result.Imaginary * 2.0 : result.Imaginary);
         }
 
         /// <summary>Overflow-safe <c>hypot</c> matching NumPy's <c>npy_hypot</c>, which on win-amd64 is the
@@ -805,7 +885,12 @@ namespace NumSharp.Utilities
                 {
                     double am = ax > ay ? ax : ay;
                     double an = ax > ay ? ay : ax;
-                    rr = MathLog1p((am - 1.0) * (am + 1.0) + an * an) * 0.5;
+                    // Linux clog compensates both products when the sum of
+                    // squares can cancel with one. Let log1p see the low bits
+                    // even when the rounded modulus is exactly one.
+                    rr = UseGlibc && am < 1.0
+                        ? NDLogAddExpMath.Log1p(UnitCircleDelta(am, an)) * 0.5
+                        : MathLog1p((am - 1.0) * (am + 1.0) + an * an) * 0.5;
                 }
                 else
                 {
@@ -813,6 +898,36 @@ namespace NumSharp.Utilities
                 }
             }
             return new Complex(rr, Math.Atan2(im, re));
+        }
+
+        // npy_cpow's log, multiply, exp fallback. Use it only when
+        // the scale is unambiguous and the BCL polar product failed.
+        internal static Complex PowerOverflow(Complex a, Complex b, Complex fallback)
+        {
+            if (double.IsNaN(a.Real) || double.IsNaN(a.Imaginary) ||
+                double.IsNaN(b.Real) || double.IsNaN(b.Imaginary))
+                return fallback;
+            if (NDLog1pExpm1Math.UseWindowsUcrt && a.Real > 0 && a.Imaginary == 0 && b.Imaginary == 0)
+                return new Complex(Math.Pow(a.Real, b.Real), 0.0);
+            Complex log = Log(a);
+            double scale = log.Real * b.Real - log.Imaginary * b.Imaginary;
+            if (!double.IsInfinity(scale)) return fallback;
+            double angle = log.Real * b.Imaginary + log.Imaginary * b.Real;
+            if (UseGlibc && scale < 0 && !double.IsFinite(angle))
+                return new Complex(0.0, Math.CopySign(0.0, angle));
+            return Exp(new Complex(scale, angle));
+        }
+
+        // a >= b >= 0 and 0.71 <= hypot(a, b) with a < 1.
+        // FastTwoSum recovers the addend lost to rounding. Subtracting
+        // one is exact by Sterbenz's lemma in this interval.
+        private static double UnitCircleDelta(double a, double b)
+        {
+            double aa = a * a, bb = b * b;
+            double sum = aa + bb;
+            double residual = (aa - sum) + bb;
+            double tail = Math.FusedMultiplyAdd(a, a, -aa) + Math.FusedMultiplyAdd(b, b, -bb);
+            return (sum - 1.0) + (residual + tail);
         }
 
         /// <summary>Real <c>log1p</c> via the Goldberg identity <c>log1p(u) = u*log(1+u)/((1+u)-1)</c>,
@@ -835,6 +950,10 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Log10(Complex z)
         {
+            // For a positive real away from one, hypot(x, 0) is x and
+            // atan2(±0, x) is ±0. Keep the near-unit correction in Log.
+            if (z.Imaginary == 0 && z.Real > 1.73 && z.Real <= DBL_MAX_4)
+                return new Complex(Math.Log(z.Real) * LOG10E, z.Imaginary);
             Complex l = Log(z);
             return new Complex(l.Real * LOG10E, l.Imaginary * LOG10E);
         }
@@ -870,6 +989,15 @@ namespace NumSharp.Utilities
                 double reOut = Fma.MultiplySubtractScalar(reV, reV, Vector128.CreateScalarUnsafe(im * im)).ToScalar();
                 double imOut = Fma.MultiplyAddScalar(imV, reV, Vector128.CreateScalarUnsafe(re * im)).ToScalar();
                 return new Complex(reOut, imOut);
+            }
+            // A portable FMA needs a negated addend for the real part. Negating
+            // an imaginary NaN there would flip its sign. NumPy's complex square
+            // propagates the first NaN, quieted, to both components.
+            if (double.IsNaN(re) || double.IsNaN(im))
+            {
+                double nan = double.IsNaN(re) ? re : im;
+                nan = BitConverter.UInt64BitsToDouble(BitConverter.DoubleToUInt64Bits(nan) | 0x0008000000000000UL);
+                return new Complex(nan, nan);
             }
             // Off x86 (e.g. AArch64): the SAME fused re*re-im*im / im*re+re*im via portable
             // Math.FusedMultiplyAdd (hardware VFMA where present, correctly-rounded software FMA
@@ -937,6 +1065,51 @@ namespace NumSharp.Utilities
         }
 
         /// <summary>
+        /// The textbook product <c>(ar*br - ai*bi, ai*br + ar*bi)</c>, every operation rounded on its own: for the loops in which
+        /// NumPy multiplies without its vector kernel, such as a matrix product without BLAS. The element-wise multiply is
+        /// <see cref="Multiply"/>, whose last bits differ.
+        /// </summary>
+        /// <param name="a">Left operand.</param>
+        /// <param name="b">Right operand.</param>
+        /// <returns>The product: a part is NaN wherever its formula is.</returns>
+        /// <remarks>
+        /// Use this and not <see cref="Complex"/>'s <c>*</c>, which is this formula only up to .NET 10. Since .NET 11 the operator
+        /// computes again when both parts are NaN and answers with an infinity, as C99's Annex G has it: <c>1j * (inf + infj)</c> is
+        /// <c>-inf + infj</c> there and <c>nan + nanj</c> in NumPy, so a loop that uses the operator depends on the runtime.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex TextbookMultiply(Complex a, Complex b)
+            => new Complex(a.Real * b.Real - a.Imaginary * b.Imaginary, a.Imaginary * b.Real + a.Real * b.Imaginary);
+
+        /// <summary>
+        /// Smith's quotient with the division last: <c>r = bi / br</c>, then <c>(ar + ai*r) / (br + bi*r)</c> and
+        /// <c>(ai - ar*r) / (br + bi*r)</c>, or the mirrored form for a divisor whose imaginary part is the larger. For the managed LU,
+        /// whose contract is NumPy's value and not its last bit; <c>np.divide</c>'s bits come from a form that multiplies by a
+        /// reciprocal (<c>ComplexDivideNumPy</c> in the kernels).
+        /// </summary>
+        /// <param name="a">The dividend.</param>
+        /// <param name="b">The divisor; a zero gives NaN parts.</param>
+        /// <returns>The quotient.</returns>
+        /// <remarks>
+        /// Written out for the reason that <see cref="TextbookMultiply"/> is: <see cref="Complex"/>'s <c>/</c> is this formula only up to
+        /// .NET 10, and since .NET 11 it turns NaN parts into infinities and zeros.
+        /// </remarks>
+        internal static Complex SmithDivide(Complex a, Complex b)
+        {
+            double ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            if (Math.Abs(bi) < Math.Abs(br))
+            {
+                double ratio = bi / br, divisor = br + bi * ratio;
+                return new Complex((ar + ai * ratio) / divisor, (ai - ar * ratio) / divisor);
+            }
+            else
+            {
+                double ratio = br / bi, divisor = bi + br * ratio;
+                return new Complex((ai + ar * ratio) / divisor, (-ar + ai * ratio) / divisor);
+            }
+        }
+
+        /// <summary>
         /// Complex reciprocal matching NumPy — a verbatim port of the <c>CDOUBLE_reciprocal</c> ufunc
         /// loop (<c>numpy/_core/src/umath/loops.c.src</c>), the Smith-style branch on the larger
         /// component. This is overflow-safe (so <c>1/(huge)</c> doesn't prematurely flush to 0) and
@@ -946,6 +1119,16 @@ namespace NumSharp.Utilities
         /// flipped by an explicit unary minus. Bit-identical to NumPy 2.4.2 across finite, zero,
         /// infinite AND NaN-component inputs.
         /// </summary>
+        /// <param name="z">The complex value.</param>
+        /// <returns><c>1 / z</c> with NumPy's rounding, signed zeros and (on x86) NaN bits.</returns>
+        /// <remarks>
+        /// The add and multiply of <c>d</c> are commutative, so RyuJIT may emit them in either operand order, and
+        /// with TWO NaN operands the order decides which NaN survives. Measured under the x64-v1 profile (SSE2's
+        /// two-operand encodings, where the JIT swaps operands to save a register copy): (NaN, -NaN) gave
+        /// (NaN, -NaN) against NumPy's (NaN, NaN). <see cref="AddKeepFirstNaN"/> / <see cref="MulKeepFirstNaN"/>
+        /// pin NumPy's choice, the first operand's NaN, on every CPU and every JIT tier; on non-NaN operands they
+        /// compute exactly <c>a + b</c> / <c>a * b</c>.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Reciprocal(Complex z)
         {
@@ -953,15 +1136,54 @@ namespace NumSharp.Utilities
             if (Math.Abs(im) <= Math.Abs(re))
             {
                 double r = im / re;
-                double d = re + im * r;
+                double d = AddKeepFirstNaN(re, MulKeepFirstNaN(im, r));
                 return new Complex(1.0 / d, (-r) / d);
             }
             else
             {
                 double r = re / im;
-                double d = re * r + im;
+                double d = AddKeepFirstNaN(MulKeepFirstNaN(re, r), im);
                 return new Complex(r / d, (-1.0) / d);
             }
+        }
+
+        /// <summary>
+        /// <c>a + b</c>, with x86's rule for two NaN operands pinned to the FIRST operand's NaN whatever order
+        /// RyuJIT emits the commutative add in.
+        /// </summary>
+        /// <param name="a">The first operand; its NaN (quieted) wins when it is NaN.</param>
+        /// <param name="b">The second operand.</param>
+        /// <returns><c>a + b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
+        /// <remarks>
+        /// x86 <c>addsd</c> returns its first SOURCE operand's NaN, but the JIT chooses which C# operand is that source
+        /// (with legacy SSE encodings it swaps to avoid a register copy), so the IL order proves nothing. When only one
+        /// operand is NaN, or neither is, every order gives the same bits, so the guard only replaces the two-NaN case.
+        /// <c>a + a</c> quiets a signalling NaN exactly as the hardware does.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static double AddKeepFirstNaN(double a, double b)
+        {
+            double r = a + b;
+            if (double.IsNaN(a))
+                r = a + a;
+            return r;
+        }
+
+        /// <summary>
+        /// <c>a * b</c>, with x86's rule for two NaN operands pinned to the FIRST operand's NaN whatever order RyuJIT
+        /// emits the commutative multiply in.
+        /// </summary>
+        /// <param name="a">The first operand; its NaN (quieted) wins when it is NaN.</param>
+        /// <param name="b">The second operand.</param>
+        /// <returns><c>a * b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
+        /// <remarks>See <see cref="AddKeepFirstNaN"/>; <c>a + a</c> is the quieting operation for a NaN <paramref name="a"/>.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static double MulKeepFirstNaN(double a, double b)
+        {
+            double r = a * b;
+            if (double.IsNaN(a))
+                r = a + a;
+            return r;
         }
 
         /// <summary>
@@ -989,16 +1211,52 @@ namespace NumSharp.Utilities
             return Cosh(new Complex(-z.Imaginary, z.Real));
         }
 
-        /// <summary>
-        /// Complex tangent matching NumPy. NumPy defines <c>npy_ctan(z) = -i*tanh(i*z)</c> verbatim
-        /// (<c>i*z = (-y, x)</c>, then <c>(w.Im, -w.Re)</c>), so routing through the Kahan-based
-        /// <see cref="Tanh"/> reproduces NumPy bit-for-bit (the BCL <see cref="Complex.Tan"/> drifts
-        /// tens of ULP near <c>±π/2</c>).
-        /// </summary>
+        internal static readonly bool UseGlibc = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64";
+
+        // Keep sinh(y)^2 and sinh(y)*cosh(y) below binary64 overflow.
+        internal const double TanImagLimit = 354.0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex TanFinite(double sin, double cos, double sinh, double cosh)
+        {
+            double denom = cos * cos + sinh * sinh;
+            return new Complex(sin * cos / denom, sinh * cosh / denom);
+        }
+
+        /// <summary>Complex tangent. Follow glibc on Linux x64 and NumPy's
+        /// <c>npy_ctan(z) = -i*tanh(i*z)</c> fallback on Windows.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Tan(Complex z)
         {
+            // Keep the Kahan loop small enough to inline on Windows.
+            if (UseGlibc) return GlibcTan(z.Real, z.Imaginary);
+            if (z.Imaginary == 0 && double.IsFinite(z.Real))
+                return new Complex(Math.Tan(z.Real), z.Imaginary);
             Complex t = Tanh(new Complex(-z.Imaginary, z.Real));
+            return new Complex(t.Imaginary, -t.Real);
+        }
+
+        // On glibc even the real-axis result rounds as sin(x)*cos(x)/cos²(x).
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static Complex GlibcTan(double x, double y)
+        {
+            if (double.IsFinite(x) && Math.Abs(y) <= TanImagLimit)
+            {
+                var (s, c) = Math.SinCos(x);
+                if (y == 0)
+                    return new Complex(s * c / (c * c), y);
+                return TanFinite(s, c, Math.Sinh(y), Math.Cosh(y));
+            }
+            if (!double.IsFinite(x) || !double.IsFinite(y))
+            {
+                // glibc preserves zero components. Off the axes it
+                // returns two positive quiet NaNs, even for -NaN.
+                if (double.IsInfinity(y))
+                    return new Complex(Math.CopySign(0d, x), Math.CopySign(1d, y));
+                if (x == 0) return new Complex(x, y);
+                return new Complex(NAN, y == 0 ? y : NAN);
+            }
+            Complex t = Tanh(new Complex(-y, x));
             return new Complex(t.Imaginary, -t.Real);
         }
 
@@ -1016,8 +1274,33 @@ namespace NumSharp.Utilities
         public static Complex Log1p(Complex z)
         {
             double re1 = z.Real + 1.0;
-            double l = Hypot(re1, z.Imaginary);
+            // Rounding the radius before taking log is observable near one.
+            double l = UseGlibc ? GlibcHypot(re1, z.Imaginary) : Hypot(re1, z.Imaginary);
             return new Complex(Math.Log(l), Math.Atan2(z.Imaginary, re1));
+        }
+
+        // glibc's non-FMA hypot uses the Borges correction. The two
+        // factorizations evaluate h*h - a*a - b*b without first rounding
+        // the sum of the squares. Keep the scaled and NaN paths in Hypot.
+        private static double GlibcHypot(double x, double y)
+        {
+            double a = Math.Max(Math.Abs(x), Math.Abs(y));
+            double b = Math.Min(Math.Abs(x), Math.Abs(y));
+            if (!(b > 1e-150 && a < 1e150)) return Hypot(x, y);
+            if (b <= DBL_EPSILON * a) return a;
+            double h = Math.Sqrt(a * a + b * b);
+            double error;
+            if (h <= 2 * b)
+            {
+                double d = h - b;
+                error = a * (2 * d - a) + d * (d - 2 * (a - b));
+            }
+            else
+            {
+                double d = h - a;
+                error = 2 * (a - 2 * b) * d + ((4 * d - b) * b + d * d);
+            }
+            return h - error / (2 * h);
         }
 
         /// <summary>
@@ -1035,10 +1318,7 @@ namespace NumSharp.Utilities
         /// Complex <c>exp(z)-1</c> matching NumPy (<c>nc_expm1</c>):
         /// <c>real = expm1(x)*cos(y) - 2*sin^2(y/2)</c>, <c>imag = exp(x)*sin(y)</c>. This reproduces
         /// NumPy's structure (e.g. <c>expm1(+Inf+0i).imag = exp(+Inf)*sin(0) = NaN</c>) and signed
-        /// zeros. The BCL has no real <c>expm1</c>, so <see cref="RealExpm1"/> falls back to
-        /// <c>exp(x)-1</c> (with a signed-zero guard) — bit-identical to NumPy except for inputs
-        /// extremely close to the origin, where libm's <c>expm1</c> is more accurate (a documented
-        /// divergence, like <c>arctan</c>'s interior).
+        /// zeros. Use the same real expm1 reduction as the real-valued ufunc.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Expm1(Complex z)
@@ -1057,25 +1337,26 @@ namespace NumSharp.Utilities
                 double n = double.IsNaN(x) ? x : y;     // first NaN (real priority); MSVC keeps its sign
                 return new Complex(n, n);
             }
+            // A single rounding error in expm1 can be amplified by
+            // cancellation in the real component. Keep the direct small
+            // reduction when exp(x) - 1 loses its leading bits.
+            if (y == 0 && x <= 709)
+                return new Complex(NDLog1pExpm1Math.Expm1(x), y);
+            double exp = Math.Exp(x);
+            double minus;
+            if (OperatingSystem.IsLinux())
+                minus = NDLog1pExpm1Math.Expm1Sun(x);
+            else if (x <= NDLog1pExpm1Math.Expm1BandLow || x >= NDLog1pExpm1Math.Expm1BandHigh)
+                minus = exp - 1.0;
+            else if (NDLog1pExpm1Math.UseWindowsUcrt)
+                minus = NDLog1pExpm1Math.WindowsBand(x);
+            else
+                minus = Math.Abs(x) < 0.125
+                    ? NDLog1pExpm1Math.Expm1Sun(x)
+                    : (exp - 1.0) * (x / Math.Log(exp));
             double s = Math.Sin(y * 0.5);
-            double re = RealExpm1(x) * Math.Cos(y) - 2.0 * s * s;
-            double im = Math.Exp(x) * Math.Sin(y);
-            return new Complex(re, im);
-        }
-
-        /// <summary>Real <c>expm1</c> via the Goldberg identity <c>expm1(x) = (e^x-1)*x/log(e^x)</c>
-        /// (BCL has no <c>Math.Expm1</c>). The naive <c>exp(x)-1</c> loses ~10 digits for small <c>x</c>
-        /// (catastrophic cancellation) and underflows tiny <c>x</c> to 0; the correction factor
-        /// <c>x/log(u)</c> recovers the lost bits to ≤1 ULP, matching libm's <c>expm1</c>.</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static double RealExpm1(double x)
-        {
-            double u = Math.Exp(x);
-            if (u == 1.0) return x;                               // |x| tiny: expm1(x) ~= x (no underflow)
-            if (double.IsPositiveInfinity(u)) return u;          // x huge: expm1 = +inf
-            double um1 = u - 1.0;
-            if (um1 == -1.0) return -1.0;                         // x very negative: expm1 = -1
-            return um1 * (x / Math.Log(u));                      // correct the cancellation
+            double re = minus * Math.Cos(y) - 2.0 * s * s;
+            return new Complex(re, exp * Math.Sin(y));
         }
 
         #endregion

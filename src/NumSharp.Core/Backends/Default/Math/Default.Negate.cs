@@ -10,7 +10,7 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Negate(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "negative", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "negative", nd, null, @out, where);
             // negative has no string loop: the class-named UFuncTypeError, or the input-cast text under dtype=.
             Strings.NDStringUfuncs.ThrowIfUnary("negative", nd, typeCode);
             // NumPy rejects boolean negative (unary `-` / np.negative) at LOOP

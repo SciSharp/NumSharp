@@ -624,6 +624,8 @@ namespace NumSharp.Backends.Unmanaged
 
         public bool IsUniquelyReferenced => MemoryBlock.IsUniquelyReferenced;
 
+        /// <inheritdoc/>
+        object IArraySlice.Owner => MemoryBlock.Owner;
 
         /// <summary>
         /// Copies the contents of this span into a new array.  This heap

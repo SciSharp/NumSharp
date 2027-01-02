@@ -67,7 +67,7 @@ namespace NumSharp.Backends.Kernels
         // Returns null when the pair/op isn't covered — caller falls back to
         // the general scalar kernels.
         // ---------------------------------------------------------------------
-        internal static unsafe AxisReductionKernel TryGetAxisReductionWideningKernel(
+        private static unsafe AxisReductionKernel TryGetAxisReductionWideningKernel(
             AxisReductionKernelKey key)
         {
             var op = key.Op;
@@ -1072,7 +1072,7 @@ namespace NumSharp.Backends.Kernels
             static abstract TAcc Identity();
         }
 
-        internal readonly struct WAddOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
+        private readonly struct WAddOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<TAcc> Combine(Vector256<TAcc> a, Vector256<TAcc> b)
@@ -1099,7 +1099,7 @@ namespace NumSharp.Backends.Kernels
             public static TAcc Identity() => default;     // 0 / 0UL / 0.0
         }
 
-        internal readonly struct WMulOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
+        private readonly struct WMulOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<TAcc> Combine(Vector256<TAcc> a, Vector256<TAcc> b)
@@ -1127,7 +1127,7 @@ namespace NumSharp.Backends.Kernels
         // Min/Max use the cross-platform Vector256.Min/Max: for double they
         // propagate NaN correctly (x86 vminpd/vmaxpd do not), for (u)long
         // they emit the compare+blend sequence (no native instruction).
-        internal readonly struct WMinOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
+        private readonly struct WMinOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<TAcc> Combine(Vector256<TAcc> a, Vector256<TAcc> b) => Vector256.Min(a, b);
@@ -1145,7 +1145,7 @@ namespace NumSharp.Backends.Kernels
             public static TAcc Identity() => MaxValueOf<TAcc>();
         }
 
-        internal readonly struct WMaxOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
+        private readonly struct WMaxOp<TAcc> : IWAccOp<TAcc> where TAcc : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<TAcc> Combine(Vector256<TAcc> a, Vector256<TAcc> b) => Vector256.Max(a, b);
@@ -1187,7 +1187,7 @@ namespace NumSharp.Backends.Kernels
         // ---- integer -> 64-bit integer ----
 
         /// <summary>short -> long (VPMOVSXWQ).</summary>
-        internal readonly unsafe struct WidenI16ToI64 : IWidenLoad<long>
+        private readonly unsafe struct WidenI16ToI64 : IWidenLoad<long>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<long> Load4(byte* p)
@@ -1198,7 +1198,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>ushort -> ulong (VPMOVZXWQ).</summary>
-        internal readonly unsafe struct WidenU16ToU64 : IWidenLoad<ulong>
+        private readonly unsafe struct WidenU16ToU64 : IWidenLoad<ulong>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<ulong> Load4(byte* p)
@@ -1209,7 +1209,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>sbyte -> long (VPMOVSXBQ).</summary>
-        internal readonly unsafe struct WidenI8ToI64 : IWidenLoad<long>
+        private readonly unsafe struct WidenI8ToI64 : IWidenLoad<long>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<long> Load4(byte* p)
@@ -1220,7 +1220,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>byte -> ulong (VPMOVZXBQ).</summary>
-        internal readonly unsafe struct WidenU8ToU64 : IWidenLoad<ulong>
+        private readonly unsafe struct WidenU8ToU64 : IWidenLoad<ulong>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<ulong> Load4(byte* p)
@@ -1231,7 +1231,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>int -> long (VPMOVSXDQ).</summary>
-        internal readonly unsafe struct WidenI32ToI64 : IWidenLoad<long>
+        private readonly unsafe struct WidenI32ToI64 : IWidenLoad<long>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<long> Load4(byte* p)
@@ -1242,7 +1242,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>uint -> ulong (VPMOVZXDQ).</summary>
-        internal readonly unsafe struct WidenU32ToU64 : IWidenLoad<ulong>
+        private readonly unsafe struct WidenU32ToU64 : IWidenLoad<ulong>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<ulong> Load4(byte* p)
@@ -1255,7 +1255,7 @@ namespace NumSharp.Backends.Kernels
         // ---- anything -> double ----
 
         /// <summary>float -> double (VCVTPS2PD).</summary>
-        internal readonly unsafe struct WidenF32ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenF32ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1266,7 +1266,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>int -> double (VCVTDQ2PD).</summary>
-        internal readonly unsafe struct WidenI32ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenI32ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1277,7 +1277,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>uint -> double (exact bias trick — no unsigned convert below AVX-512).</summary>
-        internal readonly unsafe struct WidenU32ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenU32ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1302,7 +1302,7 @@ namespace NumSharp.Backends.Kernels
         /// scalar walk. LoadScalar and the summation order are identical to the shipping
         /// int32→double path, so results are unchanged bit-for-bit.
         /// </summary>
-        internal readonly unsafe struct WidenI64ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenI64ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1318,10 +1318,17 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>ulong -> double (same magic bias trick as <see cref="WidenI64ToF64"/>, unsigned
-        /// magic constants). Bit-exact with (double)x over the whole uint64 range (verified incl.
-        /// ±MaxValue, 2^63, 2^53±1).</summary>
-        internal readonly unsafe struct WidenU64ToF64 : IWidenLoad<double>
+        /// magic constants), rounded ONCE to nearest-even over the whole uint64 range like NumPy's C cast
+        /// (verified incl. ±MaxValue, 2^63, 2^53±1): hi·2³² − 2⁵² and 2⁵² + lo are exact, so the final add
+        /// is the only rounding. The scalar tail must give the same bits, so it goes through
+        /// <see cref="NumSharp.Utilities.Converts.ToDouble(ulong)"/>, not the language's (double)x — .NET 8
+        /// converts from 2⁶³ on as signed and adds 2⁶⁴, rounding twice, which put a column's mean one ulp off
+        /// whenever it fell in the tail.</summary>
+        private readonly unsafe struct WidenU64ToF64 : IWidenLoad<double>
         {
+            /// <summary>Four uint64 lanes as float64, each rounded once (AVX2: the caller gates on it).</summary>
+            /// <param name="p">The first of four contiguous uint64 elements (unaligned is fine).</param>
+            /// <returns>The four values, nearest-even.</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
             {
@@ -1331,12 +1338,15 @@ namespace NumSharp.Backends.Kernels
                 return Avx.Add(Avx.Subtract(hi, Vector256.Create(0x4530000000100000L).AsDouble()), lo);
             }
 
+            /// <summary>One uint64 as float64 for the tail, the same bits as a <see cref="Load4"/> lane.</summary>
+            /// <param name="p">The element.</param>
+            /// <returns>The value, rounded once to nearest-even.</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-            public static double LoadScalar(byte* p) => *(ulong*)p;
+            public static double LoadScalar(byte* p) => NumSharp.Utilities.Converts.ToDouble(*(ulong*)p);
         }
 
         /// <summary>short -> double (VPMOVSXWD + VCVTDQ2PD).</summary>
-        internal readonly unsafe struct WidenI16ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenI16ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1348,7 +1358,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>ushort -> double (VPMOVZXWD + VCVTDQ2PD).</summary>
-        internal readonly unsafe struct WidenU16ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenU16ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1360,7 +1370,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>sbyte -> double (VPMOVSXBD + VCVTDQ2PD).</summary>
-        internal readonly unsafe struct WidenI8ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenI8ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
@@ -1372,7 +1382,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>byte -> double (VPMOVZXBD + VCVTDQ2PD).</summary>
-        internal readonly unsafe struct WidenU8ToF64 : IWidenLoad<double>
+        private readonly unsafe struct WidenU8ToF64 : IWidenLoad<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)

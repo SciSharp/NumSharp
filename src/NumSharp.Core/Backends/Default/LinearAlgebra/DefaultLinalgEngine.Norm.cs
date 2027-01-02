@@ -229,7 +229,7 @@ namespace NumSharp.Backends
                 // np.evaluate's resolution did), np.sum's and np.sqrt's members.
                 if (Backends.Kernels.DirectILKernelGenerator.Enabled && a.typecode is NPTypeCode.Double or NPTypeCode.Single)
                 {
-                    var streamed = a.TensorEngine.Evaluate(NDExpr.Sum((NDExpr)a * a, axis, keepdims));
+                    var streamed = a.TensorEngine.Evaluate(NDExpr.Sum((NDExpr)a * a, axis, keepdims: keepdims));
                     return streamed.TensorEngine.Sqrt(streamed);
                 }
                 var squares = AbsSquared(a);

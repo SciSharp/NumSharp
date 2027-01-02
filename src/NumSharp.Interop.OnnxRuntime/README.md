@@ -343,4 +343,4 @@ The one copy left — `stack` + `astype`/divide producing the planar normalized 
 - `Run(...)` shape validation can only see what `NodeMetadata` reports: a declaration without dimensions is
   either a scalar or an unknown-rank tensor (indistinguishable there) and is left to ORT's own check. For the
   same reason `RunAsync` does not allocate such an output.
-- The plan and the record of this surface: `docs/plans/onnxruntime-rework.md`.
+- The plan and the record of this surface: [onnxruntime-rework.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/onnxruntime-rework.md).

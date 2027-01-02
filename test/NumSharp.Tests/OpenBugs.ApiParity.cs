@@ -203,14 +203,14 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     np.result_type with a C# number beside an array: NumPy's Python int is WEAK (NEP 50), so
-        ///     <c>np.result_type(np.array([1], np.int8), 1)</c> is int8. The <c>(NDArray arr1, NDArray arr2)</c> overload takes
-        ///     the literal through NDArray's implicit conversion and promotes it as a strong int32, so NumSharp answers int32;
-        ///     the <c>params object[]</c> form already reads it weak (<c>np.result_type(1, np.int8)</c> is int8). The owner kept
-        ///     the overload set (API-parity batch 11, decision 1), so the pair form's weak reading waits for its own fix. Found
-        ///     by API-parity batch 10's validation.
+        ///     Regression pin (fixed 2026-12-22, <c>9245a92b</c>): np.result_type with a C# number beside an array. NumPy's Python
+        ///     int is WEAK (NEP 50), so <c>np.result_type(np.array([1], np.int8), 1)</c> is int8. The <c>(NDArray arr1, NDArray
+        ///     arr2)</c> overload takes the literal through NDArray's implicit conversion and promoted it as a strong int32; it
+        ///     looks at the conversion's mark now, as the <c>params object[]</c> form always read the number itself. Found by
+        ///     API-parity batch 10's validation; the overload set is as the owner kept it (batch 11, decision 1).
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "api-parity-batch-10")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the number counts as an int32 again.</exception>
+        [TestMethod]
         public void ApiParity_ResultType_ArrayAndCSharpNumber_IsWeak()
         {
             var a8 = np.array(new sbyte[] { 1 });

@@ -49,14 +49,14 @@ namespace NumSharp.Utilities
     {
         /// <summary>NumPy's positive quiet NaN <c>NPY_NAN</c> (<c>0x7ff8000000000000</c>) — NOT .NET's
         /// negative <see cref="double.NaN"/> (<c>0xfff8…</c>). Returned whenever the step argument is NaN.</summary>
-        internal static readonly double NanD = BitConverter.Int64BitsToDouble(unchecked((long)0x7ff8000000000000UL));
+        private static readonly double NanD = BitConverter.Int64BitsToDouble(unchecked((long)0x7ff8000000000000UL));
 
         /// <summary>NumPy's positive quiet NaN <c>NPY_NANF</c> (<c>0x7fc00000</c>), the float32 counterpart
         /// of <see cref="NanD"/>.</summary>
-        internal static readonly float NanF = BitConverter.Int32BitsToSingle(unchecked((int)0x7fc00000));
+        private static readonly float NanF = BitConverter.Int32BitsToSingle(unchecked((int)0x7fc00000));
 
         /// <summary>NumPy's positive quiet half NaN <c>NPY_HALF_NAN</c> (<c>0x7e00</c>).</summary>
-        internal static readonly Half NanH = BitConverter.UInt16BitsToHalf(0x7e00);
+        private static readonly Half NanH = BitConverter.UInt16BitsToHalf(0x7e00);
 
         /// <summary>
         /// The Heaviside step function for float64 (NumPy's <c>dd->d</c> loop / <c>npy_heaviside</c>).

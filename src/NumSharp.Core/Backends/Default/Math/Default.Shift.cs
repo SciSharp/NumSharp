@@ -250,8 +250,9 @@ namespace NumSharp.Backends
                 if (cleanShape.dimensions[i] > int.MaxValue)
                     return null;
 
-            // Mirror the unified path's NumPy-aligned F-order preservation.
-            bool allStrictFContig = AreAllOperandsStrictFContig(value, count, cleanShape);
+            // Mirror the unified path's NumPy-aligned F-order preservation. The caller's operands decide, as in NumPy, whose loop
+            // casts on its way: the cast copy of an operand that is repeated along an axis has that axis innermost.
+            bool allStrictFContig = AreAllOperandsStrictFContig(lhs, rhs, cleanShape);
             Shape resultShape = allStrictFContig
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;
@@ -285,14 +286,6 @@ namespace NumSharp.Backends
                 order, NPY_CASTING.NPY_SAFE_CASTING, s_binaryIterFlags))
             {
                 iter.ExecuteElementWiseBinary(valueLoopType, resultType, resultType, scalarBody, vectorBody, cacheKey);
-            }
-
-            if (!allStrictFContig && ShouldProduceFContigOutput(value, count, result.Shape))
-            {
-                // The F copy is the result; the C-order kernel output it was copied from is dead.
-                var fResult = result.copy('F');
-                result.Dispose();
-                return fResult;
             }
 
             return result;
@@ -373,7 +366,7 @@ namespace NumSharp.Backends
                 return null;
 
             var resultType = ShiftResultType(lhs, rhs);
-            if (!DirectILKernelGenerator.IsShiftSimdSupported(resultType))
+            if (DirectILKernelGenerator.VectorBits == 0 || !DirectILKernelGenerator.IsShiftSimdSupported(resultType))
                 return null;
 
             // The kernel walks the value buffer linearly, so the value operand (widened to the

@@ -51,7 +51,7 @@ namespace NumSharp.Collections.Concurrent
     /// </remarks>
     [DebuggerDisplay("Count = {Count}")]
     // NumSharp deviations from the verbatim dotnet/runtime source: `partial`, so NumSharp-only members can live in
-    // ConcurrentDictionary.RefAccessors.cs without touching this vendored body (see ConcurrentOrderedDictionary.TODO.md),
+    // ConcurrentDictionary.RefAccessors.cs without touching this vendored body (see docs/stale-docs/ConcurrentOrderedDictionary.TODO.md),
     // and `internal` instead of `public` (the BCL name clash above; ConcurrentDictionary.RefAccessors.cs repeats it).
     internal partial class ConcurrentDictionary<TKey, TValue> : IDictionary<TKey, TValue>, IDictionary, IReadOnlyDictionary<TKey, TValue> where TKey : notnull
     {

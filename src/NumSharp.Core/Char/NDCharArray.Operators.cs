@@ -38,8 +38,8 @@ using NumSharp.Generic;
 // (string, chararray) — so an expression with a chararray on either side, against any operand C# can spell, binds
 // here without an ambiguity against NDArray's own forms.
 //
-// THE C# null LITERAL keeps NDArray's meaning for == and != (a reference test, 0-d result); an ordering against null is
-// NumPy's TypeError for None. For + it is None too: np.add's object loop copies a 0-d or short 1-d chararray into object
+// THE C# null IS Python's None: np.char.<op> compares text and nothing else, so each of the six comparisons with it is
+// NumPy's TypeError ("comparison of non-string arrays"), == and != included. For + np.add's object loop copies a 0-d or short 1-d chararray into object
 // as a chararray (the finalize error), and a larger one reaches CPython's concatenation error on its first element; for *
 // it is a count that is not an integer (np.char.multiply's ValueError); for % it is a value ('%s' % None is 'None') on the
 // right of a chararray, and None.__mod__ does not exist on the left (CPython's TypeError).
@@ -136,9 +136,8 @@ namespace NumSharp
         /// <param name="kind">The comparison as written.</param>
         /// <param name="left">The left operand.</param>
         /// <param name="right">The right operand.</param>
-        /// <returns>The bool result: an array, or a 0-d array for Python's <c>False</c> / <c>True</c> fallback and for a
-        ///     comparison with the C# <c>null</c> literal.</returns>
-        /// <exception cref="TypeError">A non-text operand (<c>comparison of non-string arrays</c>), an ordering with
+        /// <returns>The bool result: an array, or a 0-d array for Python's <c>False</c> / <c>True</c> fallback.</returns>
+        /// <exception cref="TypeError">A non-text operand, null (<c>None</c>) included (<c>comparison of non-string arrays</c>), an ordering with
         ///     nothing to answer it (<c>'&lt;' not supported between instances of 'chararray' and 'bytes'</c>), or the
         ///     ufunc no-loop text of a plain array's ordering against the other string class.</exception>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ValueError text).</exception>
@@ -149,13 +148,9 @@ namespace NumSharp
             if (!leftReal && !rightReal)
                 return PlainComparison(kind, left, right);
 
-            // The C# null literal: NDArray's reference test for == / != (an ordering is NumPy's TypeError for None).
+            // null is Python's None, which np.char.equal and the rest refuse as they refuse a number.
             if (left is null || right is null)
-            {
-                if (kind == ComparisonKind.Equal || kind == ComparisonKind.NotEqual)
-                    return BoolScalar((kind == ComparisonKind.Equal) == ReferenceEquals(left, right));
                 throw new TypeError("comparison of non-string arrays");
-            }
 
             NDArray result;
             if (leftReal)

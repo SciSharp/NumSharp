@@ -279,7 +279,7 @@ namespace NumSharp.Backends
         /// <exception cref="InvalidOperationException">The view's byte offset or an outer byte stride is not a whole number
         ///     of new elements. NumSharp stores strides and offsets in ELEMENTS, so such a view (an outer-strided view of
         ///     odd-sized string elements, say) cannot be represented; NumPy, which keeps bytes, allows it.</exception>
-        internal Shape ReinterpretShape(int oldSize, int newSize, out long newBufferCount)
+        private Shape ReinterpretShape(int oldSize, int newSize, out long newBufferCount)
         {
             var dims = _shape.dimensions;
             if (dims.Length == 0)

@@ -115,7 +115,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="LookupError">An unknown handler name, at the first error.</exception>
         /// <exception cref="TypeError"><c>xmlcharrefreplace</c> / <c>namereplace</c> at the first error.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void DecodeUtf8(byte* s, long size, NDCodecErrors errors, NDCodecSink sink)
+        private static void DecodeUtf8(byte* s, long size, NDCodecErrors errors, NDCodecSink sink)
         {
             // At most one code point per byte without errors; a handler reserves its own room and the rest is reserved again.
             sink.Reserve(size);
@@ -326,7 +326,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="LookupError">An unknown handler name, at the first such byte.</exception>
         /// <exception cref="TypeError"><c>xmlcharrefreplace</c> / <c>namereplace</c> at the first such byte.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void DecodeAscii(byte* s, long size, NDCodecErrors errors, NDCodecSink sink)
+        private static void DecodeAscii(byte* s, long size, NDCodecErrors errors, NDCodecSink sink)
         {
             sink.Reserve(size);
             long pos = 0;
@@ -370,7 +370,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="LookupError">An unknown handler name, at the first error.</exception>
         /// <exception cref="TypeError"><c>xmlcharrefreplace</c> / <c>namereplace</c> at the first error.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void DecodeUtf16(byte* s, long size, int byteorder, NDCodecErrors errors, NDCodecSink sink)
+        private static void DecodeUtf16(byte* s, long size, int byteorder, NDCodecErrors errors, NDCodecSink sink)
         {
             long q = 0;
             int bo = byteorder;
@@ -497,7 +497,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="LookupError">An unknown handler name, at the first error.</exception>
         /// <exception cref="TypeError"><c>xmlcharrefreplace</c> / <c>namereplace</c> at the first error.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void DecodeUtf32(byte* s, long size, int byteorder, NDCodecErrors errors, NDCodecSink sink)
+        private static void DecodeUtf32(byte* s, long size, int byteorder, NDCodecErrors errors, NDCodecSink sink)
         {
             long q = 0;
             int bo = byteorder;
@@ -571,7 +571,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="LookupError">An unknown handler name, at the first undefined byte.</exception>
         /// <exception cref="TypeError"><c>xmlcharrefreplace</c> / <c>namereplace</c> at the first undefined byte.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal void DecodeCharmap(byte* s, long size, NDCodecErrors errors, NDCodecSink sink)
+        private void DecodeCharmap(byte* s, long size, NDCodecErrors errors, NDCodecSink sink)
         {
             sink.Reserve(size);
             long q = 0;

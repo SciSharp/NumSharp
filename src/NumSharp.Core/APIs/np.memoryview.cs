@@ -253,9 +253,10 @@ namespace NumSharp
                     throw new ArgumentNullException(nameof(value));
                 if (value.GetType() == _arr.dtype)
                     return value;
-                var src = new NDArray(value.GetType(), 1);
+                using var src = new NDArray(value.GetType(), 1);
                 src.SetAtIndex(value, 0);
-                return src.astype(_arr.dtype).GetAtIndex(0);
+                using var cast = src.astype(_arr.dtype);
+                return cast.GetAtIndex(0);
             }
 
             // Validate arity, normalize negatives, and bounds-check — mirrors memoryview's IndexError contract.
@@ -313,12 +314,16 @@ namespace NumSharp
                 // read directly off Pointer; otherwise materialize a contiguous copy through the existing
                 // copy machinery (which drives NDIter / the IL copy kernels internally).
                 bool alreadyOrdered = (effective == 'C' && c_contiguous) || (effective == 'F' && f_contiguous);
-                NDArray src = alreadyOrdered ? _arr : _arr.copy(effective);
+                // The copy is this call's own: disposed after it was read, which also keeps it from being collected while its
+                // bytes are copied (nothing else refers to it once its address is taken).
+                using NDArray ordered = alreadyOrdered ? null : _arr.copy(effective);
+                NDArray src = ordered ?? _arr;
                 byte* p = (byte*)src.Storage.Address + src.Shape.Offset * src.dtypesize;
 
                 fixed (byte* dst = ret)
                     Buffer.MemoryCopy(p, dst, total, total);
 
+                GC.KeepAlive(src);   // the viewed array itself, when nothing was copied
                 return ret;
             }
 

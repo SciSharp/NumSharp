@@ -12,7 +12,7 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Sign(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "sign", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "sign", nd, null, @out, where);
             ValidateWhereMask(where);
             // sign has no string loop: the class-named UFuncTypeError, or the input-cast text under dtype=.
             Strings.NDStringUfuncs.ThrowIfUnary("sign", nd, typeCode);

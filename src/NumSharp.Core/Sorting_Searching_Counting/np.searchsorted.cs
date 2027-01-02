@@ -86,7 +86,7 @@ namespace NumSharp
         [NDScoped] // what the engine call leaves (the engine reclaims its own temporaries)
         public static NDArray searchsorted(NDArray a, NDArray v, string side = "left", NDArray sorter = null)
         {
-            return a.TensorEngine.SearchSorted(a, v, side, sorter);
+            return a.TensorEngine.SearchSorted(a, v, side, sorter).PyArray_Return();
         }
     }
 }

@@ -74,6 +74,7 @@ namespace NumSharp
         /// <param name="subscripts">The raw subscripts, as the caller wrote them.</param>
         /// <param name="shapes">Each operand's shape, in operand order.</param>
         /// <param name="opt">The resolved <c>optimize=</c> (<see cref="ResolveOptimize"/>).</param>
+        /// <param name="pathOnly">Skip formatting the report when einsum only needs the contraction steps.</param>
         /// <returns>The path (NumPy's list of contraction tuples, without the <c>'einsum_path'</c> head) and the info
         ///     string <c>np.einsum_path</c> prints.</returns>
         /// <exception cref="ValueError">The parser's rejections and a label whose extents disagree (NumPy's
@@ -83,7 +84,8 @@ namespace NumSharp
         /// <exception cref="KeyError">An unknown path name (NumPy's verbatim <c>('Path name %s not found', '…')</c>).</exception>
         /// <exception cref="RuntimeError">An explicit path that leaves more than one operand (<c>Invalid einsum_path is
         ///     specified: 1 more operands has to be contracted.</c>).</exception>
-        internal static (int[][] path, string repr) Compute(string subscripts, long[][] shapes, Directive opt)
+        internal static (int[][] path, string repr) Compute(string subscripts, long[][] shapes, Directive opt,
+            bool pathOnly = false)
         {
             var (inputSubscripts, outputSubscript) = ParseEinsumInput(subscripts, shapes);
 
@@ -164,6 +166,11 @@ namespace NumSharp
                 throw new KeyError($"('Path name %s not found', '{opt.Algorithm}')");
             }
 
+            // Only the public path API needs a formatted report. Explicit paths still
+            // have to pass the contraction-list validation below.
+            if (pathOnly && opt.ExplicitPath == null)
+                return (path, string.Empty);
+
             // Build the contraction list — mutates working copies of input_sets / input_list.
             var costList = new List<BigInteger>();
             var scaleList = new List<int>();
@@ -228,6 +235,9 @@ namespace NumSharp
             if (workingList.Count != 1)
                 throw new RuntimeError(
                     string.Create(CultureInfo.InvariantCulture, $"Invalid einsum_path is specified: {workingList.Count - 1} more operands has to be contracted."));
+
+            if (pathOnly)
+                return (path, string.Empty);
 
             // The printable representation.
             string overallContraction = inputSubscripts + "->" + outputSubscript;

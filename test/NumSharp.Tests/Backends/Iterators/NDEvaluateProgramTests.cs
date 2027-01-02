@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Threading;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
@@ -27,6 +29,7 @@ namespace NumSharp.Tests.Backends.Iterators
         // =====================================================================
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Program_Embedded_IsCachedPerRoot_AndSharedStructurallyAcrossRoots()
         {
             var a = Vec(1, 2, 3, 4);
@@ -34,8 +37,8 @@ namespace NumSharp.Tests.Backends.Iterators
             var c = Vec(9, 10, 11, 12);
             var root = (NDExpr)a * b + c;
 
-            var p1 = root.GetProgram(null, out var ops1);
-            var p2 = root.GetProgram(null, out var ops2);
+            var p1 = root.GetProgram(null, out var ops1, out _);
+            var p2 = root.GetProgram(null, out var ops2, out _);
             Assert.AreSame(p1, p2, "the second call must reuse the root's program");
             Assert.AreSame(ops1, ops2, "and the operand list resolved with it");
             CollectionAssert.AreEqual(new[] { a, b, c }, ops1, "operands in binding (first-visit) order");
@@ -46,7 +49,7 @@ namespace NumSharp.Tests.Backends.Iterators
             // the operand list is per root. This is what makes `np.evaluate((NDExpr)a * b + c)` inside a
             // loop as cheap as a hoisted tree.
             var other = (NDExpr)a * b + c;
-            var p3 = other.GetProgram(null, out var ops3);
+            var p3 = other.GetProgram(null, out var ops3, out _);
             Assert.AreSame(p1, p3, "same structure + same dtype signature → one program");
             Assert.AreSame(p1.Kernel, p3.Kernel);
             CollectionAssert.AreEqual(new[] { a, b, c }, ops3);
@@ -55,7 +58,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var y = Vec(2, 2, 2, 2);
             var z = Vec(3, 3, 3, 3);
             var third = (NDExpr)x * y + z;
-            var p4 = third.GetProgram(null, out var ops4);
+            var p4 = third.GetProgram(null, out var ops4, out _);
             Assert.AreSame(p1, p4, "other arrays of the same dtypes share the program too");
             CollectionAssert.AreEqual(new[] { x, y, z }, ops4, "but resolve their own operand list");
             AssertSameArray(x * y + z, np.evaluate(third));
@@ -88,6 +91,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void StructuralCache_DistinguishesWhatChangesTheKernel()
         {
             var a = Vec(1, 2, 3, 4);
@@ -129,6 +133,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void StructuralCache_EmbeddedAndPositionalSpellings_ShareOneProgram()
         {
             var a = Vec(1, 2, 3, 4);
@@ -141,6 +146,41 @@ namespace NumSharp.Tests.Backends.Iterators
             // A positional tree with a repeated input is NOT the dedup pattern of a*b (two streams vs one).
             Assert.AreNotSame(embedded, (NDExpr.Input(0) * NDExpr.Input(0)).GetProgram(new[] { a }));
             Assert.AreSame(((NDExpr)a * a).GetProgram(null), (NDExpr.Input(0) * NDExpr.Input(0)).GetProgram(new[] { a }));
+        }
+
+        /// <summary>
+        ///     Threads that evaluate a structure for the first time at the same moment get one program, as later callers do: each
+        ///     of them builds one, and the first to be published serves all.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when two of them hold different
+        ///     programs.</exception>
+        /// <remarks>Two tests of this class met over <c>a * b + c</c> that way and failed when the class ran on its own. A new
+        ///     literal per round makes every round a first meeting. Alone, over an emptied cache: a program that another test
+        ///     publishes can fill it, which drops the first of a round.</remarks>
+        [TestMethod, DoNotParallelize]
+        public void StructuralCache_ThreadsThatMeetAStructureTogether_ShareOneProgram()
+        {
+            NDExprProgramCache.Clear();
+            const int threads = 6;
+            var a = Vec(1, 2, 3, 4);
+            var b = Vec(5, 6, 7, 8);
+            for (int round = 0; round < 40; round++)
+            {
+                double literal = 7000.5 + round;
+                var programs = new NDExprProgram[threads];
+                using var together = new Barrier(threads);
+                var workers = Enumerable.Range(0, threads).Select(i => new Thread(() =>
+                {
+                    var tree = round % 2 == 0 ? (NDExpr)a * b + literal : NDExpr.Input(0) * NDExpr.Input(1) + literal;
+                    together.SignalAndWait();
+                    programs[i] = tree.GetProgram(round % 2 == 0 ? null : new[] { a, b });
+                })).ToArray();
+                foreach (var worker in workers)
+                    worker.Start();
+                foreach (var worker in workers)
+                    worker.Join();
+                Assert.AreEqual(1, programs.Distinct().Count(), $"round {round}: one structure, one program");
+            }
         }
 
         [TestMethod]
@@ -205,39 +245,38 @@ namespace NumSharp.Tests.Backends.Iterators
             var twice = Scale(2.0);
             var thrice = Scale(3.0);
 
-            // Both trees share the MethodInfo; before the slot joined the signature the second closure was
-            // served the first closure's kernel and returned x * 2.
+            // Both trees share the method, the program and the kernel, and each evaluation brings its own closure. When a
+            // kernel held the closure, the second one was once served the first one's and returned x * 2.
             AssertSameArray(x * 2.0, np.evaluate(NDExpr.Call(twice, NDExpr.Arr(x))));
             AssertSameArray(x * 3.0, np.evaluate(NDExpr.Call(thrice, NDExpr.Arr(x))));
             AssertSameArray(x * 2.0, np.evaluate(NDExpr.Call(twice, NDExpr.Arr(x))));
         }
 
-        [TestMethod]
-        [DoNotParallelize] // counts the process-wide inner-loop kernel cache, which other tests' work grows
-        public void Call_SameDelegateInstanceRebuiltPerCall_KeepsOneSlotAndOneKernel()
+        /// <summary>
+        ///     A closure made anew for every call, and a method of another object in every call, run the kernel the first one
+        ///     compiled. Each closure had a kernel of its own before, which cost some 170 microseconds and was never released.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when a call compiles something or gets
+        ///     another's values.</exception>
+        /// <remarks>Alone: it counts the process-wide inner-loop kernel cache, which other tests' work grows.</remarks>
+        [TestMethod, DoNotParallelize]
+        public void Call_ANewClosurePerCall_CompilesNothing()
         {
             var x = Vec(1, 2, 3, 4);
-            double k = 0.5;
-            Func<double, double> f = v => v * k;                       // a captured delegate held in a local
-
-            AssertSameArray(x * 0.5, np.evaluate(NDExpr.Call(f, NDExpr.Arr(x))));
-            int slots = DelegateSlots.RegisteredCount;
-            int kernels = GeneratedDelegates.InnerLoopCount;
-            for (int i = 0; i < 5; i++)
-                AssertSameArray(x * 0.5, np.evaluate(NDExpr.Call(f, NDExpr.Arr(x))));   // a NEW CallNode each time
-            Assert.AreEqual(slots, DelegateSlots.RegisteredCount, "the same delegate instance dedups to one slot");
-            Assert.AreEqual(kernels, GeneratedDelegates.InnerLoopCount, "and the kernel is reused");
-
-            // A bound instance target dedups by reference the same way.
-            var box = new Scaler(4.0);
+            NDArray Scaled(double k) => np.evaluate(NDExpr.Call((double v) => v * k, NDExpr.Arr(x)));
+            AssertSameArray(x * 0.5, Scaled(0.5));
             var mi = typeof(Scaler).GetMethod(nameof(Scaler.Apply));
-            AssertSameArray(x * 4.0, np.evaluate(NDExpr.Call(mi, box, NDExpr.Arr(x))));
-            slots = DelegateSlots.RegisteredCount;
-            AssertSameArray(x * 4.0, np.evaluate(NDExpr.Call(mi, box, NDExpr.Arr(x))));
-            Assert.AreEqual(slots, DelegateSlots.RegisteredCount);
-            // A different instance is a different target: its own slot, its own answer.
-            AssertSameArray(x * 5.0, np.evaluate(NDExpr.Call(mi, new Scaler(5.0), NDExpr.Arr(x))));
-            Assert.AreEqual(slots + 1, DelegateSlots.RegisteredCount);
+            AssertSameArray(x * 4.0, np.evaluate(NDExpr.Call(mi, new Scaler(4.0), NDExpr.Arr(x))));
+
+            int kernels = GeneratedDelegates.InnerLoopCount, programs = NDExprProgramCache.Count;
+            for (int i = 0; i < 5; i++)
+            {
+                AssertSameArray(x * (i + 1.0), Scaled(i + 1.0));
+                AssertSameArray(x * (i + 2.0), np.evaluate(NDExpr.Call(mi, new Scaler(i + 2.0), NDExpr.Arr(x))));
+            }
+
+            Assert.AreEqual(kernels, GeneratedDelegates.InnerLoopCount, "one kernel per method");
+            Assert.AreEqual(programs, NDExprProgramCache.Count, "one program per method");
         }
 
         private sealed class Scaler
@@ -262,6 +301,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Program_Positional_RecompilesOnDtypeSignatureChange_AndReusesOtherwise()
         {
             var root = NDExpr.Input(0) * NDExpr.Input(1);
@@ -277,7 +317,7 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // int32 operands: a different signature → a fresh program with the int32 loop.
             var ri = np.evaluate(root, new[] { ai, bi });
-            var pi = root.GetProgram(new[] { ai, bi }, out var opsI);
+            var pi = root.GetProgram(new[] { ai, bi }, out var opsI, out _);
             Assert.AreEqual(NPTypeCode.Int32, ri.typecode);
             AssertSameArray(ai * bi, ri);
             Assert.AreNotSame(pf, pi);
@@ -292,13 +332,14 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Program_NotReused_AcrossTheForceScalarHook()
         {
             var a = Vec(1, 2, 3, 4, 5, 6, 7, 8, 9);
             var root = NDExpr.Greater((NDExpr)a * 2.0, 5.0);
 
             var vector = root.GetProgram(null);
-            Assert.IsFalse(vector.ForcedScalar);
+            Assert.IsFalse(vector.Kernels == NDExprKernels.ByElement);
             var rv = np.evaluate(root);
 
             NDExprProgram scalar;
@@ -312,12 +353,12 @@ namespace NumSharp.Tests.Backends.Iterators
             finally { NDExpr.ForceScalar = false; }
 
             Assert.AreNotSame(vector, scalar, "a program compiled under the scalar hook must not serve the vector mode");
-            Assert.IsTrue(scalar.ForcedScalar);
+            Assert.IsTrue(scalar.Kernels == NDExprKernels.ByElement);
             AssertSameArray(rv, rs);
 
             var again = root.GetProgram(null);
             Assert.AreNotSame(scalar, again);
-            Assert.IsFalse(again.ForcedScalar);
+            Assert.IsFalse(again.Kernels == NDExprKernels.ByElement);
         }
 
         // =====================================================================
@@ -429,24 +470,27 @@ namespace NumSharp.Tests.Backends.Iterators
         // The N-ary input broadcast
         // =====================================================================
 
+        /// <summary>
+        ///     Operands that do not broadcast are reported as NumPy's statements report them: <c>a * b</c> fits, and the addition
+        ///     that fails sees its result and <c>c</c>. The one N-ary broadcast knows all the operands and named the three.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when the text is another one.</exception>
         [TestMethod]
-        public void Broadcast_Mismatch_ListsEveryOperandShape_LikeNumPy()
+        public void Broadcast_Mismatch_ListsTheFailingStatementsShapes_LikeNumPy()
         {
             var a = np.arange(6).astype(NPTypeCode.Double).reshape(2, 3);
             var b = np.arange(6).astype(NPTypeCode.Double).reshape(2, 3);
             var c = Vec(1, 2, 3, 4);
 
-            // NumPy: ValueError: operands could not be broadcast together with shapes (2,3) (2,3) (4,)
-            // (trailing space included). The old pairwise fold could only name the running shape
-            // and the offending operand.
+            // NumPy: ValueError: operands could not be broadcast together with shapes (2,3) (4,) (trailing space included)
             var ex = Assert.ThrowsException<IncorrectShapeException>(() => np.evaluate((NDExpr)a * b + c));
-            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (2,3) (4,) ", ex.Message);
+            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (4,) ", ex.Message);
 
             var exr = Assert.ThrowsException<IncorrectShapeException>(() => np.evaluate(NDExpr.Sum((NDExpr)a * b + c)));
-            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (2,3) (4,) ", exr.Message);
+            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (4,) ", exr.Message);
 
             var exa = Assert.ThrowsException<IncorrectShapeException>(() => np.evaluate(NDExpr.Sum((NDExpr)a * b + c, axis: 0)));
-            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (2,3) (4,) ", exa.Message);
+            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (4,) ", exa.Message);
         }
 
         [TestMethod]
@@ -490,7 +534,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         // =====================================================================
-        // Literal-as-parameter: a 0-d operand instead of a baked constant
+        // A 0-d operand is a parameter of the kernel
         // =====================================================================
 
         [TestMethod]
@@ -511,8 +555,7 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             // A 0-d operand is a STRONG NumPy scalar (np.float64(k)), so it takes part in promotion,
-            // unlike a weak literal: int32 * float64-scalar → float64. Both spellings are legal;
-            // the literal is baked into the kernel (one kernel per distinct value), the operand is not.
+            // unlike a weak literal: int32 * float64-scalar → float64. Both spellings have one kernel for every value.
             var ai = np.array(new int[] { 1, 2, 3 });
             var strong = np.evaluate(NDExpr.Input(0) * NDExpr.Input(1), new[] { ai, NDArray.Scalar(2.0) });
             Assert.AreEqual(NPTypeCode.Double, strong.typecode);

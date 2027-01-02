@@ -554,7 +554,7 @@ il.Emit(OpCodes.Bne_Un, lblScalarStrided);   // this operand isn't contiguous â†
 | --- | --- | --- |
 | Raw IL | `CompileRawInnerLoop(body, key)` | caller emits the entire `NDInnerLoopFunc` body |
 | Templated elementwise | `CompileInnerLoop(operandTypes, scalarBody, vectorBody, key)` | factory emits the loop shell; caller supplies scalar/vector element bodies |
-| Expression DSL | `NDExpr` compilation via `np.evaluate` | the expression tree emits scalar/vector bodies into the templated shell |
+| Expression DSL | `NDExpr` compilation via `np.evaluate` | the expression tree emits scalar/vector bodies into loops of its own (`DirectILKernelGenerator.FusedLoop.cs`): one method per memory pattern, compiled on demand, and several kernels run block by block for a large tree (`NDExpr.Blocks.cs`) |
 
 Inside that templated shell the factory can emit as many as five runtime-selected
 loops from one body pair: an all-contiguous SIMD loop (4Ã— unrolled, plus a

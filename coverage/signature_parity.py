@@ -15,7 +15,7 @@ overloads and 7 taking a dtype as ``NPTypeCode`` / ``Type``, every one of them "
 Schema 7 of ``NumSharp.Tools.ApiInventory`` carries every overload's parameters as data, and this module turns them
 into a per-row verdict, so the artifact reports what it used to hide.
 
-That comparison still missed what ``docs/plans/API_DIFF_GAP.md`` (the gap map of ``tools/api-parameter-parity``)
+That comparison still missed what the gap map from ``tools/api-parameter-parity``
 finds: NumPy parameters a runtime signature hides behind ``(*args, **kwargs)`` (read from NumPy's stubs), the
 constructors, extension methods and typed ``NDArray<T>`` spellings, ``numpy.char.chararray``, and the compile
 probe's B / L / Q marks. Generator 1.16.0 therefore joins the gap map itself onto the rows (``attach`` with a
@@ -38,8 +38,7 @@ constructor get one too, and so does a NumSharp-only member the gap map marks (O
 * ``overloads``: the number of C# overloads (mark **O** above 1: NumPy has one signature per function, the owner's
   rule of 2026-10-17 "one whole api per function as numpy provides, remove others");
 * ``missing``: NumPy parameters NO overload offers (mark **M**; a rename counts, ``"axes (C#: premute)"``, because
-  NumPy's keyword does not compile); ``excluded``: missing ones the parity plan excludes (docs/plans/
-  api-parameter-parity.md §3: ``like``, ``subok``, a ufunc's ``casting`` / ``order`` / ``signature``, the field
+  NumPy's keyword does not compile); ``excluded``: missing parameters excluded by design (``like``, ``subok``, a ufunc's ``casting`` / ``order`` / ``signature``, the field
   ``order`` of the sorts, ``einsum_path``'s ``einsum_call``), reported but not counted against the row;
 * ``foreign``: C# parameter names NumPy does not have, in any overload (mark **X**);
 * ``typecode``: parameters that take a dtype as ``NPTypeCode`` or ``Type`` instead of ``DType`` (mark **T**);

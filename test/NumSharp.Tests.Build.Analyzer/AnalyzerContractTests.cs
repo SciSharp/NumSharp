@@ -321,8 +321,9 @@ namespace NumSharp.Tests.Build.Analyzer
             Assert.AreEqual(0, r.Ndw.Count(x => x.Severity == DiagnosticSeverity.Error), "no ownership finding may be an Error");
         }
 
+        /// <summary>Every id belongs to one analyzer: two that report the same one would each be tuned by the other's setting.</summary>
         [TestMethod]
-        public void TheThreeAnalyzers_CoverDisjointDiagnosticIds()
+        public void TheAnalyzers_CoverDisjointDiagnosticIds()
         {
             // Distinct: one id may carry several descriptors (NDW012's two texts, NDW013's three).
             var leak = new NDArrayLeakAnalyzer().SupportedDiagnostics.Select(d => d.Id).Distinct().ToArray();
@@ -330,8 +331,10 @@ namespace NumSharp.Tests.Build.Analyzer
             var holder = new NDArrayHolderAnalyzer().SupportedDiagnostics.Select(d => d.Id).Distinct().ToArray();
             CollectionAssert.AreEquivalent(new[] { "NDW012" }, leak);
             CollectionAssert.AreEquivalent(new[] { "NDW016", "NDW017" }, holder);
-            Assert.AreEqual(0, leak.Intersect(gate).Count() + leak.Intersect(holder).Count() + gate.Intersect(holder).Count(),
-                "no id is owned by two analyzers");
+            var eager = new EagerOperandAnalyzer().SupportedDiagnostics.Select(d => d.Id).Distinct().ToArray();
+            CollectionAssert.AreEquivalent(new[] { "NDW032" }, eager);
+            var all = leak.Concat(gate).Concat(holder).Concat(eager).ToArray();
+            Assert.AreEqual(all.Length, all.Distinct().Count(), "no id is owned by two analyzers");
         }
 
         [DataTestMethod]

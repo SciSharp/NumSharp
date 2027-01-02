@@ -34,7 +34,7 @@ namespace NumSharp.Tests
     ///         <item><b>The default <c>np.einsum</c> adds every term into a zero-filled output</b> (group 1), so even
     ///         a bare elementwise product comes out <c>+0.0 + a*b</c>.</item>
     ///         <item><b><c>add.accumulate</c> copies the first element</b> (group 2). <c>np.cumsum([-0.0, -0.0])</c>
-    ///         is <c>[-0.0, -0.0]</c>. NumSharp's flat scan starts from <c>default(T)</c>, which is <c>+0.0</c>.</item>
+    ///         is <c>[-0.0, -0.0]</c>. The float32 and float64 flat scans still start from <c>+0.0</c>.</item>
     ///         <item><b><c>np.dot</c> of a size-1 operand is NumPy's scalar branch</b> (group 3).
     ///         <c>cblas_matrixproduct</c> computes a one-element result as the plain product
     ///         (<c>np.dot([-0.0], [1.0])</c> is <c>-0.0</c>) and a longer one as <c>?axpy</c> into a zero-filled
@@ -105,15 +105,15 @@ namespace NumSharp.Tests
     public class OpenBugsReductionTests : TestClass
     {
         // ======================================================================================================
-        //  GROUP 1 — identity starts NumSharp still misses: complex multiply.reduce of one element, median as
-        //  np.mean of the middle element(s), einsum's zero-filled output for bare products.
+        //  GROUP 1 — identity starts: complex multiply.reduce of one element and median as np.mean of the middle element(s)
+        //  (both fixed), einsum's zero-filled output for bare products (open).
         // ======================================================================================================
 
         /// <summary>
-        ///     The complex <c>np.prod</c> and <c>np.nanprod</c> of one element (0-d, one-element 1-D, or a
-        ///     length-1 axis) must be <c>(1+0j) * x</c>, NumPy's identity times the element, so <c>-0-0j</c> gives
-        ///     <c>(+0, -0)</c> and <c>2-0j</c> gives <c>(2, +0)</c>. NumSharp returns the element itself. The fused
-        ///     <c>np.evaluate(NDExpr.Prod(x))</c> and <c>NDExpr.NanProd</c> give <c>(+0, +0)</c> instead.
+        ///     Regression pin (fixed 2026-12-22): the complex <c>np.prod</c> and <c>np.nanprod</c> of one element (0-d,
+        ///     one-element 1-D, or a length-1 axis) are <c>(1+0j) * x</c>, NumPy's identity times the element, so
+        ///     <c>-0-0j</c> gives <c>(+0, -0)</c> and <c>2-0j</c> gives <c>(2, +0)</c>, and so do <c>NDExpr.Prod</c> and
+        ///     <c>NDExpr.NanProd</c>. NumSharp returned the element itself, and the fused forms <c>(+0, +0)</c>.
         /// </summary>
         /// <remarks>
         ///     <para>
@@ -123,15 +123,13 @@ namespace NumSharp.Tests
         ///     A longer product multiplies anyway and is already correct.
         ///     </para>
         ///     <para>
-        ///     Root cause: <c>Default.Reduction.Product.cs</c> sends a size-1 input to
-        ///     <c>HandleScalarReduction</c> and an extent-1 axis to <c>HandleTrivialAxisReduction</c>, both of which
-        ///     copy. <c>NanProd</c> sends a complex input to <c>ReduceProduct</c>, the same path. The fused
-        ///     reduction's fold multiplies the element by the identity and then combines it with its other
-        ///     identity accumulators, which turns the imaginary <c>-0.0</c> into <c>+0.0</c>
-        ///     (<c>-0.0 * 1 + 0 * 0</c>).
+        ///     The cause: <c>Default.Reduction.Product.cs</c> sent a size-1 input to <c>HandleScalarReduction</c> and an
+        ///     extent-1 axis to <c>HandleTrivialAxisReduction</c>, both of which copy. A complex loop runs NumPy's reduction
+        ///     iterator for every element count now, and the fused reductions are np.prod / np.nanprod. The cells are back
+        ///     in the oracle's <c>reduce_start</c> tier.
         ///     </para>
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Prod_OneComplexElement_IsTheIdentityTimesTheElement()
         {
             var fails = new List<string>();
@@ -143,6 +141,10 @@ namespace NumSharp.Tests
                   "complex128 (3,) " + plusMinus + " " + plusMinus + " " + plusMinus);
             Check(fails, "prod c128 [2-0j]", () => np.prod(np.array(new[] { new Complex(2.0, -0.0) })),
                   "complex128 () 4000000000000000 0000000000000000");
+            Check(fails, "prod c128 (3,1) axis1", () => np.prod(C128(3).reshape(3, 1), 1),
+                  "complex128 (3,) " + plusMinus + " " + plusMinus + " " + plusMinus);
+            Check(fails, "prod c128 (1,3) axis0 keepdims, F", () => np.prod(C128(3).reshape(1, 3).copy('F'), 0, keepdims: true),
+                  "complex128 (1,3) " + plusMinus + " " + plusMinus + " " + plusMinus);
             Check(fails, "nanprod c128 [-0-0j]", () => np.nanprod(C128(1)), "complex128 () " + plusMinus);
             Check(fails, "nanprod c128 (3,1) axis1", () => np.nanprod(C128(3).reshape(3, 1), 1),
                   "complex128 (3,) " + plusMinus + " " + plusMinus + " " + plusMinus);
@@ -184,18 +186,15 @@ namespace NumSharp.Tests
         ///     NumPy's default <c>np.einsum</c> (<c>optimize=False</c>) adds every term into a ZERO-FILLED output,
         ///     so each output element is <c>+0.0 + terms</c>: even a bare elementwise product (<c>'i,i->i'</c>,
         ///     <c>'i,j->ij'</c>) of a <c>-0.0</c> comes out <c>+0.0</c>. NumSharp's contraction returns the bare
-        ///     product: <c>-0.0</c>, and for complex128 <c>(+0, -0)</c> where NumPy returns <c>(+0, +0)</c>. An ordinary
+        ///     product with <c>optimize=</c> only, as NumPy does: <c>-0.0</c>. An ordinary
         ///     operand shows it too: <c>np.einsum('i,i->i', [-0.0, 1.0], [1.0, 1.0])</c> is <c>[0.0, 1.0]</c>.
         /// </summary>
         /// <remarks>
         ///     <para>
-        ///     Root cause: <c>np.EinsumContract</c> (<c>LinearAlgebra/np.einsum.Contract.cs</c>) ports NumPy's
-        ///     <c>optimize=</c> structure and returns a contraction with nothing summed as a broadcast
-        ///     <c>np.multiply</c>. NumPy's DEFAULT einsum is <c>PyArray_EinsteinSum</c>: the output operand is zeroed
-        ///     and every <c>sum_of_products</c> loop computes <c>out += a * b</c>. NumPy's own <c>optimize=True</c>
-        ///     path gives <c>-0.0</c> for the bare products here (probed: <c>[-0., 1.]</c> for the ordinary case
-        ///     above), so the fix is to start each output from <c>+0.0</c> on the default path, not to change which
-        ///     kernels compose.
+        ///     NumPy's DEFAULT einsum is <c>PyArray_EinsteinSum</c>: the output operand is zeroed
+        ///     and every <c>sum_of_products</c> loop computes <c>out += a * b</c>, one operand into <c>out=</c> included, which
+        ///     goes there whatever <c>optimize=</c> says. Its <c>optimize=True</c>
+        ///     path multiplies two operands with <c>np.multiply</c>.
         ///     </para>
         ///     <para>
         ///     The probe's seven einsum cases that sum (<c>'ij->'</c>, <c>'ij->i'</c>, <c>'ii->'</c>, <c>'i,i->'</c>,
@@ -204,7 +203,7 @@ namespace NumSharp.Tests
         ///     feeds nonzero operands and so never meets this; the reduce_start tier gates every other einsum cell.
         ///     </para>
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Einsum_ZeroFilledAccumulator_GivesPositiveZero()
         {
             var fails = new List<string>();
@@ -217,7 +216,49 @@ namespace NumSharp.Tests
                   $"complex128 (3,) {z64} {z64} {z64} {z64} {z64} {z64}");
             Check(fails, "einsum i,i->i [-0,1].[1,1]", () => np.einsum("i,i->i", np.array(new[] { -0.0, 1.0 }), np.ones(2)),
                   $"float64 (2,) {z64} 3ff0000000000000");
+            Check(fails, "einsum i,i->i [-0,1].[1,1] optimize", () => np.einsum("i,i->i", new[] { np.array(new[] { -0.0, 1.0 }), np.ones(2) }, optimize: true),
+                  "float64 (2,) 8000000000000000 3ff0000000000000");
+            Check(fails, "einsum ,->", () => np.einsum(",->", NDArray.Scalar(-0.0), NDArray.Scalar(1.0)), $"float64 () {z64}");
+            Check(fails, "einsum i,i->i f32", () => np.einsum("i,i->i", F32(3), np.ones(3).astype(np.float32)), "float32 (3,) 00000000 00000000 00000000");
+
+            // One operand is copied into out= by the same loop.
+            var z = np.array(new[] { -0.0, 1.5, 2.0, -0.0 }).reshape(2, 2);
+            foreach (object optimize in new object[] { null, true })
+                Check(fails, $"einsum ij->ji out= optimize={optimize}", () => np.einsum("ij->ji", new[] { z }, @out: np.ones(new Shape(2, 2)), optimize: optimize),
+                      $"float64 (2,2) {z64} 4000000000000000 3ff8000000000000 {z64}");
+            Check(fails, "einsum ij->ji, a view", () => np.einsum("ij->ji", z), "float64 (2,2) 8000000000000000 4000000000000000 3ff8000000000000 8000000000000000");
+
+            // Both routes: the zero added in place to a small result, and in one pass to a large one.
+            foreach (int n in new[] { 1000, 30000 })
+                foreach (var type in new[] { NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex })
+                {
+                    var products = np.einsum("i,j->ij", np.array(new[] { -0.0, 2.0 }).astype(type), np.ones(n).astype(type));
+                    if (np.any(np.signbit(products.real)) || !np.array_equal(products[0], np.zeros(n)) || !np.array_equal(products[1], np.full(n, 2.0)))
+                        fails.Add($"2 x {n} products of {type}");
+                }
             AssertNoMismatch(fails, "NumPy's default einsum adds every term into a zero-filled output");
+        }
+
+        /// <summary>
+        ///     The bits of a bare product are those of the loop, not of the ufunc: over complex numbers NumPy's <c>sum_of_products</c>
+        ///     multiplies with the plain formula, each product rounded on its own, where <c>np.multiply</c> is fused (4 of 10 random
+        ///     products have another last bit), and over float16 it multiplies any number of operands in float32 and rounds once.
+        /// </summary>
+        [TestMethod]
+        public void Einsum_BareComplexProducts_AreNotFused()
+        {
+            var fails = new List<string>();
+            NDArray a = np.array(new[] { new Complex(1.483, 0.776), new Complex(-0.892, 0.21) }), b = np.array(new[] { new Complex(-1.484, 0.959), new Complex(1.007, -0.203) }), c = np.array(new[] { new Complex(0.3, -1.1), new Complex(2.5, 0.7) });
+            Check(fails, "einsum i,i,i->i c128", () => np.einsum("i,i,i->i", a, b, c), "complex128 (2,) bfe2bef9db22d0e6 400a90a958537e2e c0034f7f64642da6 3fd879d17d35b5c4");
+            Check(fails, "einsum i,j->ji c128", () => np.einsum("i,j->ji", a, b),
+                "complex128 (2,2) c0078f4517614596 3fd151b93037d630 3ff1f518b0d0edc4 bff2ac4f7ec3547e 3ffa6a1f8e3ac0c6 3fdebe9856a37ac1 bfeb61309c7ffde6 3fd91f79420b3d4a");
+            NDArray h = np.array(new[] { 3.759765625, 8.3125 }).astype(np.float16), k = np.array(new[] { 0.7099609375, 3.9296875 }).astype(np.float16), l = np.array(new[] { 4.71875, 8.5625 }).astype(np.float16);
+            Check(fails, "einsum i,i,i->i f16", () => np.einsum("i,i,i->i", h, k, l), "float16 (2,) 4a4c 5c5f");
+            Check(fails, "h * k * l", () => h * k * l, "float16 (2,) 4a4d 5c5e");
+            // np.multiply(a, b) has ...595, ...632, ...de6 and ...d4b here.
+            Check(fails, "einsum i,i->i c128", () => np.einsum("i,i->i", np.array(new[] { new Complex(1.483, 0.776), new Complex(-0.892, 0.21) }),
+                np.array(new[] { new Complex(-1.484, 0.959), new Complex(1.007, -0.203) })), "complex128 (2,) c0078f4517614596 3fd151b93037d630 bfeb61309c7ffde6 3fd91f79420b3d4a");
+            AssertNoMismatch(fails, "NumPy's einsum rounds each product of a complex multiplication on its own");
         }
 
         // ======================================================================================================
@@ -227,7 +268,7 @@ namespace NumSharp.Tests
         /// <summary>
         ///     The flat <c>np.cumsum</c> (no <c>axis</c>) must COPY the first element, as NumPy's
         ///     <c>add.accumulate</c> does, so a leading <c>-0.0</c> stays <c>-0.0</c> (and <c>-0.0 + -0.0</c> stays
-        ///     <c>-0.0</c>). NumSharp returns <c>+0.0</c> at every such position, for every float dtype.
+        ///     <c>-0.0</c>). The float16 case is covered by <c>HalfScanTests</c>.
         /// </summary>
         /// <remarks>
         ///     Root cause: <c>DirectILKernelGenerator.Scan.cs</c> <c>CumSumHelperSameType</c> starts with
@@ -243,7 +284,6 @@ namespace NumSharp.Tests
             Check(fails, "cumsum f64 [-0,-0]", () => np.cumsum(F64(2)), "float64 (2,) 8000000000000000 8000000000000000");
             Check(fails, "cumsum f64 [-0,1]", () => np.cumsum(np.array(new[] { -0.0, 1.0 })), "float64 (2,) 8000000000000000 3ff0000000000000");
             Check(fails, "cumsum f32 [-0,-0]", () => np.cumsum(F32(2)), "float32 (2,) 80000000 80000000");
-            Check(fails, "cumsum f16 [-0,-0]", () => np.cumsum(F16(2)), "float16 (2,) 8000 8000");
             Check(fails, "cumsum c128 [-0-0j]*2", () => np.cumsum(C128(2)),
                   "complex128 (2,) 8000000000000000 8000000000000000 8000000000000000 8000000000000000");
             AssertNoMismatch(fails, "NumPy's add.accumulate copies the first element instead of adding it to +0.0");
@@ -267,18 +307,9 @@ namespace NumSharp.Tests
         /// <summary>
         ///     The complex128 <c>np.cumprod</c> and <c>np.nancumprod</c> (flat and per axis) must COPY the first
         ///     element, as NumPy's <c>multiply.accumulate</c> does, so <c>[-0-0j, -0-0j]</c> gives
-        ///     <c>[(-0, -0), (+0, +0)]</c> and <c>[2-0j, 1+0j]</c> gives <c>[(2, -0), (2, +0)]</c>. NumSharp
-        ///     multiplies the first element by the identity <c>1+0j</c>, so the first output is <c>(+0, -0)</c> /
-        ///     <c>(2, +0)</c> and every later output inherits the change. Real dtypes are already correct (their
-        ///     identity is exact), and so is a one-element input (the size-1 shortcut copies).
+        ///     <c>[(-0, -0), (+0, +0)]</c> and <c>[2-0j, 1+0j]</c> gives <c>[(2, -0), (2, +0)]</c>.
         /// </summary>
-        /// <remarks>
-        ///     Root cause: the complex scan in <c>DirectILKernelGenerator.Scan.cs</c> seeds its running product with
-        ///     <c>Complex.One</c> and multiplies every element into it, including the first. The same seed shows in
-        ///     the NaN-payload pin <c>OpenBugsNaNOperandOrderTests.CumsumCumprod_KeepNumPysNaNAtEveryStep</c>
-        ///     (output 0 loses its imaginary payload); fix both together: copy element 0, multiply from element 1.
-        /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void CumProd_Complex_CopiesTheFirstElement()
         {
             var fails = new List<string>();
@@ -440,27 +471,26 @@ namespace NumSharp.Tests
         // ======================================================================================================
 
         // ======================================================================================================
-        //  GROUP 8 — NumPy's compiled pairwise_sum picks a NaN by operand order; the emitted folds pick another.
+        //  GROUP 8 — NumPy's compiled pairwise_sum picks a NaN by operand order. The real folds pick the same one since
+        //  2026-12-24; the complex fold still picks another.
         // ======================================================================================================
 
         /// <summary>
-        ///     A flat <c>np.sum</c> of SEVERAL NaNs must return the NaN NumPy's compiled <c>pairwise_sum</c> keeps: the
+        ///     Regression pin (fixed 2026-12-24): a flat <c>np.sum</c> of SEVERAL NaNs returns the NaN NumPy's compiled <c>pairwise_sum</c> keeps: the
         ///     win-amd64 wheel (MSVC) keeps the ACCUMULATOR's NaN in the leaf loop (<c>r[k] += a[i+k]</c>), the SECOND
         ///     operand's in the tree combine <c>((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))</c>, the accumulator's in the tail
         ///     and the right half's in <c>left + right</c>. So eight NaNs with payloads 1..8 sum to payload 8 (lane 7
-        ///     wins the combine), and 130 to payload 72 (the right leaf's lane-7 seed, element 71). NumSharp returns
-        ///     payload 1 for both: the emitted combine keeps the first operand's NaN.
+        ///     wins the combine), and 130 to payload 72 (the right leaf's lane-7 seed, element 71). NumSharp returned
+        ///     payload 1 for both: the emitted combine kept the first operand's NaN.
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another payload.</exception>
         /// <remarks>
-        ///     The flat sum's ORDER is NumPy's since the exact add.reduce engine (<c>NumPyAddReduce</c>), so only the
-        ///     NaN choice inside each add differs. The value is NaN either way, and the fuzz oracle tokenizes float NaN,
-        ///     so nothing else sees it. Fix: give the folds' tree combine and the recursion's <c>left + right</c> the
-        ///     explicit NaN priority the add / multiply kernels already carry
-        ///     (<c>DirectILKernelGenerator.NaNOperandOrder.cs</c>), and check that RyuJIT keeps the leaf loop's
-        ///     <c>Add(acc, x)</c> operand order. Linux NumPy (GCC) orders the operands differently — this pin is
-        ///     NumPy's win-amd64 answer, like the add / multiply NaN-order pins.
+        ///     Every addition of the folds names the operand to keep now (<c>ILKernelGenerator.AddPartialSums</c> /
+        ///     <c>AddElement</c>), and a leaf whose vectors cannot is added again when its sum is a NaN;
+        ///     <c>PairwiseSumNaNTests</c> covers every length, stride and dtype. Linux NumPy (GCC) orders the operands
+        ///     differently — this pin is NumPy's win-amd64 answer, like the add / multiply NaN-order pins.
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Sum_SeveralNaNs_KeepsTheNaNNumPysCompiledPairwiseSumKeeps()
         {
             static NDArray NaNs64(int n)
@@ -522,29 +552,27 @@ namespace NumSharp.Tests
         }
 
         // ======================================================================================================
-        //  GROUP 9 — an axis sum in a CAST loop whose rows are longer than np.getbufsize(). NumPy buffers the cast
-        //  operand in fills of the buffer size, and a fill splits a pinned row (the reduced axis innermost): the
-        //  row's sum is out += pairwise(part) per fill. NumSharp's cast-loop axis route sums each row in one call.
+        //  GROUP 9 — an axis sum in a CAST loop whose rows are longer than np.getbufsize(): FIXED 2026-12-22. NumPy buffers
+        //  the cast operand in fills of the buffer size, and a fill splits a pinned row (the reduced axis innermost): the
+        //  row's sum is out += pairwise(part) per fill. NumSharp's cast-loop axis route summed each row in one call.
         // ======================================================================================================
 
         /// <summary>
-        ///     <c>np.sum(x, axis=1, dtype=np.float32)</c> of a float64 <c>(8, 25)</c> array under <c>np.setbufsize(16)</c>
-        ///     splits each 25-element row across two buffer fills, as NumPy does (<c>out += pairwise(16 elements)</c>, then
-        ///     <c>out += pairwise(9)</c>). NumSharp sums each row in one pairwise call, which is NumPy's answer only while a
-        ///     row fits one buffer (the default 8192), so three of the eight sums are 1 ULP off. <c>np.var</c> /
-        ///     <c>np.std</c> with the same <c>dtype=</c> inherit it: both sums of NumPy's <c>_var</c> are such cast loops.
+        ///     Regression pin (fixed 2026-12-22, <c>d1b886b2</c>): <c>np.sum(x, axis=1, dtype=np.float32)</c> of a float64 <c>(8, 25)</c>
+        ///     array under <c>np.setbufsize(16)</c> splits each 25-element row across two buffer fills, as NumPy does (<c>out +=
+        ///     pairwise(16 elements)</c>, then <c>out += pairwise(9)</c>). NumSharp summed each row in one pairwise call, which is
+        ///     NumPy's answer only while a row fits one buffer (the default 8192), so three of the eight sums were 1 ULP off.
+        ///     <c>np.var</c> / <c>np.std</c> with the same <c>dtype=</c> inherited it: both sums of NumPy's <c>_var</c> are such cast
+        ///     loops.
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for other bits.</exception>
         /// <remarks>
-        ///     Root cause: <c>Default.Reduction.Add.cs</c> <c>ReduceAddInCastLoop</c>'s axis route casts blocks along the
-        ///     outermost kept axis and sums each reduced row in one pairwise call; NumPy's fills come from
-        ///     <c>npyiter_find_buffering_setup</c> (<c>.claude/rules/reductions.md</c> lists it among np.sum's open
-        ///     residuals: an axis reduction in a cast loop whose reduced runs exceed the buffer). Found by the varstd oracle
-        ///     tier's section B (2026-10-05, plan <c>docs/plans/api-parameter-parity.md</c> A2), which carves these cells
-        ///     (<c>gen_oracle.gen_varstd</c>, "pinned row longer than the buffer") and names this test. NumPy 2.4.2's
-        ///     default-buffer answers, which NumSharp gives today, differ from these at elements 1, 6 and 7 (sum) and
-        ///     element 5 (var).
+        ///     <c>Default.Reduction.Add.cs</c> <c>ReduceAddInCastLoop</c> casts and adds one fill at a time. Found by the varstd oracle
+        ///     tier's section B (2026-10-05, plan <c>docs/plans/api-parameter-parity.md</c> X6), which holds these cells since
+        ///     2026-12-24, as do the nanvarstd, mean_loops and nanmean tiers. NumPy's default-buffer answers differ from these at
+        ///     elements 1, 6 and 7 (sum) and element 5 (var).
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills()
         {
             var fails = new List<string>();

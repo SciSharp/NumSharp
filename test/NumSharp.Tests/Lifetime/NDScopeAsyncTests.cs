@@ -242,7 +242,7 @@ namespace NumSharp.Tests.Lifetime
             NDScope.CloseUnlessDeferred(scope);   // deferred — must NOT dispose
 
             Assert.IsFalse(operand.IsDisposed, "an in-flight callee may still be using the tracked operand");
-            Assert.IsNull(NDScope.Current, "a deferred scope must be OFF the thread chain after the method returns");
+            Assert.IsNull(CoreTestAccess.CurrentScope, "a deferred scope must be OFF the thread chain after the method returns");
 
             var result = np.ones(2);              // what the async work eventually produces (untracked)
             tcs.SetResult(result);

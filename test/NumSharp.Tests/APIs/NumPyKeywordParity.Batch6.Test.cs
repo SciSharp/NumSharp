@@ -239,7 +239,7 @@ namespace NumSharp.Tests.APIs
             r.dtype.Should().Be(np.float64);
             r.ToArray<double>().Should().Equal(0.0, 1.0, 2.0, -1.0, 0.0);
             np.unwrap(np.array(new[] { 0.0, 1.0, 7.0 }), 4).ToArray<double>().Should().Equal(0.0, 1.0, 0.7168146928204138);
-            typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == "unwrap")
+            typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == "unwrap").OverArrays()
                 .Select(m => string.Join(", ", m.GetParameters().Select(p => p.Name)))
                 .Should().Equal("p, discont, axis, period");
         }
@@ -374,7 +374,7 @@ namespace NumSharp.Tests.APIs
             int checkedMembers = 0;
             foreach (var owner in owners)
             {
-                var all = owner.GetMethods(flags);
+                var all = owner.GetMethods(flags).AsTheyAreCalled();
                 foreach (var m in all.Where(m => m.GetParameters().Any(p => p.ParameterType == typeof(NDAxis) || p.ParameterType == typeof(NDAxis?))))
                 {
                     checkedMembers++;

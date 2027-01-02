@@ -132,7 +132,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="address">The destination; it must hold <c>Count * DTypeSize</c> bytes.</param>
         /// <exception cref="ArgumentNullException"><paramref name="address"/> is null.</exception>
-        internal unsafe void CopyStringBytesTo(void* address)
+        private unsafe void CopyStringBytesTo(void* address)
         {
             if (address == null)
                 throw new ArgumentNullException(nameof(address));
@@ -184,7 +184,7 @@ namespace NumSharp.Backends
         /// <exception cref="OverflowError">An integer text outside a numeric storage's dtype.</exception>
         /// <exception cref="UnicodeEncodeError">Non-ASCII text into <c>S</c>.</exception>
         /// <exception cref="UnicodeDecodeError">Non-ASCII bytes into <c>U</c>.</exception>
-        internal void SetDataString(NDArray value, int[] indices)
+        private void SetDataString(NDArray value, int[] indices)
         {
             var valueShape = value.Shape;
             if (indices.Length == _shape.NDim && !valueShape.IsScalar)
@@ -252,7 +252,7 @@ namespace NumSharp.Backends
         ///     is NumPy's <c>array_assign_item</c>: <see cref="SetVStringItem"/>. Every other store packs the object into a 0-d
         ///     temporary first and broadcasts it through the copy loop, as NumPy's <c>PyArray_CopyObject</c> does.
         /// </remarks>
-        internal void SetDataVString(NDArray value, int[] indices)
+        private void SetDataVString(NDArray value, int[] indices)
         {
             if (indices.Length > 0 && indices.Length == _shape.NDim && IsVStringItemValue(value))
             {
@@ -323,7 +323,7 @@ namespace NumSharp.Backends
         ///     <c>StringDType</c> storage.</exception>
         /// <exception cref="ValueError">A null into a <c>coerce=False</c> <c>StringDType</c> storage, or a value that does not
         ///     broadcast to the target.</exception>
-        internal bool TrySetTextScalar(object value, int[] indices)
+        private bool TrySetTextScalar(object value, int[] indices)
         {
             if (!(value is string || value is char || value is byte[] || value is null))
                 return false;
@@ -393,7 +393,7 @@ namespace NumSharp.Backends
         /// <param name="count">The number of elements.</param>
         /// <param name="fillZeros">True to zero-fill (NUL-fill for strings; always for <c>StringDType</c>).</param>
         /// <returns>The new slice.</returns>
-        internal IArraySlice AllocateLike(long count, bool fillZeros)
+        private IArraySlice AllocateLike(long count, bool fillZeros)
         {
             if (_typecode != NPTypeCode.String)
                 return ArraySlice.Allocate(_typecode, count, fillZeros);

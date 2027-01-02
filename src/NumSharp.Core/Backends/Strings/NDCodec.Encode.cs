@@ -34,7 +34,7 @@ namespace NumSharp.Backends.Strings
     internal sealed unsafe partial class NDCodec
     {
         /// <summary>The UTF-8 byte-order mark <c>utf-8-sig</c> writes before every encode.</summary>
-        internal static ReadOnlySpan<byte> Utf8Bom => new byte[] { 0xEF, 0xBB, 0xBF };
+        private static ReadOnlySpan<byte> Utf8Bom => new byte[] { 0xEF, 0xBB, 0xBF };
 
         /// <summary>CPython's reason for a surrogate the UTF-8 / UTF-16 / UTF-32 encoders cannot write.</summary>
         private const string SurrogatesText = "surrogates not allowed";
@@ -108,7 +108,7 @@ namespace NumSharp.Backends.Strings
         ///     handler that re-raises.</exception>
         /// <exception cref="LookupError">An unknown handler name, at the first surrogate.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void EncodeUtf8(uint* s, long n, NDCodecErrors errors, NDCodecSink sink)
+        private static void EncodeUtf8(uint* s, long n, NDCodecErrors errors, NDCodecSink sink)
         {
             // Four bytes per code point is the most any character writes; a handler reserves its own room, and the room
             // for the rest is reserved again after it (the buffer may have moved).
@@ -251,7 +251,7 @@ namespace NumSharp.Backends.Strings
         ///     handler that re-raises.</exception>
         /// <exception cref="LookupError">An unknown handler name, at the first such character.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void EncodeUcs1(uint* s, long n, uint limit, string encoding, string reason, NDCodecErrors errors,
+        private static void EncodeUcs1(uint* s, long n, uint limit, string encoding, string reason, NDCodecErrors errors,
             NDCodecSink sink)
         {
             sink.Reserve(n);
@@ -362,7 +362,7 @@ namespace NumSharp.Backends.Strings
         ///     does not fill whole units.</exception>
         /// <exception cref="LookupError">An unknown handler name, at the first surrogate.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void EncodeUtf16(uint* s, long n, int byteorder, NDCodecErrors errors, NDCodecSink sink)
+        private static void EncodeUtf16(uint* s, long n, int byteorder, NDCodecErrors errors, NDCodecSink sink)
         {
             string encoding = byteorder < 0 ? "utf-16-le" : byteorder > 0 ? "utf-16-be" : "utf-16";
             bool big = byteorder > 0;
@@ -465,7 +465,7 @@ namespace NumSharp.Backends.Strings
         ///     does not fill whole units.</exception>
         /// <exception cref="LookupError">An unknown handler name, at the first surrogate.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void EncodeUtf32(uint* s, long n, int byteorder, NDCodecErrors errors, NDCodecSink sink)
+        private static void EncodeUtf32(uint* s, long n, int byteorder, NDCodecErrors errors, NDCodecSink sink)
         {
             string encoding = byteorder < 0 ? "utf-32-le" : byteorder > 0 ? "utf-32-be" : "utf-32";
             bool big = byteorder > 0;
@@ -557,7 +557,7 @@ namespace NumSharp.Backends.Strings
         ///     re-raises, or a replacement character the table cannot encode (the original error).</exception>
         /// <exception cref="LookupError">An unknown handler name, at the first unencodable character.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal void EncodeCharmap(uint* s, long n, NDCodecErrors errors, NDCodecSink sink)
+        private void EncodeCharmap(uint* s, long n, NDCodecErrors errors, NDCodecSink sink)
         {
             const string encoding = "charmap";
             sink.Reserve(n);

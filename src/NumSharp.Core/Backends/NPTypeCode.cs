@@ -781,7 +781,7 @@ namespace NumSharp
         ///     <see cref="NPTypeCode.Empty"/>, which have no single numeric descriptor (text names its own descriptor).</exception>
         /// <remarks>Why the proxy: the oracle's Char tier replays NumPy's uint16 rows against Char, so a refusal that names a
         ///     Char operand must print NumPy's <c>dtype('uint16')</c>, exactly as the name-based texts always did.</remarks>
-        internal static DType AsNumpyDescr(this NPTypeCode typeCode) => typeCode switch
+        public static DType AsNumpyDescr(this NPTypeCode typeCode) => typeCode switch
         {
             NPTypeCode.Char => DType.UInt16,
             NPTypeCode.Decimal => DType.Double,
@@ -914,7 +914,7 @@ namespace NumSharp
         }
 
         /// <summary>
-        /// Is <paramref name="typeCode"/> a floating point type (float, double, or decimal)?
+        /// Is <paramref name="typeCode"/> a floating point type (Half, float, double, or decimal)?
         /// </summary>
         [DebuggerNonUserCode]
         [MethodImpl(OptimizeAndInline)]
@@ -922,6 +922,25 @@ namespace NumSharp
         {
             return typeCode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal;
         }
+
+        /// <summary>Whether the NumPy loop has IEEE real or complex components.</summary>
+        /// <remarks>Adding zero can change the sign of zero or quiet a NaN in these loops.
+        /// Decimal is a real floating type in NumSharp but has neither NaN nor infinity.</remarks>
+        [MethodImpl(OptimizeAndInline)]
+        internal static bool IsIeeeLoop(this NPTypeCode typeCode)
+            => typeCode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex;
+
+        /// <summary>
+        ///     The first floating loop for one real operand of arctan2, hypot, frexp, ldexp and related ufuncs.
+        ///     Char follows uint16. Callers handle unsupported operands and weak scalars before selecting the loop.
+        /// </summary>
+        internal static NPTypeCode PromoteToFloatLoop(this NPTypeCode typeCode) => typeCode switch
+        {
+            NPTypeCode.Boolean or NPTypeCode.SByte or NPTypeCode.Byte => NPTypeCode.Half,
+            NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char => NPTypeCode.Single,
+            NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal => typeCode,
+            _ => NPTypeCode.Double,
+        };
 
         /// <summary>
         /// Is <paramref name="typeCode"/> an integer type (signed or unsigned)?

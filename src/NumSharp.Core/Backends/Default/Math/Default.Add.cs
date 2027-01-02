@@ -24,6 +24,9 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError">A read-only <paramref name="out"/>.</exception>
         public override NDArray Add(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (TryPlainBinary(lhs, rhs, BinaryOp.Add, dtype, @out, where) is { } plain)
+                return plain;
+
             // A string dtype= request over numbers (or a number and a string): NumPy's string add promoter casts the inputs
             // to the requested class and concatenates; the numeric engine never sees the call.
             if (Strings.NDStringUfuncs.AddUnderStringRequest(dtype, lhs, rhs, @out, where) is { } text)

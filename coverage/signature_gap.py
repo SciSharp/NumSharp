@@ -2,9 +2,8 @@
 
 Why this module exists
 ----------------------
-``docs/plans/API_DIFF_GAP.md`` is the complete map of how NumSharp's C# signatures differ from NumPy's (the document
-was written against 2.4.2; this module reruns its tools under the generator's own, pinned NumPy on every generation).
-Its tools find more than the inventory's own comparison (``signature_parity.assess``, generator 1.15.0) could:
+Each inventory run compares NumSharp’s C# signatures with the pinned NumPy version using the tools in
+``tools/api-parameter-parity``. These tools find more than the inventory's own comparison (``signature_parity.assess``, generator 1.15.0) could:
 
 * NumPy's side completed from NumPy's ``.pyi`` stubs and numpydoc ``Parameters`` sections where the runtime signature
   forwards ``(*args, **kwargs)`` (``np.printoptions``' ``formatter`` / ``legacy``, ``np.frompyfunc``'s ``identity``),

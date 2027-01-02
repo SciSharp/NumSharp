@@ -80,3 +80,20 @@ Gate `RandomSampling/RandomResultOwnership.Test.cs`.
   source's memory order for the other axes, which `np.FancyIndexAlongAxis` (it copies the source to C first) does not;
   NumSharp's general fancy index does not follow NumPy's layout rules either (`a[:, idx]` is C-ordered and owning). Both
   are pinned in `OpenBugs.FancyIndex.cs`.
+
+## Shuffles
+
+Every shuffle (`Generator.shuffle` / `permutation` / `choice` without replacement, the legacy `np.random.shuffle`) is NumPy's `_shuffle_raw`: element `i` is
+exchanged with `random_interval(i)` for `i = n-1 .. 1`. `BoundedIntegers.ShuffleRaw` draws its 32-bit words ahead under `DrawBuffer32`'s contract (never
+more than the elements that are left, each of which draws at least one), so the stream goes on where one draw at a time leaves it; the swap is typed. A
+new user of `random_interval` in a loop belongs there, not on `RandomInterval`, which is a virtual call a word. Gate: `RandomSampling/ShuffleStreamTests.cs`.
+
+## Bounded integers
+
+- NumPy cuts a 32-bit word into four bytes, two halves or 32 bits, the lowest first, for integers of those widths and for bools, and drops what is left of
+  the last word. `BoundedIntegers.Pieces.cs` draws the words ahead (every value takes at least one piece, so as many words as the missing values need are
+  certain to be used), applies Lemire's rule or the mask to 32 pieces at a time and moves the accepted ones together. NumPy's loops, one piece at a time, stay
+  for big-endian machines and as the reference of the tests (`OnePieceAtATime`).
+- 4- and 8-byte integers whose range fits 32 bits take whole words: Lemire's rule for eight at a time while it accepts all of them, the mask without a branch.
+- A million numbers below 100, ms: bytes 2.6 (NumPy 11.9, PyTorch 11.4), int64 2.0 (3.2, 11.4), and bools 0.1 (1.0, 10.8). Gate:
+  `RandomSampling/BoundedIntegerPiecesTests.cs`, values and the place in the stream.

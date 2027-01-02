@@ -345,8 +345,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// an int64 test, an int64 mask made 1.0 / 0.0); a VALUE crossing (int64 → float64 rounds) or two sizes keep
         /// the tree scalar. Only a tree with bool I/O (a bool root or a bool input) consults the uniform plan's bool gates,
         /// so only those verdicts are stated against the host; a mask that stays inside the tree vectorizes on every SIMD
-        /// host, a 512-bit one included (<see cref="DirectILKernelGenerator.FusedBoolLanesAvailable"/> is false there: the
-        /// windows-latest runner of 2026-11-07 was such a host and planned "where(int64 cmp, float64, 0)" vector).
+        /// host.
         /// </summary>
         [TestMethod]
         public void VectorPlan_SameWidth_DecidesLaneAndRefusals()
@@ -539,7 +538,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <summary>
         /// The truth table of <see cref="DirectILKernelGenerator.InlineMaskCreationSupported"/>, stated
         /// against the ISA it actually depends on: 1-byte lanes are portable at every width, 2/4/8-byte
-        /// lanes need AVX2 (256-bit) or SSE4.1 (128-bit), 512-bit has no wide-lane expansion. On an
+        /// lanes need AVX-512BW (512-bit), AVX2 (256-bit) or SSE4.1 (128-bit). On an
         /// ARM64 host every x86 ISA reports unsupported, so only the 1-byte row is true there.
         /// </summary>
         [TestMethod]
@@ -551,7 +550,7 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 Assert.AreEqual(System.Runtime.Intrinsics.X86.Avx2.IsSupported, DirectILKernelGenerator.InlineMaskCreationSupported(256, size), $"{size}-byte lanes at 256 bits need AVX2");
                 Assert.AreEqual(System.Runtime.Intrinsics.X86.Sse41.IsSupported, DirectILKernelGenerator.InlineMaskCreationSupported(128, size), $"{size}-byte lanes at 128 bits need SSE4.1");
-                Assert.IsFalse(DirectILKernelGenerator.InlineMaskCreationSupported(512, size), $"{size}-byte lanes have no 512-bit expansion");
+                Assert.AreEqual(System.Runtime.Intrinsics.X86.Avx512BW.IsSupported, DirectILKernelGenerator.InlineMaskCreationSupported(512, size), $"{size}-byte lanes at 512 bits need AVX-512BW");
             }
             Assert.IsFalse(DirectILKernelGenerator.InlineMaskCreationSupported(128, 3), "no expansion for a 3-byte lane");
             Assert.IsFalse(DirectILKernelGenerator.InlineMaskCreationSupported(128, 16), "no expansion for a 16-byte lane");

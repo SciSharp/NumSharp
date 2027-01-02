@@ -21,24 +21,10 @@ namespace NumSharp
         /// </returns>
         /// <remarks>
         ///     https://numpy.org/doc/stable/reference/generated/numpy.tri.html
-        ///     <para>
-        ///     NumPy computes this as <c>greater_equal.outer(arange(N), arange(-k, M-k))</c>
-        ///     followed by an <c>astype</c> — two full N×M passes plus a bool temporary.
-        ///     Because row <c>i</c> is exactly <c>c_i = clamp(i + k + 1, 0, M)</c> ones followed
-        ///     by zeros, NumSharp instead allocates the (already zeroed) result and blits a
-        ///     prefix of a single pre-built ones row into each row. That is one
-        ///     <see cref="Buffer.MemoryCopy(void*, void*, long, long)"/> per row over an untouched zero tail — no
-        ///     comparison kernel, no mask temporary, and completely dtype-agnostic (the copy
-        ///     only ever sees bytes).
-        ///     </para>
-        ///     <para>
-        ///     Negative <paramref name="N"/>/<paramref name="M"/> clamp to zero, matching
-        ///     NumPy (whose <c>arange</c> of a negative count yields an empty axis).
-        ///     </para>
-        ///     <para>The dtype is read as its storage lane (<see cref="DType.GetTypeCode"/>), which the array object's tri
-        ///     fills; it has no operand, so no class rule applies.</para>
+        ///     Main-diagonal squares can fill each row directly. Text dtypes cast a Boolean mask
+        ///     to preserve NumPy's True and False spelling. Negative dimensions give empty axes.
         /// </remarks>
         public static NDArray tri(int N, int? M = null, int k = 0, DType dtype = null)
-            => NDArray.tri(N, M, k, dtype?.GetTypeCode() ?? NPTypeCode.Double);
+            => NDArray.tri(N, M, k, dtype ?? DType.Double);
     }
 }

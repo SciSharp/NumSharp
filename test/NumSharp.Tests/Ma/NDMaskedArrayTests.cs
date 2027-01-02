@@ -474,7 +474,7 @@ namespace NumSharp.Tests.Ma
             Assert.IsFalse(M(r2).Any(v => v));
         }
 
-        // ── New coverage (audit MA_MODULE_AUDIT.md §6): predicates, shape queries, aliases, mask helpers,
+        // ── New coverage (audit docs/stale-docs/MA_MODULE_AUDIT.md §6): predicates, shape queries, aliases, mask helpers,
         //    fill-value surface, functional gaps, parameter parity, operators, and the instance surface.
         //    Every expected value was probed against NumPy 2.4.2. ──
 

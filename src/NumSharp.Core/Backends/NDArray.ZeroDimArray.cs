@@ -22,11 +22,11 @@ namespace NumSharp
         ///     <c>np.str_</c> / <c>np.bytes_</c>, re-discovered at its value's width).
         ///     </para>
         ///     <para>
-        ///     <b>Unmarked means scalar.</b> Only the two explicit spellings set the mark, so a 0-d result of any
-        ///     computation keeps scaling a matrix. The functions NumSharp's own kernels allocate their 0-d results
+        ///     <b>Unmarked means scalar.</b> Creation functions and operations that explicitly return arrays
+        ///     (such as squeeze and where) mark their 0-d arrays at the return boundary. The functions kernels allocate their 0-d results
         ///     with (<c>np.zeros</c>, <c>np.empty</c>, <see cref="Scalar{T}(T)"/>) do NOT set it: marking there would
         ///     turn computed scalars into arrays and make <c>m * np.linalg.norm(a)</c> raise. The cost: a 0-d array
-        ///     built another way (<c>np.zeros(())</c>, <c>x.reshape(())</c>, <c>np.squeeze(x)</c>) still scales a
+        ///     built another way (<c>np.zeros(())</c>, <c>x.reshape(())</c>) still scales a
         ///     matrix, where NumPy raises.
         ///     </para>
         ///     <para>
@@ -38,8 +38,8 @@ namespace NumSharp
         internal bool IsExplicitZeroDimArray { get; private set; }
 
         /// <summary>
-        ///     Marks this array as an explicit 0-d ARRAY (see <see cref="IsExplicitZeroDimArray"/>). Call it only on an
-        ///     array a public creation function is about to return for a scalar argument; never on a computed result.
+        ///     Marks this array as an explicit 0-d ARRAY (see <see cref="IsExplicitZeroDimArray"/>). Call it on the
+        ///     returned wrapper when NumPy promises an ndarray even at rank zero. The writeable flag is preserved.
         /// </summary>
         /// <returns>This array, for chaining. An array with one or more dimensions is returned unmarked: the mark
         ///     has a meaning for 0-d arrays only.</returns>

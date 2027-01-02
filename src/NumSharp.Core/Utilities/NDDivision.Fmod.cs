@@ -66,11 +66,28 @@ namespace NumSharp.Utilities
         public static ulong FmodUInt64(ulong n, ulong d) => d == 0 ? 0ul : n % d;
 
         // ----- Floating point (C# '%' IS C fmod/fmodf — sign of dividend, incl. all specials) -----
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        public static float FmodSingle(float a, float b) => a % b;
 
+        /// <summary>np.fmod of float32 values: C's <c>fmodf</c>.</summary>
+        /// <param name="a">The dividend, whose sign the remainder has.</param>
+        /// <param name="b">The divisor.</param>
+        /// <returns>The remainder. A NaN is the C library's own (<see cref="FmodNaN(float, float)"/>).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        public static double FmodDouble(double a, double b) => a % b;
+        public static float FmodSingle(float a, float b)
+        {
+            float mod = a % b;
+            return mod == mod ? mod : FmodNaN(a, b);
+        }
+
+        /// <summary>np.fmod of float64 values: C's <c>fmod</c>.</summary>
+        /// <param name="a">The dividend, whose sign the remainder has.</param>
+        /// <param name="b">The divisor.</param>
+        /// <returns>The remainder. A NaN is the C library's own (<see cref="FmodNaN(double, double)"/>).</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public static double FmodDouble(double a, double b)
+        {
+            double mod = a % b;
+            return mod == mod ? mod : FmodNaN(a, b);
+        }
 
         // ----- Decimal (NumSharp extension; no NumPy analog) -----
         // Truncated remainder = a - Truncate(a/b)*b. decimal '%' already truncates toward zero, so

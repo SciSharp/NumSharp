@@ -491,7 +491,7 @@ namespace NumSharp.Backends.Kernels
     ///     (<c>Vector128&lt;int&gt;</c> for W ≤ 4, <c>Vector256&lt;int&gt;</c> for W = 8), holding the value
     ///     sign- or zero-extended, re-wrapped to the dtype's width after every op (see the file header).
     /// </summary>
-    internal sealed class PolyNarrowIntLaneKind : PolyValueKind
+    file sealed class PolyNarrowIntLaneKind : PolyValueKind
     {
         private readonly NPTypeCode _logical;
         private readonly int _w;
@@ -537,7 +537,7 @@ namespace NumSharp.Backends.Kernels
 
     /// <summary>float32 / int32 / uint32 values at W = 2 (a complex128 loop): a <c>Vector128&lt;T&gt;</c> with
     ///     lanes 0-1 live, loaded 8 bytes at a time.</summary>
-    internal sealed class PolyPackedLaneKind : PolyValueKind
+    file sealed class PolyPackedLaneKind : PolyValueKind
     {
         /// <summary>Creates the kind.</summary>
         /// <param name="t">float32, int32 or uint32.</param>
@@ -557,7 +557,7 @@ namespace NumSharp.Backends.Kernels
 
     /// <summary>complex128 values, two per <c>Vector256&lt;double&gt;</c> as <c>[re0, im0, re1, im1]</c>, with
     ///     NumPy's array multiply and divide (see the file header).</summary>
-    internal sealed class PolyComplexLaneKind : PolyValueKind
+    file sealed class PolyComplexLaneKind : PolyValueKind
     {
         /// <summary>Creates the kind (locals are <c>Vector256&lt;double&gt;</c>).</summary>
         public PolyComplexLaneKind() : base(true, NPTypeCode.Double, 256) { }

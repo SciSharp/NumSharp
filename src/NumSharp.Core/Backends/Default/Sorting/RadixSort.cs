@@ -45,7 +45,7 @@ namespace NumSharp.Backends.Sorting
         /// tax: 624 ms → 72 ms).
         /// </summary>
         private const int InsertionThreshold32 = 80;
-        private const int InsertionThreshold64 = 120;
+        internal const int InsertionThreshold64 = 120;
 
         /// <summary>Stable in-place binary-insertion sort of <paramref name="n"/> u32 keys ascending.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -87,7 +87,7 @@ namespace NumSharp.Backends.Sorting
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void ArgInsertionU64(ulong* a, long* idx, int n)
+        internal static void ArgInsertionU64(ulong* a, long* idx, int n)
         {
             for (int i = 1; i < n; i++)
             {
@@ -171,7 +171,7 @@ namespace NumSharp.Backends.Sorting
         /// come back through the monotonic key's inverse transform with NO gather (the sorted key
         /// column is already in memory-order), while the sorted index column supplies the permutation.
         /// </summary>
-        internal static long* ArgSortU32(uint* keys, uint* keyTmp, long* idx, long* idxTmp,
+        private static long* ArgSortU32(uint* keys, uint* keyTmp, long* idx, long* idxTmp,
                                          long n, int nbytes, long* hist, out uint* sortedKeys)
         {
             if (n <= 1) { sortedKeys = keys; return idx; }
@@ -199,6 +199,138 @@ namespace NumSharp.Backends.Sorting
             return xs;
         }
 
+        /// <summary>
+        /// Order the upper word first, then refine only equal prefixes. Random 64-bit
+        /// keys and double keys rarely need all eight scatters (at 100K doubles,
+        /// four passes plus refinement took 6.7 ns/key vs 11.3 for the full LSD).
+        /// A low-cardinality prefix can cost all eight passes again. Sample before
+        /// starting and keep the original LSD for clustered or short lines.
+        /// </summary>
+        internal static ulong* SortValues64(ulong* keys, ulong* tmp, long n, long* hist)
+        {
+            const int PrefixMin = 512;
+            if (n < PrefixMin || (keys[0] >> 32) == (keys[1] >> 32) ||
+                (keys[0] >> 32) == (keys[2] >> 32) || (keys[1] >> 32) == (keys[2] >> 32))
+                return SortU64(keys, tmp, n, hist);
+
+            ulong* src = HighWords(keys, tmp, n, hist);
+            // A collision need not be an inversion. On long value columns
+            // try bounded correction before looking up individual runs.
+            if (n is >= 131072 and <= int.MaxValue && AxisSort.TryFinishPrefix(src, (int)n))
+                return src;
+            ulong* dst = src == keys ? tmp : keys;
+            for (long i = 1; i < n; i++)
+            {
+                if ((src[i] >> 32) != (src[i - 1] >> 32)) continue;
+                long first = i - 1;
+                while (++i < n && (src[i] >> 32) == (src[first] >> 32)) { }
+                long length = i - first;
+                if (length == 2)
+                {
+                    if (src[first] > src[first + 1])
+                        (src[first], src[first + 1]) = (src[first + 1], src[first]);
+                }
+                else
+                {
+                    // The other column is free here, even when src is the output line.
+                    ulong* result = SortU64(src + first, dst + first, length, hist);
+                    if (result != src + first)
+                        Buffer.MemoryCopy(result, src + first, length * sizeof(ulong), length * sizeof(ulong));
+                }
+            }
+            return src;
+        }
+
+
+        // Stable four-byte sort of the high word. The low word
+        // travels with it and can hold either key bits or a row index.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static ulong* HighWords(ulong* keys, ulong* tmp, long n, long* hist)
+        {
+            // Most double lines span only a narrow band of exponents on either
+            // side of zero. Merge the last two byte passes if every high word
+            // fits those two ordered bands. A failed probe has not moved a key.
+            if (n is >= 8192 and <= int.MaxValue && TryThreePass(keys, tmp, (int)n, (int*)hist))
+                return tmp;
+            new Span<long>(hist, 4 * 256).Clear();
+            for (long i = 0; i < n; i++)
+            {
+                ulong value = keys[i];
+                hist[(byte)(value >> 32)]++;
+                hist[256 + (byte)(value >> 40)]++;
+                hist[512 + (byte)(value >> 48)]++;
+                hist[768 + (byte)(value >> 56)]++;
+            }
+            ulong* src = keys, dst = tmp;
+            for (int pass = 0; pass < 4; pass++)
+            {
+                long* h = hist + pass * 256;
+                int shift = 32 + 8 * pass;
+                if (h[(byte)(src[0] >> shift)] == n) continue;
+                Prefix(h);
+                for (long i = 0; i < n; i++)
+                {
+                    ulong v = src[i];
+                    dst[h[(byte)(v >> shift)]++] = v;
+                }
+                ulong* t = src; src = dst; dst = t;
+            }
+
+            return src;
+        }
+
+        // Reinterpret the existing four 256-long histograms as 2048 int counts.
+        // 256 + 256 + 2 * 768 entries cover the two low bytes and the top
+        // half-word. Stability keeps equal prefixes in their original order.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryThreePass(ulong* keys, ulong* tmp, int n, int* hist)
+        {
+            const int start = 0x3e80, width = 768;
+            if (!Fits(keys[0]) || !Fits(keys[n / 2]) || !Fits(keys[n - 1])) return false;
+            new Span<int>(hist, 2048).Clear();
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = keys[i];
+                if (!Fits(v)) return false;
+                hist[(byte)(v >> 32)]++;
+                hist[256 + (byte)(v >> 40)]++;
+                hist[512 + Digit(v)]++;
+            }
+            Prefix32(hist, 256);
+            Prefix32(hist + 256, 256);
+            Prefix32(hist + 512, 2 * width);
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = keys[i];
+                tmp[hist[(byte)(v >> 32)]++] = v;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = tmp[i];
+                keys[hist[256 + (byte)(v >> 40)]++] = v;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = keys[i];
+                tmp[hist[512 + Digit(v)]++] = v;
+            }
+            return true;
+
+            static bool Fits(ulong v) => unchecked((uint)(((int)(v >> 48) & 0x7fff) - start)) < width;
+            static int Digit(ulong v) => (int)(v >> 48) - start - (int)(v >> 63) * (0x8000 - width);
+            static void Prefix32(int* h, int count)
+            {
+                int next = 0;
+                for (int j = 0; j < count; j++)
+                {
+                    int size = h[j];
+                    h[j] = next;
+                    next += size;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static ulong* SortU64(ulong* keys, ulong* tmp, long n, long* hist)
         {
             if (n <= 1) return keys;
@@ -221,6 +353,7 @@ namespace NumSharp.Backends.Sorting
             return src;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long* ArgSortU64(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
                                          long n, long* hist)
         {
@@ -250,6 +383,7 @@ namespace NumSharp.Backends.Sorting
 
         /// <summary>8-byte twin of the keyed <see cref="ArgSortU32(uint*,uint*,long*,long*,long,int,long*,out uint*)"/>:
         /// exposes the sorted-key buffer alongside the sorted index column (see that overload).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long* ArgSortU64(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
                                          long n, long* hist, out ulong* sortedKeys)
         {
@@ -517,7 +651,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="sortedKeys">Receives the buffer that holds the sorted keys.</param>
         /// <returns>The buffer that holds the index column in sorted order (stable).</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static long* ArgSortU64Radix(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
+        private static long* ArgSortU64Radix(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
                                               long n, long* hist, ulong varyingBits, out ulong* sortedKeys)
         {
             // The varying bytes, lowest first (the LSD order).

@@ -49,7 +49,7 @@ namespace NumSharp.Backends
         /// contiguous arrays of the loop dtype that cannot overlap anything
         /// (<see cref="NumPyUfuncInputSteps"/>).</para>
         /// </remarks>
-        internal static bool NumPyClipRunsConstLoop(NDArray a, NDArray lo, NDArray hi, NDArray @out, NDArray where,
+        private static bool NumPyClipRunsConstLoop(NDArray a, NDArray lo, NDArray hi, NDArray @out, NDArray where,
                                                    NPTypeCode loop, long[] dims)
         {
             // Two scalar bounds: every route gives them stride 0 (the trivial loop's 0-d rule, NpyIter's broadcast

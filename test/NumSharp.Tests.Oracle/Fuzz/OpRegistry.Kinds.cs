@@ -289,30 +289,31 @@ namespace NumSharp.Tests.Fuzz
                     };
                 }
 
-                // EXTERNAL_LOOP: the concatenated values plus the CHUNK LENGTHS. The chunking is
-                // itself observable behavior (how the iterator coalesces dimensions), and nothing
-                // else in the corpus can see it.
+                // EXTERNAL_LOOP: the concatenated values of every operand plus the CHUNK LENGTHS. The
+                // chunking is itself observable behavior (how the iterator coalesces dimensions), and
+                // nothing else in the corpus can see it.
                 case "nditer_extloop":
                 {
-                    var vals = new List<object>();
+                    var vals = Array.ConvertAll(ops, _ => new List<object>());
                     var lens = new List<object>();
-                    using (var it = np.nditer(ops[0], flags: new[] { "external_loop" }, order: ParseOrder(p)))
+                    using (var it = np.nditer(ops, flags: new[] { "external_loop" }, order: ParseOrder(p)))
                     {
                         while (!it.finished)
                         {
-                            var chunk = it[0];
-                            long n = chunk.size;
+                            long n = it[0].size;
                             lens.Add(n);
-                            for (long i = 0; i < n; i++)
-                                vals.Add(chunk.GetAtIndex(i));
+                            for (int k = 0; k < ops.Length; k++)
+                            {
+                                var chunk = it[k];
+                                for (long i = 0; i < n; i++)
+                                    vals[k].Add(chunk.GetAtIndex(i));
+                            }
+
                             it.iternext();
                         }
                     }
-                    return new[]
-                    {
-                        ValueVector(vals, ops[0].typecode),
-                        ValueVector(lens, NPTypeCode.Int64)
-                    };
+
+                    return vals.Select((v, k) => ValueVector(v, ops[k].typecode)).Append(ValueVector(lens, NPTypeCode.Int64)).ToArray();
                 }
 
                 // Two operands walked in lockstep (broadcasting inside the iterator).

@@ -295,7 +295,7 @@ namespace NumSharp.Backends
         /// <returns>The axis in <c>[0, a.ndim)</c>.</returns>
         /// <exception cref="ValueError"><paramref name="a"/> is 0-D ("diff requires input that is at least one dimensional").</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> is outside <c>[-a.ndim, a.ndim-1]</c>.</exception>
-        internal static int DiffAxis(NDArray a, int axis)
+        private static int DiffAxis(NDArray a, int axis)
         {
             int nd = a.ndim;
             if (nd == 0)

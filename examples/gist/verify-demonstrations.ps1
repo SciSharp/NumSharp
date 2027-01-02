@@ -123,7 +123,7 @@ foreach ($path in @('examples/gist/run.cs','examples/gist/NumSharp.GistExamples.
     'test/NumSharp.Tests/NumSharp.Tests.csproj','test/NumSharp.Tests.Interop/NumSharp.Tests.Interop.csproj',
     'test/NumSharp.Tests.Interop/InteropTestBase.cs','test/NumSharp.Tests.Interop/PythonSession.cs',
     'test/NumSharp.Tests.Interop/Pythonic.cs','examples/gist/demo-output.txt',
-    'examples/gist/README.md','examples/gist/VERIFICATION.md','examples/gist/DEMONSTRATION_COVERAGE.md',
+    'examples/gist/README.md','docs/stale-docs/GIST_VERIFICATION.md','examples/gist/DEMONSTRATION_COVERAGE.md',
     'outputs/gist-demonstrations-2026-09-09/file-runner-final.txt',
     'outputs/gist-demonstrations-2026-09-09/file-runner-final.json')) {
     if (Test-Path -LiteralPath (Resolve-RepoPath $path) -PathType Leaf) { [void](Pin-File $path) }

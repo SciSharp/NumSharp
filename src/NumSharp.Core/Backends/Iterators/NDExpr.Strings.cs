@@ -252,7 +252,7 @@ namespace NumSharp.Backends.Iteration
     ///     The numpy.strings function a <see cref="StringsNode"/> runs. The member names are the factories' (PascalCase),
     ///     NumPy's names are <see cref="StringsNode.NumPyName"/>.
     /// </summary>
-    internal enum NDExprStringsFunction : byte
+    public enum NDExprStringsFunction : byte
     {
         /// <summary><c>str_len(x)</c> → int64.</summary>
         StrLen,
@@ -317,7 +317,7 @@ namespace NumSharp.Backends.Iteration
     ///     expression: a text leaf, a literal, a numeric sub-tree; the engine's function decides what computes and raises
     ///     NumPy's error for what does not.
     /// </remarks>
-    internal sealed partial class StringsNode : NDExpr
+    public sealed partial class StringsNode : NDExpr
     {
         /// <summary>The function.</summary>
         private readonly NDExprStringsFunction _fn;
@@ -341,7 +341,8 @@ namespace NumSharp.Backends.Iteration
         internal StringsNode(NDExprStringsFunction fn, NDExpr x)
         {
             _fn = fn;
-            _a = x ?? throw new ArgumentNullException(nameof(x));
+            _a = Reads(x, nameof(x));
+            Is(NDExprContent.TextFunction);
         }
 
         /// <summary>Creates the node of a search.</summary>
@@ -355,28 +356,29 @@ namespace NumSharp.Backends.Iteration
         internal StringsNode(NDExprStringsFunction fn, NDExpr a, NDExpr sub, NDExpr start, NDExpr end)
         {
             _fn = fn;
-            _a = a ?? throw new ArgumentNullException(nameof(a));
-            _sub = sub ?? throw new ArgumentNullException(fn switch
+            _a = Reads(a, nameof(a));
+            _sub = Reads(sub, fn switch
             {
                 NDExprStringsFunction.StartsWith => "prefix",
                 NDExprStringsFunction.EndsWith => "suffix",
                 _ => nameof(sub),
             });
-            _start = start;
-            _end = end;
+            _start = start is null ? null : Reads(start, nameof(start));
+            _end = end is null ? null : Reads(end, nameof(end));
+            Is(NDExprContent.TextFunction);
         }
 
         /// <summary>The function this node runs.</summary>
-        internal NDExprStringsFunction Function => _fn;
+        public NDExprStringsFunction Function => _fn;
 
         /// <summary>NumPy's name of the function (<c>str_len</c>, <c>isalpha</c>, ..., <c>find</c>, <c>startswith</c>).</summary>
-        internal string NumPyName => NumPyNameOf(_fn);
+        public string NumPyName => NumPyNameOf(_fn);
 
         /// <summary>
         ///     The dtype the function always returns: int64 for the length and the index searches, bool for the
         ///     predicates and <c>startswith</c> / <c>endswith</c> (NumPy's loops have no other output).
         /// </summary>
-        internal NPTypeCode ResultType => ResultTypeOf(_fn);
+        public NPTypeCode ResultType => ResultTypeOf(_fn);
 
         /// <summary>NumPy's name of a function.</summary>
         /// <param name="fn">The function.</param>
@@ -434,7 +436,7 @@ namespace NumSharp.Backends.Iteration
         // ---------------------------------------------------------------------
 
         /// <inheritdoc/>
-        public override bool SupportsSimd => false;
+        internal override bool HasSimd => false;
 
         /// <inheritdoc/>
         /// <exception cref="InvalidOperationException">Always: the text lowering makes every StringsNode a stage before any
@@ -452,26 +454,24 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks>Distinct per function and per present optional operand, so no two StringsNode structures share a key
         ///     (no kernel is ever keyed by it; the text plan keys its own remainder).</remarks>
-        public override void AppendSignature(StringBuilder sb)
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("strings.").Append(NumPyName).Append('(');
-            _a.AppendSignature(sb);
-            AppendOptional(sb, _sub);
-            AppendOptional(sb, _start);
-            AppendOptional(sb, _end);
+            nodes.Write(_a);
+            WriteOptional(_sub);
+            WriteOptional(_start);
+            WriteOptional(_end);
             sb.Append(')');
-        }
 
-        /// <summary>Appends <c>,</c> and an optional operand's signature, or <c>,-</c> for an absent one.</summary>
-        /// <param name="sb">The signature builder.</param>
-        /// <param name="operand">The operand, or null.</param>
-        private static void AppendOptional(StringBuilder sb, NDExpr operand)
-        {
-            sb.Append(',');
-            if (operand is null)
-                sb.Append('-');
-            else
-                operand.AppendSignature(sb);
+            // A comma and the operand, or a comma and '-' for one that was left out.
+            void WriteOptional(NDExpr operand)
+            {
+                sb.Append(',');
+                if (operand is null)
+                    sb.Append('-');
+                else
+                    nodes.Write(operand);
+            }
         }
 
         /// <inheritdoc/>
@@ -483,7 +483,7 @@ namespace NumSharp.Backends.Iteration
         ///     kernel knows), and the node itself is never typed inside a kernel — the remainder sees only the stage's
         ///     result leaf. The node is recorded so a caller's map holds an entry for it like any other node.
         /// </remarks>
-        internal override NDExprTypeInfo InferType(NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
+        internal override NDExprTypeInfo InferNode(NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             nodeTypes[this] = ResultType;
             return NDExprTypeInfo.Strong(ResultType);
@@ -494,12 +494,8 @@ namespace NumSharp.Backends.Iteration
         // ---------------------------------------------------------------------
 
         /// <inheritdoc/>
-        /// <remarks>Also marks the context (<see cref="NDExprBindContext.HoldsStageOnlyNode"/>): a program over such a
-        ///     tree takes the text plan even without a text input, so <c>StrLen(int array)</c> reaches the engine's own
-        ///     refusal per call instead of a kernel build.</remarks>
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            ctx.HoldsStageOnlyNode = true;
             var a = _a.BindArrays(ctx);
             var sub = _sub?.BindArrays(ctx);
             var start = _start?.BindArrays(ctx);
@@ -513,21 +509,10 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
-        /// <remarks>True when an operand holds a reduction, which the program build then refuses (a reduction is
-        ///     root-only, and a stage operand is never the root).</remarks>
-        internal override bool ContainsReduce
-            => _a.ContainsReduce || (_sub?.ContainsReduce ?? false) || (_start?.ContainsReduce ?? false)
-               || (_end?.ContainsReduce ?? false);
-
-        /// <inheritdoc/>
-        internal override NDArray FirstArray()
-            => _a.FirstArray() ?? _sub?.FirstArray() ?? _start?.FirstArray() ?? _end?.FirstArray();
-
-        /// <inheritdoc/>
         /// <remarks>The function and the presence of each optional operand fold into the hash, then the present operands in
         ///     order: <c>Find(a, s)</c> and <c>Find(a, s, 0)</c> are different structures (NumPy reads a 0 start the same,
         ///     but the trees differ, and the structural cache must not match them).</remarks>
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             long shape = (long)_fn | (_sub is null ? 0L : 1L << 8) | (_start is null ? 0L : 1L << 9) | (_end is null ? 0L : 1L << 10);
             h.Add(NDExprNodeTag.Strings, shape);
@@ -540,7 +525,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks>The operands are compared in binding order (a, sub, start, end): an array leaf's index is the order of
         ///     its first visit, so any other order would number the leaves differently from the hash and the binding.</remarks>
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is StringsNode o && o._fn == _fn
                && (_sub is null) == (o._sub is null) && (_start is null) == (o._start is null) && (_end is null) == (o._end is null)
                && _a.StructureEquals(o._a, operands) && OptionalEquals(_sub, o._sub, operands)

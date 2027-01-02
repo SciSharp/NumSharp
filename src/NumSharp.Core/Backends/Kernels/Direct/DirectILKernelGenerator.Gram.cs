@@ -42,7 +42,7 @@ namespace NumSharp.Backends.Kernels
         public unsafe delegate void GramKernel(void* a, void* b, void* g, int m, long k);
 
         /// <summary>Cache of Gram kernels keyed by element dtype (Single / Double only).</summary>
-        internal static readonly ConcurrentDictionary<NPTypeCode, GramKernel> _gramCache = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, GramKernel> _gramCache = new();
 
         /// <summary>
         ///     Get the symmetric-Gram kernel for <paramref name="dt"/>, or <c>null</c> when
@@ -82,7 +82,7 @@ namespace NumSharp.Backends.Kernels
         ///     one delegate type serves every instantiation.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void GramHelperSameType<T>(void* ap, void* bp, void* gp, int m, long k)
+        private static unsafe void GramHelperSameType<T>(void* ap, void* bp, void* gp, int m, long k)
             where T : unmanaged, INumber<T>
         {
             T* a = (T*)ap;
@@ -121,7 +121,7 @@ namespace NumSharp.Backends.Kernels
         public unsafe delegate void GemvKernel(void* a, long aRowStride, void* x, void* y, long m, long k);
 
         /// <summary>Cache of gemv kernels keyed by element dtype (Single / Double only).</summary>
-        internal static readonly ConcurrentDictionary<NPTypeCode, GemvKernel> _gemvCache = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, GemvKernel> _gemvCache = new();
 
         /// <summary>
         ///     Get the matrix·vector (gemv) kernel for <paramref name="dt"/>, or <c>null</c>
@@ -164,8 +164,74 @@ namespace NumSharp.Backends.Kernels
             T* a = (T*)ap;
             T* x = (T*)xp;
             T* y = (T*)yp;
-            for (long i = 0; i < m; i++)
+            long i = 0;
+            if (m >= 4 && k >= 8 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+                System.Runtime.Intrinsics.X86.Avx512F.IsSupported)
+                i = GemvWide(a, aRowStride, x, y, m, k);
+            for (; i < m; i++)
                 y[i] = GramDot<T>(a + i * aRowStride, x, k);
+        }
+
+        // The two halves of each register are consecutive GramDot
+        // accumulators. Share the vector loads over four rows, fold
+        // in the same order as GramDot, and walk the tails in parallel.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long GemvWide<T>(T* a, long stride, T* x, T* y, long m, long k)
+            where T : unmanaged, INumber<T>
+        {
+            int w = Vector512<T>.Count;
+            long end = k - k % (2 * w);
+            long i = 0;
+            for (; i <= m - 4; i += 4)
+            {
+                T* r0 = a + i * stride;
+                T* r1 = r0 + stride;
+                T* r2 = r1 + stride;
+                T* r3 = r2 + stride;
+                var a0 = Vector512<T>.Zero;
+                var a1 = a0;
+                var a2 = a0;
+                var a3 = a0;
+                var b0 = a0;
+                var b1 = a0;
+                var b2 = a0;
+                var b3 = a0;
+                for (long j = 0; j < end; j += 2 * w)
+                {
+                    var lo = Vector512.Load(x + j);
+                    var hi = Vector512.Load(x + j + w);
+                    a0 += Vector512.Load(r0 + j) * lo;
+                    a1 += Vector512.Load(r1 + j) * lo;
+                    a2 += Vector512.Load(r2 + j) * lo;
+                    a3 += Vector512.Load(r3 + j) * lo;
+                    b0 += Vector512.Load(r0 + j + w) * hi;
+                    b1 += Vector512.Load(r1 + j + w) * hi;
+                    b2 += Vector512.Load(r2 + j + w) * hi;
+                    b3 += Vector512.Load(r3 + j + w) * hi;
+                }
+                T s0 = FoldRows(a0, b0), s1 = FoldRows(a1, b1);
+                T s2 = FoldRows(a2, b2), s3 = FoldRows(a3, b3);
+                for (long j = end; j < k; j++)
+                {
+                    T value = x[j];
+                    s0 += r0[j] * value;
+                    s1 += r1[j] * value;
+                    s2 += r2[j] * value;
+                    s3 += r3[j] * value;
+                }
+                // A NaN payload can depend on the JIT's operand order.
+                y[i] = T.IsNaN(s0) ? GramDot(r0, x, k) : s0;
+                y[i + 1] = T.IsNaN(s1) ? GramDot(r1, x, k) : s1;
+                y[i + 2] = T.IsNaN(s2) ? GramDot(r2, x, k) : s2;
+                y[i + 3] = T.IsNaN(s3) ? GramDot(r3, x, k) : s3;
+            }
+            return i;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static T FoldRows<T>(Vector512<T> first, Vector512<T> second) where T : unmanaged, INumber<T>
+        {
+            return Vector256.Sum((first.GetLower() + first.GetUpper()) + (second.GetLower() + second.GetUpper()));
         }
 
         /// <summary>

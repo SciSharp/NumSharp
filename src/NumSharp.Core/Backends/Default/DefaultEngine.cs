@@ -27,6 +27,6 @@
         /// <returns>The operand's engine, or <see cref="BackendFactory.BuiltIn"/> for an engine that does not derive from
         ///     DefaultEngine (whose own members cannot run these statements).</returns>
         /// <exception cref="System.NullReferenceException"><paramref name="a"/> is null (the facades check it first).</exception>
-        internal static DefaultEngine Of(NDArray a) => a.TensorEngine as DefaultEngine ?? BackendFactory.BuiltIn;
+        private static DefaultEngine Of(NDArray a) => a.TensorEngine as DefaultEngine ?? BackendFactory.BuiltIn;
     }
 }

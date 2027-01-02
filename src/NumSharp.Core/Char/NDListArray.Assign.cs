@@ -582,8 +582,11 @@ namespace NumSharp
         ///     makes them (the same texts and types), without resizing.
         /// </summary>
         /// <param name="new_shape">The requested shape.</param>
-        /// <param name="refcheck">The reference check flag.</param>
+        /// <param name="refcheck">The reference check flag. When the elements were shared once, the garbage collector is asked whether they
+        ///     still are, and they move to a new buffer when not (<see cref="Backends.UnmanagedStorage.IsUsedByAnotherArray"/>).</param>
         /// <returns>The new element count.</returns>
+        /// <exception cref="IncorrectShapeException">NumPy's refusals: see <see cref="resize(Shape, bool)"/>.</exception>
+        /// <exception cref="MemoryError">A size whose product overflows.</exception>
         private long ResizeGuards(Shape new_shape, bool refcheck)
         {
             var shape = Ids.Shape;
@@ -608,14 +611,9 @@ namespace NumSharp
                 throw new MemoryError();
             if (newSize != size)
             {
-                if (!Ids.Storage.OwnsData)
-                    throw new IncorrectShapeException("cannot resize this array: it does not own its data");
-                if (refcheck && !Ids.Storage.InternalArray.IsUniquelyReferenced)
-                    throw new IncorrectShapeException(
-                        "cannot resize an array that references or is referenced\n" +
-                        "by another object in this way.\n" +
-                        "Use the np.resize function to get a new resized copy or\n" +
-                        " set refcheck=False to disable this check");
+                Backends.UnmanagedStorage.ThrowIfNotOwner(Ids);
+                if (refcheck && Backends.UnmanagedStorage.IsUsedByAnotherArray(Ids))
+                    throw Backends.UnmanagedStorage.IsReferenced();
             }
             return newSize;
         }

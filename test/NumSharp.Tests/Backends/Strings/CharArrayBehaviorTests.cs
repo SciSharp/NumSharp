@@ -282,18 +282,17 @@ namespace NumSharp.Tests.Backends.Strings
         }
 
         /// <summary>
-        ///     The C# <c>null</c> literal beside a chararray keeps <see cref="NDArray"/>'s reference test for <c>==</c> and
-        ///     <c>!=</c> (a 0-d <c>False</c> / <c>True</c>), because C# code tests a reference with <c>x == null</c>. NumPy's
-        ///     <c>c == None</c> and <c>c != None</c> raise <c>TypeError: comparison of non-string arrays</c>.
+        ///     The C# <c>null</c> beside a chararray is Python's <c>None</c>, which <c>np.char.equal</c> and the other five refuse as
+        ///     they refuse a number: <c>c == None</c> raises <c>TypeError: comparison of non-string arrays</c> in NumPy 2.5.4, on either
+        ///     side. Whether there is a chararray is <c>c is null</c>.
         /// </summary>
-        [TestMethod, Misaligned]
-        public void EqualsNull_IsAReferenceTest()
+        [TestMethod]
+        public void EqualsNull_IsNumPysTypeError()
         {
             var c = Words();
-            var equal = c == (object)null;
-            equal.ndim.Should().Be(0);
-            equal.GetAtIndex<bool>(0).Should().BeFalse();
-            (c != (object)null).GetAtIndex<bool>(0).Should().BeTrue();
+            foreach (var call in new Func<NDArray>[] { () => c == (object)null, () => c != (object)null, () => c == null, () => (NDArray)null != c })
+                call.Should().Throw<TypeError>().Which.Message.Should().Be("comparison of non-string arrays");
+            (c is null).Should().BeFalse();
         }
 
         /// <summary>

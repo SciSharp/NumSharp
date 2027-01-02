@@ -23,12 +23,12 @@ namespace NumSharp.Backends.Iteration
         /// Smallest valid ufunc buffer size (NumPy: must be ≥ 5 AND a multiple of 16, so the
         /// effective minimum is 16). See <c>extobj.c</c>'s <c>extobj_make_extobj</c>.
         /// </summary>
-        internal const long MinBufferSize = 16;
+        public const long MinBufferSize = 16;
 
         /// <summary>
         /// Largest valid ufunc buffer size (NumPy's <c>10e6</c>, inclusive).
         /// </summary>
-        internal const long MaxBufferSize = 10_000_000;
+        public const long MaxBufferSize = 10_000_000;
 
         /// <summary>
         /// The flow's override of the ufunc/NDIter default buffer size, set through
@@ -597,6 +597,19 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
+        /// Converts one contiguous run of elements to another dtype with the buffered iterator's own cast (NumPy's unsafe
+        /// conversion): for a caller that produces its elements itself, block by block, and must see the values a cast loop
+        /// would (np.evaluate's streamed mean of integers).
+        /// </summary>
+        /// <param name="src">The first source element.</param>
+        /// <param name="srcType">The source dtype.</param>
+        /// <param name="dst">The first destination element; must not overlap the source.</param>
+        /// <param name="dstType">The destination dtype.</param>
+        /// <param name="count">The element count; 0 or less converts nothing.</param>
+        internal static void CastContiguousRun(byte* src, NPTypeCode srcType, byte* dst, NPTypeCode dstType, long count)
+            => CopyRunToBuffer(src, 1, srcType, srcType.SizeOf(), dst, dstType, count);
+
+        /// <summary>
         /// One inner-axis run: array (element stride <paramref name="srcStride"/>)
         /// → tight buffer. SIMD IL cast kernels when available; same-type memcpy /
         /// typed loop otherwise; scalar ConvertValue as the last resort
@@ -713,7 +726,7 @@ namespace NumSharp.Backends.Iteration
         ///     <c>StringDType</c> buffer without its allocator (routing bugs).</exception>
         /// <exception cref="TypeError">No casting implementation joins the two classes (the descriptor plan admitted the
         ///     operand, so this does not occur).</exception>
-        internal static NDCastInfo StringTransfer(ref NDIterState state, int op, bool toBuffer)
+        private static NDCastInfo StringTransfer(ref NDIterState state, int op, bool toBuffer)
         {
             if (state.IsVStringOp(op))
             {
@@ -755,7 +768,7 @@ namespace NumSharp.Backends.Iteration
         ///     <c>S</c> text converted to complex is not UTF-8.</exception>
         /// <exception cref="MemoryError">A <c>StringDType</c> side cannot allocate a string (NumPy's
         ///     <c>MemoryError</c> texts).</exception>
-        internal static void CopyStringRun(ref NDIterState state, int op, NDCastInfo cast, byte* src, long srcElemStride,
+        private static void CopyStringRun(ref NDIterState state, int op, NDCastInfo cast, byte* src, long srcElemStride,
                                            byte* dst, long dstElemStride, long count, bool toBuffer)
         {
             if (count <= 0)

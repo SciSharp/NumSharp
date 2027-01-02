@@ -11,6 +11,9 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Multiply(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (TryPlainBinary(lhs, rhs, BinaryOp.Multiply, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "multiply", lhs, rhs, @out, where);
             return ExecuteBinaryOp(lhs, rhs, BinaryOp.Multiply, @out, where, typeCode);
         }

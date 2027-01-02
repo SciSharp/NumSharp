@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -38,7 +39,7 @@ namespace NumSharp.Backends.Kernels
         /// ({bool,u8,i8} -&gt; {i16,u16,char}), or null. dst==Half is excluded (int-&gt;float
         /// value cast). The src signedness selects sign- vs zero-extend.
         /// </summary>
-        internal static unsafe StridedCastKernel TryGetSubwordWidenStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetSubwordWidenStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Avx2.IsSupported) return null;
             if (dstType != NPTypeCode.Int16 && dstType != NPTypeCode.UInt16 && dstType != NPTypeCode.Char)

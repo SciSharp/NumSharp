@@ -320,7 +320,15 @@ namespace NumSharp.Tests.Fuzz
                 case "minimum": return np.minimum(ops[0], ops[1]);
                 case "fmax": return np.fmax(ops[0], ops[1]);
                 case "fmin": return np.fmin(ops[0], ops[1]);
-                case "isclose": return np.isclose(ops[0], ops[1]);
+                case "isclose":
+                case "allclose":
+                {
+                    double rtol = p.TryGetValue("rtol", out var rt) ? rt.GetDouble() : 1e-5;
+                    double atol = p.TryGetValue("atol", out var at) ? at.GetDouble() : 1e-8;
+                    bool equalNan = p.TryGetValue("equal_nan", out var nan) && nan.GetBoolean();
+                    if (op == "isclose") return np.isclose(ops[0], ops[1], rtol, atol, equalNan);
+                    return NDArray.Scalar(np.allclose(ops[0], ops[1], rtol, atol, equalNan));
+                }
 
                 // Group A Batch 1: boolean logic + binary arctan2.
                 case "logical_and": return np.logical_and(ops[0], ops[1]);
@@ -340,8 +348,8 @@ namespace NumSharp.Tests.Fuzz
                 // Group A Batch 3: predicates + whole-array bool reductions (wrapped to 0-D bool).
                 case "iscomplex": return np.iscomplex(ops[0]);
                 case "isreal": return np.isreal(ops[0]);
-                case "allclose": return NDArray.Scalar(np.allclose(ops[0], ops[1]));
-                case "array_equal": return NDArray.Scalar(np.array_equal(ops[0], ops[1]));
+                case "array_equal": return NDArray.Scalar(np.array_equal(ops[0], ops[1],
+                    p.TryGetValue("equal_nan", out var equalNaN) && equalNaN.GetBoolean()));
 
                 // Selection.
                 case "where": return np.where(ops[0], ops[1], ops[2]);
@@ -401,7 +409,7 @@ namespace NumSharp.Tests.Fuzz
                     var storage = ops[0].Storage;
                     long bufSize = ops[0].size;
                     var dst = new NDArray(storage, ShapeFrom(p["dst"], bufSize));
-                    var src = new NDArray(storage, ShapeFrom(p["src"], bufSize));
+                    using var src = new NDArray(storage, ShapeFrom(p["src"], bufSize));
                     np.copyto(dst, src);
                     return dst;
                 }
@@ -470,9 +478,9 @@ namespace NumSharp.Tests.Fuzz
                     using var ksArr = np.array(ks);
                     if (ax is null)
                     {
-                        // ops[0].ravel() is a view (no pooled buffer); g0 and picked are fresh.
                         using var g0 = np.argpartition(ops[0], ks, null);
-                        using var picked = np.take(ops[0].ravel(), g0);
+                        using var flat = ops[0].ravel();
+                        using var picked = np.take(flat, g0);
                         return np.take(picked, ksArr);
                     }
                     using var g = np.argpartition(ops[0], ks, ax.Value);
@@ -517,10 +525,10 @@ namespace NumSharp.Tests.Fuzz
                     new object[] { ops[2], ops[3] },
                 });
                 case "broadcast_to": return np.broadcast_to(ops[0], new Shape(ParseLongArray(p["shape"])));
-                case "split": return np.split(ops[0], p["sections"].GetInt32(), p["axis"].GetInt32())[p["piece"].GetInt32()];
-                case "hsplit": return np.hsplit(ops[0], p["sections"].GetInt32())[p["piece"].GetInt32()];
-                case "vsplit": return np.vsplit(ops[0], p["sections"].GetInt32())[p["piece"].GetInt32()];
-                case "dsplit": return np.dsplit(ops[0], p["sections"].GetInt32())[p["piece"].GetInt32()];
+                case "split": return PickAndDisposeRest(np.split(ops[0], p["sections"].GetInt32(), p["axis"].GetInt32()), p["piece"].GetInt32());
+                case "hsplit": return PickAndDisposeRest(np.hsplit(ops[0], p["sections"].GetInt32()), p["piece"].GetInt32());
+                case "vsplit": return PickAndDisposeRest(np.vsplit(ops[0], p["sections"].GetInt32()), p["piece"].GetInt32());
+                case "dsplit": return PickAndDisposeRest(np.dsplit(ops[0], p["sections"].GetInt32()), p["piece"].GetInt32());
                 case "put": np.put(ops[0], ops[1], ops[2],
                     mode: p.TryGetValue("mode", out var putMode) ? putMode.GetString() : "raise");
                     return ops[0]; // mutates ops[0], IS the result
@@ -587,10 +595,10 @@ namespace NumSharp.Tests.Fuzz
                 // corpus gives every operand its own buffer, so the self-product cannot be
                 // expressed as two operands: the op name carries the transpose and the product
                 // is formed here from the single stored operand (matmul_parity tier).
-                case "dot_aat": return np.dot(ops[0], ops[0].T);
-                case "dot_ata": return np.dot(ops[0].T, ops[0]);
-                case "matmul_aat": return np.matmul(ops[0], ops[0].T);
-                case "matmul_ata": return np.matmul(ops[0].T, ops[0]);
+                case "dot_aat": { using var own = ops[0].T; return np.dot(ops[0], own); }
+                case "dot_ata": { using var own = ops[0].T; return np.dot(own, ops[0]); }
+                case "matmul_aat": { using var own = ops[0].T; return np.matmul(ops[0], own); }
+                case "matmul_ata": { using var own = ops[0].T; return np.matmul(own, ops[0]); }
                 case "trace": return np.trace(ops[0]);                              // Group A
                 case "diagonal": return np.diagonal(ops[0]);                        // Group A
 
@@ -1024,8 +1032,12 @@ namespace NumSharp.Tests.Fuzz
         // [which]. Dispose the DISTINCT un-picked arrays so the harness's selection isn't counted
         // as a leak (the un-tested arrays are the harness's choice, not a library escape). Aliased
         // tuples (diag_indices returns one instance in every slot) dispose nothing — the kept one
-        // is the only distinct instance — and view tuples (ix_) dispose harmlessly (a view took no
-        // pooled buffer). Mirrors the modf_frac/int and partition dispose-the-intermediate pattern.
+        // is the only distinct instance — and view tuples (ix_, the splits) give back the reference each
+        // counts on the operand. Mirrors the modf_frac/int and partition dispose-the-intermediate pattern.
+        /// <summary>Hands out one array of a tuple and disposes the others.</summary>
+        /// <param name="tuple">What the function returned.</param>
+        /// <param name="which">The index of the array the case tests.</param>
+        /// <returns>That array.</returns>
         private static NDArray PickAndDisposeRest(NDArray[] tuple, int which)
         {
             var keep = tuple[which];
@@ -1034,6 +1046,22 @@ namespace NumSharp.Tests.Fuzz
                 if (x is not null && seen.Add(x))
                     x.Dispose();
             return keep;
+        }
+
+        /// <summary>
+        ///     Disposes the arguments a vehicle made for one call (a view of an operand, a C# literal's 0-d array): the reference
+        ///     such a view counts on the operand is the harness's, and the ownership gate would charge it to the function.
+        /// </summary>
+        /// <param name="ops">The case's operands, never disposed here.</param>
+        /// <param name="returned">What the function returned, which can be one of the arguments (its <c>out=</c>): the case's
+        ///     result, disposed with it.</param>
+        /// <param name="arguments">The arguments the call was made with (nulls allowed).</param>
+        private static void DisposeMade(NDArray[] ops, NDArray returned, params NDArray[] arguments)
+        {
+            foreach (var argument in arguments)
+                // By reference: NDArray.Equals compares contents, and a view of a whole operand equals it.
+                if (argument is not null && !ReferenceEquals(argument, returned) && !Array.Exists(ops, op => ReferenceEquals(op, argument)))
+                    argument.Dispose();
         }
 
         /// <summary>
@@ -1312,6 +1340,9 @@ namespace NumSharp.Tests.Fuzz
                     : null;
                 return np.nanmean(a, ParseAxis(p), keepdims: ParseKeepdims(p), dtype: loop);
             }
+            // sum_identity.jsonl section "r": np.nansum with dtype=, np.sum of the NaN-replaced copy in that loop.
+            if (op == "nansum" && p.TryGetValue("dtype", out var nansumDtype))
+                return np.nansum(a, ParseAxis(p), keepdims: ParseKeepdims(p), dtype: (DType)FuzzCorpus.DtypeToTC(nansumDtype.GetString()));
             if (op == "sum" && p.TryGetValue("dtype", out var sumDtype))
                 return np.sum(a, ParseAxis(p), keepdims: ParseKeepdims(p), dtype: (DType)FuzzCorpus.DtypeToTC(sumDtype.GetString()));
             return ApplyReduce(op, ParseAxis(p), ParseKeepdims(p), a);

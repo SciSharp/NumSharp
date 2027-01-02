@@ -29,6 +29,10 @@ namespace NumSharp.Interop.OpenBLAS
         ///     and hands the pair to the very same <c>PyArray_MatrixProduct2</c> behind <c>np.dot</c> —
         ///     so this is <see cref="TryDot"/> on the swapped operand, byte-identical by construction.
         /// </summary>
+        /// <param name="a">The first operand.</param>
+        /// <param name="b">The second operand.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
+        /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryInner(NDArray a, NDArray b, out NDArray result)
         {
             result = null;
@@ -40,7 +44,14 @@ namespace NumSharp.Interop.OpenBLAS
                 return false;
 
             var right = (a.ndim >= 1 && b.ndim >= 2) ? np.swapaxes(b, -1, -2) : b;
-            return TryDot(a, right, out result);
+            try
+            {
+                return TryDot(a, right, out result);
+            }
+            finally
+            {
+                Release(right, b);
+            }
         }
 
         /// <summary>
@@ -49,6 +60,10 @@ namespace NumSharp.Interop.OpenBLAS
         ///     (<c>CDOUBLE_vdot</c> for complex, <c>@name@_dot</c> for real — conjugation is a no-op
         ///     there). Always a 0-d result.
         /// </summary>
+        /// <param name="a">The first operand.</param>
+        /// <param name="b">The second operand.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
+        /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryVdot(NDArray a, NDArray b, out NDArray result)
         {
             result = null;
@@ -70,24 +85,36 @@ namespace NumSharp.Interop.OpenBLAS
             // non-contiguous operand into that layout (or to give a 0-d one a last axis to stride).
             // Skipping the ravel view-allocation on the common contiguous path keeps this byte-identical
             // (same bytes, same C-order, same unit stride) while dropping ~0.5µs of the wrapper.
-            var ac = AsCommon(a, common);
-            var bc = AsCommon(b, common);
-            var af = ac.ndim > 0 && ac.Shape.IsContiguous ? ac : np.ravel(ac);
-            var bf = bc.ndim > 0 && bc.Shape.IsContiguous ? bc : np.ravel(bc);
-            long n = af.size;
+            NDArray ac = null, bc = null, af = null, bf = null;
+            try
+            {
+                ac = AsCommon(a, common);
+                bc = AsCommon(b, common);
+                af = ac.ndim > 0 && ac.Shape.IsContiguous ? ac : np.ravel(ac);
+                bf = bc.ndim > 0 && bc.Shape.IsContiguous ? bc : np.ravel(bc);
+                long n = af.size;
 
-            // fillZeros:false throughout this file: every product's dot/gemv loop writes all output cells.
-            var outBuf = new NDArray(common, Shape.Scalar, fillZeros: false);
-            result = outBuf;
+                // fillZeros:false throughout this file: every product's dot/gemv loop writes all output cells.
+                var outBuf = new NDArray(common, Shape.Scalar, fillZeros: false);
+                result = outBuf;
 
-            if (common == NPTypeCode.Single)
-                Vdot1D<float, SingleBlas>(af, bf, outBuf, n);
-            else if (common == NPTypeCode.Double)
-                Vdot1D<double, DoubleBlas>(af, bf, outBuf, n);
-            else
-                Vdot1D<Complex, ComplexBlas>(af, bf, outBuf, n);
+                if (common == NPTypeCode.Single)
+                    Vdot1D<float, SingleBlas>(af, bf, outBuf, n);
+                else if (common == NPTypeCode.Double)
+                    Vdot1D<double, DoubleBlas>(af, bf, outBuf, n);
+                else
+                    Vdot1D<Complex, ComplexBlas>(af, bf, outBuf, n);
 
-            return true;
+                return true;
+            }
+            finally
+            {
+                // The flattened reads first: each is a view or a copy of the converted operand.
+                Release(af, ac);
+                Release(bf, bc);
+                Release(ac, a);
+                Release(bc, b);
+            }
         }
 
         private static void Vdot1D<T, TOps>(NDArray af, NDArray bf, NDArray outBuf, long n)
@@ -107,6 +134,10 @@ namespace NumSharp.Interop.OpenBLAS
         ///     dot per element of the broadcast of the operands' leading axes (NumPy's
         ///     <c>@TYPE@_vecdot</c>, <c>#DOT = dotc</c> for complex).
         /// </summary>
+        /// <param name="x1">The first operand.</param>
+        /// <param name="x2">The second operand.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
+        /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryVecdot(NDArray x1, NDArray x2, out NDArray result)
         {
             result = null;
@@ -117,14 +148,23 @@ namespace NumSharp.Interop.OpenBLAS
             if (!IsSupported(common))
                 return false;
 
-            var a = AsCommon(x1, common);
-            var b = AsCommon(x2, common);
+            NDArray a = null, b = null;
+            try
+            {
+                a = AsCommon(x1, common);
+                b = AsCommon(x2, common);
 
-            result = common == NPTypeCode.Single ? Vecdot<float, SingleBlas>(a, b, common)
-                : common == NPTypeCode.Double ? Vecdot<double, DoubleBlas>(a, b, common)
-                : Vecdot<Complex, ComplexBlas>(a, b, common);
+                result = common == NPTypeCode.Single ? Vecdot<float, SingleBlas>(a, b, common)
+                    : common == NPTypeCode.Double ? Vecdot<double, DoubleBlas>(a, b, common)
+                    : Vecdot<Complex, ComplexBlas>(a, b, common);
 
-            return result is not null;
+                return result is not null;
+            }
+            finally
+            {
+                Release(a, x1);
+                Release(b, x2);
+            }
         }
 
         private static NDArray Vecdot<T, TOps>(NDArray a, NDArray b, NPTypeCode common)
@@ -170,6 +210,10 @@ namespace NumSharp.Interop.OpenBLAS
         ///     (and <c>dm,dn &gt; 1</c>), otherwise the UNCONJUGATED dot per row. No conjugation — this
         ///     is the linear transform, not the inner product.
         /// </summary>
+        /// <param name="x1">The first operand.</param>
+        /// <param name="x2">The second operand.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
+        /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryMatvec(NDArray x1, NDArray x2, out NDArray result)
         {
             result = null;
@@ -180,14 +224,23 @@ namespace NumSharp.Interop.OpenBLAS
             if (!IsSupported(common))
                 return false;
 
-            var a = AsCommon(x1, common);
-            var b = AsCommon(x2, common);
+            NDArray a = null, b = null;
+            try
+            {
+                a = AsCommon(x1, common);
+                b = AsCommon(x2, common);
 
-            result = common == NPTypeCode.Single ? Matvec<float, SingleBlas>(a, b, common)
-                : common == NPTypeCode.Double ? Matvec<double, DoubleBlas>(a, b, common)
-                : Matvec<Complex, ComplexBlas>(a, b, common);
+                result = common == NPTypeCode.Single ? Matvec<float, SingleBlas>(a, b, common)
+                    : common == NPTypeCode.Double ? Matvec<double, DoubleBlas>(a, b, common)
+                    : Matvec<Complex, ComplexBlas>(a, b, common);
 
-            return result is not null;
+                return result is not null;
+            }
+            finally
+            {
+                Release(a, x1);
+                Release(b, x2);
+            }
         }
 
         private static NDArray Matvec<T, TOps>(NDArray a, NDArray b, NPTypeCode common)
@@ -247,6 +300,10 @@ namespace NumSharp.Interop.OpenBLAS
         ///     <c>CblasConjTrans</c> vector for COMPLEX (gemv cannot conjugate) and a plain <c>?gemv</c>
         ///     for REAL; otherwise the CONJUGATING dot per column.
         /// </summary>
+        /// <param name="x1">The first operand.</param>
+        /// <param name="x2">The second operand.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
+        /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryVecmat(NDArray x1, NDArray x2, out NDArray result)
         {
             result = null;
@@ -257,14 +314,23 @@ namespace NumSharp.Interop.OpenBLAS
             if (!IsSupported(common))
                 return false;
 
-            var a = AsCommon(x1, common);
-            var b = AsCommon(x2, common);
+            NDArray a = null, b = null;
+            try
+            {
+                a = AsCommon(x1, common);
+                b = AsCommon(x2, common);
 
-            result = common == NPTypeCode.Single ? Vecmat<float, SingleBlas>(a, b, common)
-                : common == NPTypeCode.Double ? Vecmat<double, DoubleBlas>(a, b, common)
-                : Vecmat<Complex, ComplexBlas>(a, b, common);
+                result = common == NPTypeCode.Single ? Vecmat<float, SingleBlas>(a, b, common)
+                    : common == NPTypeCode.Double ? Vecmat<double, DoubleBlas>(a, b, common)
+                    : Vecmat<Complex, ComplexBlas>(a, b, common);
 
-            return result is not null;
+                return result is not null;
+            }
+            finally
+            {
+                Release(a, x1);
+                Release(b, x2);
+            }
         }
 
         private static NDArray Vecmat<T, TOps>(NDArray a, NDArray b, NPTypeCode common)

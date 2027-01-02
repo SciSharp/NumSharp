@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 using NumSharp.Utilities.Maths;
@@ -64,11 +65,7 @@ namespace NumSharp.Backends
             if (blas != null && blas.TryMatMul2D(left, right, result))
                 return result;
 
-            // Stride-aware SIMD path for same-type float / double.
-            if (TryMatMulSimd(left, right, result, M, K, N))
-                return result;
-
-            // Stride-native generic kernel for everything else (no copies).
+            // Share the same dtype and SIMD dispatch as each matrix of a batch.
             MatMulStridedGeneric(left, right, result, M, K, N);
 
             return result;
@@ -81,44 +78,22 @@ namespace NumSharp.Backends
         /// sliced views take the fast path without materializing copies.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static unsafe bool TryMatMulSimd(NDArray left, NDArray right, NDArray result, long M, long K, long N)
+        private static unsafe void MatMulSimd(NPTypeCode typeCode, void* left, void* right, void* result,
+            long aStride0, long aStride1, long bStride0, long bStride1, long M, long N, long K)
         {
-            if (!DirectILKernelGenerator.Enabled)
-                return false;
-
-            // C is written as row-major contiguous; the inputs can have
-            // arbitrary strides (packers absorb them).
-            if (!result.Shape.IsContiguous)
-                return false;
-
-            var typeCode = result.typecode;
-            if (left.typecode != typeCode || right.typecode != typeCode)
-                return false;
-
-            var lShape = left.Shape;
-            var rShape = right.Shape;
-            long aStride0 = lShape.strides[0];
-            long aStride1 = lShape.strides[1];
-            long bStride0 = rShape.strides[0];
-            long bStride1 = rShape.strides[1];
-
             // gemv: matrix @ column-vector (N == 1) with the contraction axis contiguous in
             // both operands (A's rows and x). The general GEMM degenerates here — a length-1
             // inner loop plus pointless packing — so route to a dedicated SIMD dot-per-row
-            // kernel (~6-7x). Non-contiguous K (e.g. a transposed A) falls through to the
-            // stride-aware GEMM below. Byte-identical to the general path for the small K the
+            // kernel (~6-7x). A contiguous column instead permits SIMD across output rows.
+            // Byte-identical to the general path for the small K the
             // matmul oracle pins (both are a sequential scalar dot there).
             if (N == 1 && aStride1 == 1 && bStride0 == 1)
             {
                 var gemv = DirectILKernelGenerator.GetGemvKernel(typeCode);
                 if (gemv != null)
                 {
-                    int es = result.dtypesize;
-                    void* aBase = (byte*)left.Address + lShape.offset * es;
-                    void* xBase = (byte*)right.Address + rShape.offset * es;
-                    void* yBase = (byte*)result.Address + result.Shape.offset * es;
-                    gemv(aBase, aStride0, xBase, yBase, M, K);
-                    return true;
+                    gemv(left, aStride0, right, result, M, K);
+                    return;
                 }
             }
 
@@ -126,24 +101,30 @@ namespace NumSharp.Backends
             {
                 case NPTypeCode.Single:
                 {
-                    float* a = (float*)left.Address   + lShape.offset;
-                    float* b = (float*)right.Address  + rShape.offset;
-                    float* c = (float*)result.Address + result.Shape.offset;
+                    float* a = (float*)left;
+                    float* b = (float*)right;
+                    float* c = (float*)result;
+                    if (N == 1 && aStride0 == 1 &&
+                        Vector256.IsHardwareAccelerated && SimdMatMul.TryColumnGemv(a, aStride1, b, bStride0, c, M, K))
+                        return;
                     SimdMatMul.MatMulFloat(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
-                    return true;
+                    return;
                 }
 
                 case NPTypeCode.Double:
                 {
-                    double* a = (double*)left.Address   + lShape.offset;
-                    double* b = (double*)right.Address  + rShape.offset;
-                    double* c = (double*)result.Address + result.Shape.offset;
+                    double* a = (double*)left;
+                    double* b = (double*)right;
+                    double* c = (double*)result;
+                    if (N == 1 && aStride0 == 1 &&
+                        Vector256.IsHardwareAccelerated && SimdMatMul.TryColumnGemv(a, aStride1, b, bStride0, c, M, K))
+                        return;
                     SimdMatMul.MatMulDouble(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
-                    return true;
+                    return;
                 }
 
                 default:
-                    return false;
+                    throw new NotSupportedException($"SIMD matmul does not support {typeCode}.");
             }
         }
 

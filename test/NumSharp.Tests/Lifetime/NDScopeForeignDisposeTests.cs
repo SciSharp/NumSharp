@@ -138,16 +138,16 @@ namespace NumSharp.Tests.Lifetime
             NDArray later = null;
             opener.Run(() =>
             {
-                // The array FIRST: reading NDScope.Current would itself pop the refused scope, and then Track's own
+                // The array FIRST: reading CoreTestAccess.CurrentScope would itself pop the refused scope, and then Track's own
                 // skip - the path every construction takes - would go untested.
                 later = np.arange(3);
                 Assert.AreSame(outer, later.TrackingScope, "a later array is tracked by the live scope below the refused one");
-                Assert.AreSame(outer, NDScope.Current, "the refused inner scope is skipped: the outer one is current again");
+                Assert.AreSame(outer, CoreTestAccess.CurrentScope, "the refused inner scope is skipped: the outer one is current again");
                 outer.Dispose();
             });
             Assert.IsTrue(later.IsDisposed, "the live scope still reclaims what it tracked");
 
-            opener.Run(() => Assert.IsNull(NDScope.Current, "nothing is left open on the opening thread"));
+            opener.Run(() => Assert.IsNull(CoreTestAccess.CurrentScope, "nothing is left open on the opening thread"));
         }
 
         /// <summary>

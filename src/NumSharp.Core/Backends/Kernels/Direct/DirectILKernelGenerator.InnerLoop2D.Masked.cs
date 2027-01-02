@@ -68,13 +68,13 @@ namespace NumSharp.Backends.Kernels
         /// routes carry that key; it is unique per (op, dtypes)). Separate from the unmasked cache:
         /// the same key names a kernel with one more operand and a different loop structure.
         /// </summary>
-        internal static readonly ConcurrentDictionary<string, ND2DElementwiseKernel> _innerLoop2DMaskedCache = new();
+        private static readonly ConcurrentDictionary<string, ND2DElementwiseKernel> _innerLoop2DMaskedCache = new();
 
         /// <summary>
         /// Packed-key front cache for the masked 2-D block kernels — the production ufunc routes
         /// identify their kernel by <see cref="InnerLoopKernelKey"/>, so a hit builds no string.
         /// </summary>
-        internal static readonly ConcurrentDictionary<InnerLoopKernelKey, ND2DElementwiseKernel> _innerLoop2DMaskedKeyCache = new();
+        private static readonly ConcurrentDictionary<InnerLoopKernelKey, ND2DElementwiseKernel> _innerLoop2DMaskedKeyCache = new();
 
         /// <summary>
         /// Serve the masked 2-D block kernel for <paramref name="cacheKey"/> (the data operand

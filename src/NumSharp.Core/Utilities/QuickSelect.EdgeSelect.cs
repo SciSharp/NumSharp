@@ -46,7 +46,7 @@ namespace NumSharp.Utilities
         ///     for tuning, and <c>0</c> turns the path off (every line then takes the quickselect, as before the path
         ///     existed). Read once, at the type's first use.
         /// </summary>
-        internal static readonly int EdgeSelectMaxCount =
+        private static readonly int EdgeSelectMaxCount =
             int.TryParse(Environment.GetEnvironmentVariable("NS_EDGE_SELECT_MAX"), out int t) && t >= 0
                 ? Math.Min(t, EdgeSelectCapacity)
                 : EdgeSelectCapacity;
@@ -94,7 +94,7 @@ namespace NumSharp.Utilities
         ///     m = 64 1.6× at 4,096 but 0.95× at 2,048, which the m² term keeps out.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool IsEdgeSelect<T>(long n, long kth, out bool top, out int m) where T : unmanaged, IComparable<T>
+        private static bool IsEdgeSelect<T>(long n, long kth, out bool top, out int m) where T : unmanaged, IComparable<T>
         {
             top = false;
             m = 0;
@@ -368,7 +368,7 @@ namespace NumSharp.Utilities
             for (int k = 0; k <= m; k++)
             {
                 long stop = k < m ? holes[k] : n;
-                EdgeFillIota(outLine, outStride, at, next, stop - next);
+                FillIota(outLine, outStride, at, next, stop - next);
                 at += stop - next;
                 next = stop + 1;
             }
@@ -397,7 +397,7 @@ namespace NumSharp.Utilities
         /// <param name="count">How many values; zero writes nothing.</param>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static unsafe void EdgeFillIota(byte* outLine, long outStride, long at, long first, long count)
+        internal static unsafe void FillIota(byte* outLine, long outStride, long at, long first, long count)
         {
             long k = 0;
             if (outStride == sizeof(long) && Vector.IsHardwareAccelerated && count >= 2L * Vector<long>.Count)

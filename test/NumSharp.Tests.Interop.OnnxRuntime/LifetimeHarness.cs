@@ -187,16 +187,45 @@ namespace NumSharp.Tests
         /// <exception cref="InvalidOperationException">The ARC fields were renamed (the harness must follow).</exception>
         internal static long RefCount(IArraySlice slice)
         {
-            object block = slice.GetType().GetField("MemoryBlock")?.GetValue(slice)
-                ?? throw new InvalidOperationException("ArraySlice<T>.MemoryBlock not found");
-            object disposer = block.GetType().GetField("_disposer", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(block)
-                ?? throw new InvalidOperationException("UnmanagedMemoryBlock<T>._disposer not found");
-            FieldInfo count = disposer.GetType().GetField("_refCount", BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new InvalidOperationException("Disposer._refCount not found");
-            return (long)count.GetValue(disposer);
+            object disposer = DisposerOf(slice);
+            // The count is the base disposer's: a block that owns its memory has a subclass of it, whose own type does not list
+            // a base's private fields.
+            for (Type type = disposer.GetType(); type is not null; type = type.BaseType)
+                if (type.GetField("_refCount", BindingFlags.Instance | BindingFlags.NonPublic) is { } count)
+                    return (long)count.GetValue(disposer);
+            throw new InvalidOperationException("Disposer._refCount not found");
         }
 
-        /// <summary>The memory block's disposer behind <paramref name="slice"/> — a finalizable participant of its own.</summary>
+        /// <summary>
+        ///     How many of a scenario's objects are arrays that count on the block behind <paramref name="alias"/>. An array has no
+        ///     finalizer, so each of them leaves its reference behind when it is collected: this is the count that must be left
+        ///     once every bridge object gave its own reference back.
+        /// </summary>
+        /// <param name="alias">The buffer.</param>
+        /// <param name="participants">The scenario's objects.</param>
+        /// <returns>The number of undisposed arrays whose reference is counted there. An owning import over the same address is not
+        ///     one of them: it counts on a block of its own.</returns>
+        /// <exception cref="InvalidOperationException">The ARC fields were renamed (the harness must follow).</exception>
+        internal static int ArraysOver(IArraySlice alias, object[] participants)
+        {
+            int arrays = 0;
+            foreach (object o in participants)
+            {
+                if (o is not NDArray { IsDisposed: false } a)
+                    continue;
+                // Where the array's slice counts is what a reference taken through it raises.
+                long before = RefCount(alias);
+                if (!a.Storage.InternalArray.TryAddRef())
+                    continue;
+                if (RefCount(alias) == before + 1)
+                    arrays++;
+                a.Storage.InternalArray.Release();
+            }
+            return arrays;
+        }
+
+        /// <summary>The memory block's disposer behind <paramref name="slice"/> — a finalizable participant of its own when the
+        ///     block owns its memory.</summary>
         /// <param name="slice">A storage slice (an <c>ArraySlice&lt;T&gt;</c>).</param>
         /// <returns>The disposer object.</returns>
         /// <exception cref="InvalidOperationException">The fields were renamed (the harness must follow).</exception>

@@ -110,6 +110,8 @@ namespace NumSharp.Backends.Kernels
         /// <param name="dtype">The loop dtype; <see cref="CanEmitClipInnerVector"/> must hold.</param>
         /// <param name="mode">Which bounds are present; <c>null</c> for the identity.</param>
         /// <param name="constSelect">True for NumPy's const fast path (float32/float64, two bounds).</param>
+        /// <param name="boundsMayBeNaN">False when the caller knows both bounds are numbers (literals): the const path then
+        /// needs no test for them. Ignored by the other bodies.</param>
         /// <exception cref="ArgumentException"><paramref name="constSelect"/> is requested for a
         /// dtype or mode NumPy never runs the const path for.</exception>
         /// <remarks>
@@ -123,7 +125,8 @@ namespace NumSharp.Backends.Kernels
         /// compares hold, then <c>hi</c> where hi is NaN, then <c>lo</c> where lo is NaN. Both forms
         /// give the same lanes.
         /// </remarks>
-        internal static void EmitClipInnerVector(ILGenerator il, NPTypeCode dtype, ClipMode? mode, bool constSelect)
+        internal static void EmitClipInnerVector(ILGenerator il, NPTypeCode dtype, ClipMode? mode, bool constSelect,
+            bool boundsMayBeNaN = true)
         {
             if (mode is null)
                 return;   // identity
@@ -151,6 +154,8 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldloc, vHi);
                 il.Emit(OpCodes.Ldloc, vX);
                 il.EmitCall(OpCodes.Call, orderedMin, null);
+                if (!boundsMayBeNaN)
+                    return;
                 il.Emit(OpCodes.Stloc, vX);
 
                 // The NaN-bound rule as ONE blend: ok = (lo == lo) & (hi == hi) marks the lanes with no
@@ -205,6 +210,8 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldloc, vHi);
                 il.Emit(OpCodes.Ldloc, vX);
                 il.EmitCall(OpCodes.Call, VectorMethodCache.ConditionalSelect(VectorBits, clrType), null);
+                if (!boundsMayBeNaN)
+                    return;
                 il.Emit(OpCodes.Stloc, vX);
 
                 // x = hi == hi ? x : hi   (a NaN upper bound fills its lanes with itself)
@@ -271,7 +278,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="hi">The upper bound of this element's inner-loop call.</param>
         /// <returns>The clipped element; a tie with a bound keeps the element (its signed zero).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float FloatClipConst(float x, float lo, float hi)
+        private static float FloatClipConst(float x, float lo, float hi)
         {
             if (float.IsNaN(lo)) return lo;
             if (float.IsNaN(hi)) return hi;
@@ -286,7 +293,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="hi">The upper bound of this element's inner-loop call.</param>
         /// <returns>The clipped element; a tie with a bound keeps the element (its signed zero).</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static double DoubleClipConst(double x, double lo, double hi)
+        private static double DoubleClipConst(double x, double lo, double hi)
         {
             if (double.IsNaN(lo)) return lo;
             if (double.IsNaN(hi)) return hi;

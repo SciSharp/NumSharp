@@ -21,7 +21,8 @@ namespace NumSharp.Backends
         ///     <see cref="ReduceArgMax"/> / <see cref="ReduceArgMin"/> end with it, so np.argmax / np.argmin and
         ///     np.nanargmax / np.nanargmin (whose members call them) write their out= this way.
         /// </summary>
-        /// <param name="result">The int64 indices.</param>
+        /// <param name="result">The int64 indices, an array of the caller's own. With an out it is released here: np.evaluate calls
+        ///     the engine without the scope of np.argmax, which would release it.</param>
         /// <param name="out">The out array, or null.</param>
         /// <param name="name"><c>argmax</c> or <c>argmin</c> (the nan forms leak the plain name, as NumPy does).</param>
         /// <returns><paramref name="result"/> without an out; otherwise <paramref name="out"/>, the indices written.</returns>
@@ -32,9 +33,13 @@ namespace NumSharp.Backends
             if (@out is null)
                 return result;
 
-            ValidateArgOut(@out, result.Shape.dimensions, name);
-            // np.copyto(out, result, casting='unsafe'): the array object's assignment at that level.
-            UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING);
+            using (result)
+            {
+                ValidateArgOut(@out, result.Shape.dimensions, name);
+                // np.copyto(out, result, casting='unsafe'): the array object's assignment at that level.
+                UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING);
+            }
+
             return @out;
         }
 
@@ -55,11 +60,7 @@ namespace NumSharp.Backends
         /// </remarks>
         private static void ValidateArgOut(NDArray @out, long[] dims, string name)
         {
-            if (@out.ndim != dims.Length)
-                throw new ValueError($"output array does not match result of np.{name}.");
-            for (int d = 0; d < dims.Length; d++)
-                if (@out.Shape.dimensions[d] != dims[d])
-                    throw new ValueError($"output array does not match result of np.{name}.");
+            ValidateArgOutShape(@out, dims, name);
 
             switch (@out.typecode)
             {
@@ -78,6 +79,25 @@ namespace NumSharp.Backends
                         $"Cannot cast {(@out.ndim == 0 ? "scalar" : "array data")} from {@out.dtype.ToString(true)} to " +
                         "dtype('int64') according to the rule 'safe'");
             }
+        }
+
+        /// <summary>
+        ///     The first of <see cref="ValidateArgOut"/>'s checks alone: the out must have the result's shape exactly, or
+        ///     NumPy's <c>output array does not match result of np.argmax.</c>.
+        /// </summary>
+        /// <param name="out">The out array.</param>
+        /// <param name="dims">The result's dimensions.</param>
+        /// <param name="name"><c>argmax</c> or <c>argmin</c> (the nan forms leak the plain name, as NumPy does).</param>
+        /// <exception cref="ValueError">The shape differs from the result's.</exception>
+        /// <remarks>np.evaluate's index reductions run it on its own: their out= dtype rule is the evaluate keyword's
+        ///     (<c>casting=</c>), not argmax's safe cast to intp.</remarks>
+        private static void ValidateArgOutShape(NDArray @out, long[] dims, string name)
+        {
+            if (@out.ndim != dims.Length)
+                throw new ValueError($"output array does not match result of np.{name}.");
+            for (int d = 0; d < dims.Length; d++)
+                if (@out.Shape.dimensions[d] != dims[d])
+                    throw new ValueError($"output array does not match result of np.{name}.");
         }
 
         /// <summary>

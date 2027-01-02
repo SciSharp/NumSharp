@@ -49,6 +49,12 @@ numerics exist WITHOUT a backend depends on what a portable managed algorithm co
 
 ## NumPy behaviours to keep
 
+- A product's result is memory nobody cleared, in the 2-D route and over a stack (`BatchedMatmul`): every kernel and every
+  BLAS call (beta = 0) writes each element. Only a product over an inner dimension of 0, which nobody computes, is
+  allocated as zeros. Zeroing cost a stack of small matrices up to a tenth of its products. Folding a stack into one
+  larger `gemm` is no way to speed it up: scipy-openblas' kernels for small matrices are faster than the packed ones
+  (16 products of (32, 64) by (64, 64): 30 us, one of (512, 64): 47 us), and which kernel ran shows in the bits. Gate:
+  `LinearAlgebra/np.matmul.StackMemory.Test.cs`.
 - `np.inner` reports `b`'s shape already transposed: it is `matrixproduct(a, swapaxes(b,-1,-2))`, so
   `np.inner(ones((2,3)), ones((3,2)))` raises "shapes (2,3) and (2,3) not aligned".
 - `np.vdot`'s length mismatch is a RESHAPE error, and its own length check is dead code: `array_vdot` flattens both
@@ -110,6 +116,9 @@ numerics exist WITHOUT a backend depends on what a portable managed algorithm co
   through `Shape.ToPythonTuple()` (`ToString()` renders for humans).
 - `np.stack` expands each operand as given (three 0-d arrays stack to `(3,)`, gate `Creation/np.stack.Test.cs`);
   `linalg.cross` builds its result with `expand_dims` + `concatenate`, which gives the same answer.
+- `np.cross` over rows is one kernel (`Kernels/CrossProduct.cs`) for NumPy's `multiply` and `subtract` calls, so each product is
+  np.multiply's: rounded to the result dtype before the subtraction, and fused for complex128. A result that is not finite goes
+  back to the calls themselves, which decide its NaN.
 - Type-only divergences (texts identical): reshape/alignment errors raise `IncorrectShapeException` where NumPy raises
   `ValueError`; `AxisError` derives from `ArgumentOutOfRangeException` with `paramName: "axis"`, so .NET appends
   `(Parameter 'axis')` to `.Message` (assert axis texts with wildcards).
@@ -129,12 +138,17 @@ parser).
   contraction to a `matmul` (plus a single-operand einsum for diagonals, sums and transposes first), or to a broadcast
   `multiply` when nothing is contracted. With `NumSharp.Interop.OpenBLAS` the float32/float64/complex128 contractions are
   byte-identical to NumPy's `einsum(..., optimize=True)`. NumPy's default `einsum` (`optimize=False`) is its own C
-  `sum_of_products` loop and not BLAS-identical even inside NumPy, so a float comparison with a plain NumPy einsum call is
-  a ≤ 3-ULP comparison. There is no `TryEinsum` seam: N operands fold left to right in `TensorEngine.Einsum`, each step
+  `sum_of_products` loop and not BLAS-identical even inside NumPy, so a float comparison of a contraction with a plain NumPy
+  einsum call is a ≤ 3-ULP comparison. There is no `TryEinsum` seam: N operands fold left to right in `TensorEngine.Einsum`, each step
   through `PairwiseContract`. Kept by decision (the owner, 2026-11-12, "Keep the BLAS route", the OptunaSharp brief's
   item 3): a bit-exact default would port `c_einsum` and give up BLAS there (NumPy's own default takes 29.7 ms for
   `'ij,jk->ik'` over 500 x 500, 2.0 ms with `optimize=True`); `LinearAlgebra/EinsumContractionOrder.Test.cs` is the
   `[Misaligned]` record (NSGA-III's `"ni,pi,p,pm->npm"`: within 2 ULP, 19 of 60 elements bit-identical on this host).
+- WHERE NOTHING IS SUMMED the default is c_einsum's loop bit for bit (`PureMultiplication`, `oneLoop`): `out += a * b * c` over zeros,
+  so a product of `-0.0` is `+0.0`, complex numbers are multiplied with the plain formula (`NDComplexMath.TextbookMultiply`), and three
+  or more float16 operands in float32. One operand into `out=` is added to zeros too, whatever `optimize=` says. With `optimize=` it
+  is `np.multiply`. The zero is added in place to a small result (`AddZeroInPlace`, which `NDMatrix *` shares) and in one fused pass
+  to a large one.
 - Values: integer and boolean contractions are byte-exact everywhere; product-shaped cases (matmul, batched matmul,
   matvec, `ij,kj->ik`, tensor contractions, inner/outer/kron) equal `np.matmul`/`np.multiply` bit for bit. A pure float
   summation outside a product (`ij->i`, a diagonal then a sum, the accumulation across three or more float operands) can

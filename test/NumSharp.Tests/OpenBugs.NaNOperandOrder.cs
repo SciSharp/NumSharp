@@ -90,8 +90,7 @@ namespace NumSharp.Tests
         ///     <c>op(out[i-1], in[i])</c>, so the float32 / float64 rule of the elementwise loops (the second operand's
         ///     NaN) gives the new element's NaN. complex128 is MSVC's scalar complex loop: cumsum keeps the
         ///     accumulator's REAL NaN and the new element's IMAGINARY NaN; cumprod puts the new element's real NaN in
-        ///     both parts. Output 0 is a COPY of input 0 in NumPy; NumSharp's complex cumprod multiplies it by the
-        ///     identity instead, so even output 0 loses its imaginary payload (<c>…01:…01</c> for <c>…01:…101</c>).
+        ///     both parts. Output 0 is a copy of input 0, including each component's own payload.
         ///     </para>
         ///     <para>
         ///     Root cause: the scan kernels (<c>DirectILKernelGenerator.Scan.cs</c>) fold <c>acc op x</c> and the

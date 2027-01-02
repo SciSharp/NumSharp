@@ -30,11 +30,14 @@ namespace NumSharp
         /// <remarks>
         ///     https://numpy.org/doc/stable/reference/generated/numpy.cumulative_prod.html
         ///     <para>NumPy's signature <c>cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=False)</c>;
-        ///     the body is NumPy's <c>_cumulative_func</c>, shared with <see cref="cumulative_sum"/>
-        ///     (<see cref="CumulativeFunc"/>, in np.cumulative_sum.cs).</para>
+        ///     the body is NumPy's <c>_cumulative_func</c>, the engine's (<see cref="TensorEngine.CumulativeProd"/>), shared
+        ///     with <see cref="cumulative_sum"/>.</para>
         /// </remarks>
         public static NDArray cumulative_prod(NDArray x, int? axis = null, DType dtype = null, NDArray @out = null,
             bool include_initial = false)
-            => CumulativeFunc(x, add: false, axis, dtype, @out, include_initial);
+        {
+            if (x is null) throw new System.ArgumentNullException(nameof(x));
+            return x.TensorEngine.CumulativeProd(x, axis, dtype, @out, include_initial);
+        }
     }
 }

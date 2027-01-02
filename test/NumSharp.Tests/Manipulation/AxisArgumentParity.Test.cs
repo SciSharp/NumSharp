@@ -439,17 +439,17 @@ namespace NumSharp.Tests.Manipulation
             Expect<AxisError>(() => np.evaluate(NDExpr.Sum(s, 1)), "axis 1 is out of bounds for array of dimension 0");
             Expect<AxisError>(() => np.evaluate(NDExpr.Mean(s, 0)), "axis 0 is out of bounds for array of dimension 0");
             Expect<AxisError>(() => np.evaluate(NDExpr.Var(s, axis: -1)), "axis -1 is out of bounds for array of dimension 0");
-            Expect<AxisError>(() => np.evaluate(NDExpr.Average((NDExpr)A, (NDExpr)A, 2)),
+            Expect<AxisError>(() => np.evaluate(NDExpr.Average((NDExpr)A, 2, (NDExpr)A)),
                 "axis: axis 2 is out of bounds for array of dimension 2");
-            Expect<AxisError>(() => np.evaluate(NDExpr.Average(s, s, 0)),
+            Expect<AxisError>(() => np.evaluate(NDExpr.Average(s, 0, s)),
                 "axis: axis 0 is out of bounds for array of dimension 0");
             // A strided operand passes the streamed route's axis check; an EMPTY one skips the stream, so the materialized
             // route checks the axis itself: the same prefix either way.
             var strided = np.arange(1.0, 13.0).reshape(2, 6)[":, ::2"];
-            Expect<AxisError>(() => np.evaluate(NDExpr.Average((NDExpr)strided, (NDExpr)strided, 5)),
+            Expect<AxisError>(() => np.evaluate(NDExpr.Average((NDExpr)strided, 5, (NDExpr)strided)),
                 "axis: axis 5 is out of bounds for array of dimension 2");
             var empty = np.zeros(new Shape(0, 3));
-            Expect<AxisError>(() => np.evaluate(NDExpr.Average((NDExpr)empty * 1.0, (NDExpr)empty * 1.0, -3)),
+            Expect<AxisError>(() => np.evaluate(NDExpr.Average((NDExpr)empty * 1.0, -3, (NDExpr)empty * 1.0)),
                 "axis: axis -3 is out of bounds for array of dimension 2");
             // The child's rank is its BROADCAST rank: a 0-d leaf beside a 2-D one leaves axis 0 a real axis.
             np.evaluate(NDExpr.Sum((NDExpr)np.array(2.0) * (NDExpr)A, 0)).shape.Should().Equal(3L);

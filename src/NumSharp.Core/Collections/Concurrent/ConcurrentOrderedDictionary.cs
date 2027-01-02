@@ -33,7 +33,7 @@ namespace NumSharp.Collections;
 ///         value and the entry's current insertion-order position — stored <b>inline in the hash-table node</b>,
 ///         so a key lookup costs exactly one node visit, the same memory walk as the plain concurrent dictionary
 ///         (an earlier design interposed a separate heap <c>Entry</c> object and paid a second dependent cache
-///         miss per lookup; see ConcurrentOrderedDictionary.TODO.md, Gap B1). The list path is a pair of contiguous
+///         miss per lookup; see docs/stale-docs/ConcurrentOrderedDictionary.TODO.md, Gap B1). The list path is a pair of contiguous
 ///         arrays (values and keys, in order); enumeration, <see cref="ToArray" />, <see cref="this[int]" /> and
 ///         <see cref="CopyTo" /> scan them directly, which is what keeps them close to <see cref="List{T}" />.
 ///         A write updates both representations, so both paths observe the same value.
@@ -103,7 +103,7 @@ namespace NumSharp.Collections;
 ///         always needed, done before instead of after). Two out-of-memory-only gaps remain, both on the add paths:
 ///         the vendored key map grows its table AFTER inserting a key, and <see cref="AddRange" /> allocates its
 ///         published holder in its <c>finally</c> — an out-of-memory raised by either can leave the key just added
-///         resolving without enumerating (ConcurrentOrderedDictionary.TODO.md, thread-safety contract).
+///         resolving without enumerating (docs/stale-docs/ConcurrentOrderedDictionary.TODO.md, thread-safety contract).
 ///     </para>
 /// </remarks>
 /// <typeparam name="TKey">The non-null key type; uniqueness and lookups use the configured comparer.</typeparam>
@@ -1673,7 +1673,7 @@ public sealed class ConcurrentOrderedDictionary<TKey, TValue> : IReadOnlyList<TV
         // removed key enumerated without resolving, and keys already re-indexed reported positions the
         // never-published store did not have. Same lookup count (one per shifted key); the price is this handle array
         // and a second pass over the nodes — measured ~1.7x the one-pass re-index when the table is cache-resident,
-        // ~2.5x at 100K entries (see ConcurrentOrderedDictionary.TODO.md, Gap B3).
+        // ~2.5x at 100K entries (see docs/stale-docs/ConcurrentOrderedDictionary.TODO.md, Gap B3).
         var shiftedNodes = new ConcurrentDictionary<TKey, ValueIndex>.NodeHandle[n - idx - 1];
         for (int j = 0; j < shiftedNodes.Length; j++)
         {

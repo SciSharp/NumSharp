@@ -1,15 +1,21 @@
 using System;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
 // DirectILKernelGenerator.Repeat — IL-generated kernels for np.repeat
 // =============================================================================
 //
-// Single entry point for every np.repeat dispatch. Callers compute the geometry
+// Poolable constant counts can use TryRepeatTwice or TryRepeatShortRuns.
+// For the remaining cases callers compute the geometry
 // (n_outer, n, chunkBytes, counts) and hand raw pointers to a cached kernel
 // generated for that chunk size. The kernel emits the canonical NumPy 3-loop
 // (mirrors `npy_fastrepeat_impl` in numpy/_core/src/multiarray/item_selection.c):
@@ -37,9 +43,8 @@ using System.Runtime.Intrinsics;
 //                For r ≥ lanes (typical bulk repeats) this dispatches one wide
 //                store per `lanes` k-iterations instead of `lanes` scalar stores.
 //   16:          Vector128<byte> preload + Vector128.Store in the k-loop.
-//                If VectorBits ≥ 256 we additionally pack two copies of the
-//                16-byte slab into a Vector256 via Create(v128, v128) and emit a
-//                wider SIMD body that writes 2 copies per iter.
+//                Pack two copies into a Vector256 and, for Vector512, duplicate
+//                that pair to fill both 256-bit halves.
 //   anything else: cpblk with the size baked in as a constant so the JIT
 //                specializes the memcpy (.NET 7+ optimizes constant-size cpblk).
 //
@@ -52,6 +57,199 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
+        // 16 MiB of output. The measured 8–30 MiB inputs benefited from avoiding
+        // destination cache-line reads. Keep small results cached for their consumer.
+        private const long RepeatStreamingMinBytes = 16L << 20;
+
+        /// <summary>
+        /// Duplicate complete chunks in a C-contiguous stream. With a uniform count, the
+        /// outer and axis loops of npy_fastrepeat_impl collapse to one sequential pass.
+        /// Raw bytes keep noncanonical booleans, signed zeros, NaN payloads and decimal scales.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool TryRepeatTwice(byte* src, byte* dst, long bytes, int chunkBytes)
+        {
+            if (bytes < 16 || !Vector128.IsHardwareAccelerated)
+                return false;
+
+            // Stream only complete, aligned cache lines. No overlapping tail or
+            // ordinary store may touch a line being written non-temporally.
+            bool stream = Avx2.IsSupported && bytes >= RepeatStreamingMinBytes / 2 &&
+                          (bytes & 31) == 0 && ((nuint)dst & 63) == 0;
+            if (chunkBytes == 16)
+            {
+                if (stream)
+                {
+                    for (long i = 0; i < bytes; i += 16)
+                        Avx2.BroadcastVector128ToVector256(src + i).StoreAlignedNonTemporal(dst + 2 * i);
+                    Sse.StoreFence();
+                    return true;
+                }
+                for (long i = 0; i < bytes; i += 16)
+                {
+                    var value = Vector128.Load(src + i);
+                    if (Vector256.IsHardwareAccelerated)
+                        Vector256.Create(value, value).Store(dst + 2 * i);
+                    else
+                    {
+                        value.Store(dst + 2 * i);
+                        value.Store(dst + 2 * i + 16);
+                    }
+                }
+                return true;
+            }
+
+            if (!Ssse3.IsSupported && !AdvSimd.Arm64.IsSupported)
+                return false;
+
+            // The low half duplicates chunks from bytes 0..7. The high half does the
+            // same for bytes 8..15. AVX2 shuffles each 128-bit lane independently.
+            Vector128<byte> low;
+            switch (chunkBytes)
+            {
+                case 1: low = Vector128.Create((byte)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7); break;
+                case 2: low = Vector128.Create((byte)0, 1, 0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7); break;
+                case 4: low = Vector128.Create((byte)0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7); break;
+                case 8: low = Vector128.Create((byte)0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7); break;
+                default: return false;
+            }
+
+            var high = low + Vector128.Create((byte)8);
+            // Every supported chunk divides 16. The last full vector may rewrite a
+            // few identical chunks, but neither its load nor its stores cross the end.
+            long last = bytes - 16;
+            if (Avx2.IsSupported)
+            {
+                var mask = Vector256.Create(low, high);
+                if (stream)
+                {
+                    for (long i = 0; i < bytes; i += 16)
+                    {
+                        var pair = Avx2.BroadcastVector128ToVector256(src + i);
+                        Avx2.Shuffle(pair, mask).StoreAlignedNonTemporal(dst + 2 * i);
+                    }
+                    Sse.StoreFence();
+                    return true;
+                }
+                for (long i = 0; i < last; i += 16)
+                    RepeatTwo256(src + i, dst + 2 * i, mask);
+                RepeatTwo256(src + last, dst + 2 * last, mask);
+            }
+            else
+            {
+                for (long i = 0; i < last; i += 16)
+                    RepeatTwo128(src + i, dst + 2 * i, low, high);
+                RepeatTwo128(src + last, dst + 2 * last, low, high);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatTwo256(byte* src, byte* dst, Vector256<byte> mask)
+            => Avx2.Shuffle(Avx2.BroadcastVector128ToVector256(src), mask).Store(dst);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatTwo128(byte* src, byte* dst, Vector128<byte> low, Vector128<byte> high)
+        {
+            var value = Vector128.Load(src);
+            if (Ssse3.IsSupported)
+            {
+                Ssse3.Shuffle(value, low).Store(dst);
+                Ssse3.Shuffle(value, high).Store(dst + 16);
+            }
+            else
+            {
+                AdvSimd.Arm64.VectorTableLookup(value, low).Store(dst);
+                AdvSimd.Arm64.VectorTableLookup(value, high).Store(dst + 16);
+            }
+        }
+
+        /// <summary>
+        /// Repeats each chunk of a C-contiguous stream a few times: 16 input bytes become <paramref name="count"/> vectors at once.
+        /// </summary>
+        /// <param name="src">The first chunk.</param>
+        /// <param name="dst">Receives <paramref name="bytes"/> * <paramref name="count"/> bytes, and not one more.</param>
+        /// <param name="bytes">The bytes of the chunks, a multiple of <paramref name="width"/>.</param>
+        /// <param name="width">A chunk's bytes.</param>
+        /// <param name="count">How often each is repeated.</param>
+        /// <returns>False, with nothing written, without AVX2, for fewer than 16 bytes, for chunks of another width than 1, 2, 4 or 8, and
+        /// for runs shorter than 3 chunks or as long as a vector: the generated kernel stores those a vector per chunk.</returns>
+        // Below a full AVX2 vector per repeated chunk the generated kernel copies one
+        // chunk per iteration. Each byte in a shuffle mask selects the corresponding byte
+        // in the original chunk.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool TryRepeatShortRuns(byte* src, byte* dst, long bytes, int width, long count)
+        {
+            if (!Avx2.IsSupported || bytes < 16 || width is not (1 or 2 or 4 or 8) ||
+                count < 3 || count > 31 / width)
+                return false;
+
+            int run = (int)count;
+            int step = run * 16;
+            byte* mask = RepeatMask(width, run);
+
+            long last = bytes - 16;
+            if (run == 3)
+            {
+                var first = Vector256.Load(mask);
+                var tail = Vector128.Load(mask + 32);
+                for (long i = 0; i < last; i += 16)
+                    RepeatThree(src + i, dst + 3 * i, first, tail);
+                RepeatThree(src + last, dst + 3 * last, first, tail);
+                return true;
+            }
+
+            // As for count two, rewrite the last complete block on a non-multiple
+            // of 16. All supported widths divide 16, so the masks are unchanged.
+            for (long i = 0; i < last; i += 16)
+                RepeatBlock(src + i, dst + i * run, mask, step);
+            RepeatBlock(src + last, dst + last * run, mask, step);
+            return true;
+        }
+
+        /// <summary>The masks <see cref="RepeatMask"/> has made, by the width's power of two and the count. They never change and never move.</summary>
+        private static readonly byte[][] _repeatMasks = new byte[4 * 32][];
+
+        /// <summary>
+        /// The shuffle masks of <see cref="TryRepeatShortRuns"/>: kept, because making one takes as long as repeating a thousand bytes.
+        /// </summary>
+        /// <param name="width">A chunk's bytes: 1, 2, 4 or 8.</param>
+        /// <param name="run">How often each chunk is repeated, 3 to 31.</param>
+        /// <returns><paramref name="run"/> * 16 bytes: for each output byte the input byte it is, of 16. Valid for as long as the process.</returns>
+        private static unsafe byte* RepeatMask(int width, int run)
+        {
+            ref byte[] kept = ref _repeatMasks[BitOperations.Log2((uint)width) * 32 + run];
+            if (kept is null)
+            {
+                // Two threads may both make it, to the same effect: it is complete before it can be seen.
+                var mask = GC.AllocateUninitializedArray<byte>(run * 16, pinned: true);
+                for (int j = 0; j < mask.Length; j++)
+                    mask[j] = (byte)(j / (run * width) * width + j % width);
+                kept = mask;
+            }
+
+            return (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(kept));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatThree(byte* src, byte* dst, Vector256<byte> first, Vector128<byte> tail)
+        {
+            var pair = Avx2.BroadcastVector128ToVector256(src);
+            Avx2.Shuffle(pair, first).Store(dst);
+            Ssse3.Shuffle(pair.GetLower(), tail).Store(dst + 32);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatBlock(byte* src, byte* dst, byte* mask, int step)
+        {
+            var pair = Avx2.BroadcastVector128ToVector256(src);
+            int j = 0;
+            for (; j + 32 <= step; j += 32)
+                Avx2.Shuffle(pair, Vector256.Load(mask + j)).Store(dst + j);
+            if (j < step)
+                Ssse3.Shuffle(pair.GetLower(), Vector128.Load(mask + j)).Store(dst + j);
+        }
+
         /// <summary>Broadcast variant — every j uses the same <paramref name="count"/>.</summary>
         public unsafe delegate void RepeatBroadcastKernel(
             byte* src,
@@ -194,7 +392,7 @@ namespace NumSharp.Backends.Kernels
             };
 
             // Wide broadcast vector — covers chunks {1,2,4,8} when SIMD is available,
-            // and chunks=16 when VectorBits >= 256 (pack two copies into V256/V512).
+            // and chunks=16 when VectorBits >= 256 (pack two or four copies).
             Type wideVecElem = GetBroadcastElemType(chunkBytes);
             bool useWideBroadcast = wideVecElem != null && VectorBits >= 128;
             LocalBuilder locWideVec = useWideBroadcast
@@ -287,10 +485,16 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldc_I8, (long)lanes);
                 il.Emit(OpCodes.Blt, lblSkipSimd);
 
-                // locWide16 = Vector{N}.Create(v128, v128) — pack two copies of the 16-byte slab.
+                // Create takes two half-width arguments. The preload is always
+                // 128 bits, so build a complete pair before joining two pairs.
                 il.Emit(OpCodes.Ldloc, locVal);
-                il.Emit(OpCodes.Ldloc, locVal);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(VectorBits, typeof(byte)), null);
+                il.Emit(OpCodes.Dup);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(256, typeof(byte)), null);
+                if (VectorBits == 512)
+                {
+                    il.Emit(OpCodes.Dup);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(512, typeof(byte)), null);
+                }
                 il.Emit(OpCodes.Stloc, locWide16);
 
                 EmitSimdBroadcastStage(

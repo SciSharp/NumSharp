@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -34,7 +35,7 @@ namespace NumSharp.Backends.Kernels
         //   lands. (f32->u32 strided is a mild 0.49x, not a cliff.)
         // =====================================================================
 
-        internal static unsafe StridedCastKernel TryGetFloatToWideIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetFloatToWideIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
             => (srcType == NPTypeCode.Single && dstType == NPTypeCode.Int32) ? CastSingleToInt32Strided : null;
 
         // f32 -> i32: ss==1 contig cvtt, ss!=1 VPGATHERDD+cvtt, scalar Converts tail.

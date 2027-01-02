@@ -2,24 +2,21 @@
 name: specialized-path
 description: >-
   How to discover, validate, build, and honestly verify a SPECIALIZED path for ANY function — a
-  cheaper route for a recognizable SUBSET of an operation's inputs, sitting behind the general
-  implementation with a gate + fallback so the general case never regresses and semantics stay
-  bit-identical. The cheaper route can be a different KERNEL (SIMD vs scalar, gemv/syrk/stencil), a
-  different KERNEL CONTRACT (one call per block instead of per row), a REPRESENTATION trick (bit-level
-  f16, byte-lane bool, widen-compute-narrow), a different ALGORITHM (hash vs sort, with an
-  observed-growth bailout), a VIEW instead of a copy (O(1) stride tricks), an EARLY EXIT (all-false /
-  empty / k==0 / provably-constant output), a FIXED-COST BYPASS (skip iterator/broadcast setup for the
-  trivial subset), a MEMORY strategy (cpblk, prefetch, write-once, privatized accumulators, retained
-  scratch), a FUSED pass, a composition of EXISTING validated kernels, wrapper-glue removal on a
-  parity-bound op, or a native BACKEND seam. Use this whenever you make an np.* op faster or cheaper,
-  ask "why is <op> slow / can we beat NumPy / why is 1K slow", add a fast path / special-case /
-  view-return / short-circuit, optimize a composition, decide whether a speedup is even reachable, or
-  need to prove a fast path actually ENGAGED. Trigger on: "specialized path", "fast path", "special
-  case", "make <op> faster/cheaper", "why is <op> slow", "beat numpy", "return a view instead of a
-  copy", "hash vs sort", "gemv/syrk/stencil/fused", "short-circuit / early exit",
-  "degenerate/tall-skinny/narrow shape", "is this memory-bound", "fixed cost / small-N floor",
-  "bit-level kernel", "widen-compute-narrow", "floor probe", "did the fast path engage", "measure the
-  speedup". Reach for it before hand-writing a special case OR claiming a win.
+  cheaper route for a recognizable SUBSET of an operation's inputs, behind the general
+  implementation with a gate + fallback so the general case never regresses and results stay
+  bit-identical. The route can be a different KERNEL (SIMD vs scalar, gemv/syrk/stencil) or kernel
+  contract (one call per block, not per row), a REPRESENTATION trick (bit-level f16, byte-lane bool,
+  widen-compute-narrow), another ALGORITHM (hash vs sort, with a bailout), a VIEW instead of a copy,
+  an EARLY EXIT, a FIXED-COST BYPASS, a MEMORY strategy (cpblk, prefetch, privatized accumulators,
+  retained scratch), a FUSED pass, a composition of validated kernels, wrapper-glue removal, or a
+  native BACKEND seam. Use this whenever you make an np.* op faster or cheaper, ask why <op> is slow
+  or whether we can beat NumPy, add a fast path / special case / view return / short-circuit, decide
+  whether a speedup is reachable, or must prove a fast path ENGAGED. Trigger on: "specialized path",
+  "fast path", "special case", "make <op> faster/cheaper", "why is <op> slow", "beat numpy", "return
+  a view instead of a copy", "hash vs sort", "gemv/syrk/stencil/fused", "early exit", "tall-skinny
+  shape", "is this memory-bound", "small-N floor", "bit-level kernel", "widen-compute-narrow",
+  "floor probe", "did the fast path engage", "measure the speedup". Reach for it before hand-writing
+  a special case OR claiming a win.
 ---
 
 # Specialized paths (for any function)

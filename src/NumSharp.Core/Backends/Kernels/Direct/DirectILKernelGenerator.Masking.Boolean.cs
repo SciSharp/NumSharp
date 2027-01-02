@@ -51,11 +51,13 @@ namespace NumSharp.Backends.Kernels
                     count += System.Numerics.BitOperations.PopCount(nonZeroBits);
                 }
 
-                // Scalar tail
-                for (; i < size; i++)
+                // A gapped Boolean reduction can end every row with a partial vector.
+                // Load the last full vector in bounds and ignore the lanes already counted.
+                if (i < size)
                 {
-                    if (mask[i])
-                        count++;
+                    var last = Vector256.Load((byte*)mask + vectorEnd);
+                    uint bits = Vector256.ExtractMostSignificantBits(Vector256.Equals(last, zero));
+                    count += System.Numerics.BitOperations.PopCount(~bits >> (int)(i - vectorEnd));
                 }
             }
             else if (Vector128.IsHardwareAccelerated && Vector128<byte>.IsSupported && size >= Vector128<byte>.Count)
@@ -75,20 +77,18 @@ namespace NumSharp.Backends.Kernels
                     count += System.Numerics.BitOperations.PopCount(nonZeroBits);
                 }
 
-                for (; i < size; i++)
+                if (i < size)
                 {
-                    if (mask[i])
-                        count++;
+                    var last = Vector128.Load((byte*)mask + vectorEnd);
+                    uint bits = Vector128.ExtractMostSignificantBits(Vector128.Equals(last, zero));
+                    count += System.Numerics.BitOperations.PopCount((~bits & 0xFFFFu) >> (int)(i - vectorEnd));
                 }
             }
             else
             {
                 // Scalar fallback
                 for (long i = 0; i < size; i++)
-                {
-                    if (mask[i])
-                        count++;
-                }
+                    count += ((byte*)mask)[i] != 0 ? 1 : 0;
             }
 
             return count;

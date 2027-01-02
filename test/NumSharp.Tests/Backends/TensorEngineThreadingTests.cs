@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using NumSharp.Backends;
 
 namespace NumSharp.Tests.Backends
@@ -12,6 +14,155 @@ namespace NumSharp.Tests.Backends
     [DoNotParallelize] // sets process-wide environment variables and flips np.multithreading
     public class TensorEngineThreadingTests : TestClass
     {
+        [TestMethod]
+        public void RacingDefaults_OnlyOneCallerCanClaimEachSetting()
+        {
+            const int writers = 8, rounds = 32;
+            var names = new string[rounds];
+            for (int i = 0; i < rounds; i++)
+                names[i] = TensorEngine.Threading.Register($"nst-default-{Guid.NewGuid():N}").Name;
+            var winners = new int[rounds];
+            var applied = new int[rounds];
+            using var gate = new Barrier(writers);
+            var tasks = new Task[writers];
+            for (int i = 0; i < writers; i++)
+            {
+                int value = i + 1;
+                tasks[i] = Task.Factory.StartNew(() =>
+                {
+                    for (int k = 0; k < rounds; k++)
+                    {
+                        if (!gate.SignalAndWait(TimeSpan.FromSeconds(10)))
+                            throw new TimeoutException();
+                        if (TensorEngine.Threading.TrySetDefault(names[k], value))
+                        {
+                            Interlocked.Increment(ref winners[k]);
+                            applied[k] = value;
+                        }
+                    }
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+            Task.WaitAll(tasks, TimeSpan.FromSeconds(30)).Should().BeTrue();
+            for (int i = 0; i < rounds; i++)
+            {
+                winners[i].Should().Be(1);
+                TensorEngine.Threading.GetThreads(names[i]).Should().Be(applied[i]);
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void SlowApplier_CannotOverwriteNewerSettingOrBlockOtherModules(bool seed)
+        {
+            string name = $"nst-slow-{Guid.NewGuid():N}", other = name + "-other";
+            string env = "NUMSHARP_TEST_SLOW_" + Guid.NewGuid().ToString("N");
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            int runtime = 0;
+            void Apply(int? value)
+            {
+                if (value == 1)
+                {
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(10)))
+                        throw new TimeoutException();
+                }
+                Volatile.Write(ref runtime, value.GetValueOrDefault());
+            }
+
+            TensorEngine.Threading.Register(other);
+            try
+            {
+                if (seed)
+                    Environment.SetEnvironmentVariable(env, "1");
+                else
+                    TensorEngine.Threading.Register(name, env, applier: Apply);
+                var first = Start(() =>
+                {
+                    if (seed)
+                        TensorEngine.Threading.Register(name, env, applier: Apply);
+                    else
+                        TensorEngine.Threading.SetThreads(name, 1);
+                });
+                entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+                var second = Start(() => TensorEngine.Threading.SetThreads(name, 2));
+                var independent = Start(() => TensorEngine.Threading.SetThreads(other, 3));
+                try
+                {
+                    independent.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+                    // The registry must remain readable while the old callback is blocked.
+                    SpinWait.SpinUntil(() => Environment.GetEnvironmentVariable(env) == "2",
+                        TimeSpan.FromSeconds(5)).Should().BeTrue();
+                }
+                finally
+                {
+                    release.Set();
+                }
+                Task.WaitAll(new[] { first, second }, TimeSpan.FromSeconds(5)).Should().BeTrue();
+                TensorEngine.Threading.GetThreads(name).Should().Be(2);
+                Volatile.Read(ref runtime).Should().Be(2);
+            }
+            finally
+            {
+                release.Set();
+                TensorEngine.Threading.Register(name, applier: _ => { });
+                Environment.SetEnvironmentVariable(env, null);
+            }
+
+            static Task Start(Action work) => Task.Factory.StartNew(work, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        [TestMethod]
+        public void AppliersCanUpdateEachOtherWithoutLockInversion()
+        {
+            string a = $"nst-a-{Guid.NewGuid():N}", b = $"nst-b-{Guid.NewGuid():N}";
+            using var pair = new Barrier(2);
+            int left = 0, right = 0;
+            void Connect(string name, string other, Action<int> write)
+                => TensorEngine.Threading.Register(name, applier: n =>
+                {
+                    if (n == 1)
+                    {
+                        if (!pair.SignalAndWait(TimeSpan.FromSeconds(5)))
+                            throw new TimeoutException();
+                        TensorEngine.Threading.SetThreads(other, 2);
+                    }
+                    write(n.GetValueOrDefault());
+                });
+
+            Connect(a, b, n => Volatile.Write(ref left, n));
+            Connect(b, a, n => Volatile.Write(ref right, n));
+            Task Change(string name) => Task.Factory.StartNew(() => TensorEngine.Threading.SetThreads(name, 1),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Task.WaitAll(new[] { Change(a), Change(b) }, TimeSpan.FromSeconds(10)).Should().BeTrue();
+            left.Should().Be(2);
+            right.Should().Be(2);
+            TensorEngine.Threading.Register(a, applier: _ => { });
+            TensorEngine.Threading.Register(b, applier: _ => { });
+        }
+
+        [TestMethod]
+        public void FailingApplier_StillDeliversCommittedChangesAndAllowsAnotherWrite()
+        {
+            string a = $"nst-first-{Guid.NewGuid():N}", b = $"nst-second-{Guid.NewGuid():N}";
+            int runtime = 0;
+            TensorEngine.Threading.Register(b, applier: value => runtime = value.GetValueOrDefault());
+            TensorEngine.Threading.Register(a, applier: value =>
+            {
+                TensorEngine.Threading.SetThreads(b, value);
+                if (value == 1)
+                    throw new InvalidOperationException();
+            });
+            Assert.ThrowsExactly<InvalidOperationException>(() => TensorEngine.Threading.SetThreads(a, 1));
+            runtime.Should().Be(1);
+            TensorEngine.Threading.SetThreads(a, 2);
+            runtime.Should().Be(2);
+            TensorEngine.Threading.Register(a, applier: _ => { });
+            TensorEngine.Threading.Register(b, applier: _ => { });
+        }
+
         [TestMethod]
         public void WellKnownKnobs_AreRegistered_WithTheirEnvVars()
         {

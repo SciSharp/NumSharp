@@ -74,6 +74,8 @@ namespace NumSharp
             /// <param name="op1">The first operand (borrowed).</param>
             /// <param name="op2">The second operand (borrowed).</param>
             /// <exception cref="IncorrectShapeException">The operands do not broadcast together.</exception>
+            /// <remarks>Outside the library <c>new np.Broadcast(a, b)</c> binds to the constructor for any number of operands and builds the
+            ///     same object, so this form adds nothing there.</remarks>
             internal Broadcast(NDArray op1, NDArray op2) : this(new[] { op1, op2 }) { }
 
             /// <summary>
@@ -151,7 +153,7 @@ namespace NumSharp
                 return ids;
             }
 
-            public Shape shape { get; internal set; }
+            public Shape shape { get; private set; }
 
             /// <summary>
             ///     The live flat position of the iterator (NumPy's <c>broadcast.index</c>): the number
@@ -188,7 +190,7 @@ namespace NumSharp
                         ? null
                         : Views.Select(v => new NDFlatIterator(v)).ToArray();
                 }
-                internal set => _iters = value;
+                private set => _iters = value;
             }
 
             public int nd

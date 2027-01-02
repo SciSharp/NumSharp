@@ -44,7 +44,9 @@ Byte order is item (5)'s NumPy sibling, but NumSharp is **always host-endian** -
 NumSharp stores element data in **unmanaged memory**, not a managed `T[]` (benchmarked fastest; it avoids the GC and pins nothing). The buffer is owned by an **atomically reference-counted** memory block:
 
 - Multiple arrays can share one block - every **view** (slice, transpose, reshape) holds the *same* block, so disposing one array frees nothing while another view lives.
-- Release is deterministic when you `Dispose`, and the GC finalizer is the safety net: `~NDArray` **abandons** its reference (decrements the count) rather than freeing directly - `Release` is the eager path, `Abandon` the finalizer path.
+- Release is deterministic when you `Dispose`: the buffer is freed with the last array over it, on your thread.
+- Disposing is optional. A buffer that no array, view or storage reaches any more is freed by the garbage collector. An array you drop without `Dispose` leaves its reference counted, though: when a view was dropped, disposing the owner frees nothing at once, and the buffer goes with the next collection that sees it.
+- A view costs the collector nothing, and a fresh array costs it one finalizable object, its buffer's owner. .NET registers such an object under one lock per heap, so many threads that each make fresh arrays wait for each other; pass `out:` in the inner loop of threaded code, which makes no array at all.
 - This refcount is what powers the resize guard and the interop lifetime contract - see [Interoperability → the contract](../interop/index.md#the-contract) and [Buffering & Memory](../buffering.md).
 
 ---
@@ -167,7 +169,10 @@ a.ndim; a.size; a.dtype;
 Broadcast axes have stride 0 and are `WRITEABLE = false` by design. Copy first - see [Copies and views](../fundamentals/copies-and-views.md#broadcast-views-are-read-only).
 
 ### "The buffer wasn't freed when I disposed the array"
-A view still holds the shared, refcounted block. The buffer frees on the *last* reference (or the GC finalizer as backstop). See [Buffering & Memory](../buffering.md).
+A view still holds the shared, refcounted block, or did: a view that was dropped without `Dispose` stays counted. The buffer frees on the *last* reference, or with a garbage collection once nothing reaches it. Dispose views you make in a loop (`using var row = a[i];`), or mark the method `[NDScoped]`. See [Buffering & Memory](../buffering.md).
+
+### "`resize` refuses, but I have no other array over the buffer"
+A view that was dropped without `Dispose` still counts. Dispose it, or pass `refcheck: false` when you know that nothing else uses the buffer.
 
 ---
 

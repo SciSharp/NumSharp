@@ -40,7 +40,7 @@ namespace NumSharp
         /// <returns>The draws.</returns>
         /// <exception cref="ValueError">A dimension is negative, or the array is too big to address.</exception>
         /// <exception cref="MemoryError">A valid shape that cannot be allocated (NumPy's <c>MemoryError</c>).</exception>
-        internal NDArray FillUniform(Shape shape)
+        private NDArray FillUniform(Shape shape)
         {
             // default(Shape) carries no dimensions to allocate from; it is rand() — the single-draw path.
             if (shape.IsEmpty)

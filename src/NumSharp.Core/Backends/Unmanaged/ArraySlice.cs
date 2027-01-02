@@ -336,57 +336,51 @@ namespace NumSharp.Backends.Unmanaged
 
         // Long overloads for int64 indexing support
         public static IArraySlice Allocate(NPTypeCode typeCode, long count)
-        {
-            switch (typeCode)
-            {
-                case NPTypeCode.Boolean: return new ArraySlice<bool>(new UnmanagedMemoryBlock<bool>(count));
-                case NPTypeCode.SByte: return new ArraySlice<sbyte>(new UnmanagedMemoryBlock<sbyte>(count));
-                case NPTypeCode.Byte: return new ArraySlice<byte>(new UnmanagedMemoryBlock<byte>(count));
-                case NPTypeCode.Int16: return new ArraySlice<short>(new UnmanagedMemoryBlock<short>(count));
-                case NPTypeCode.UInt16: return new ArraySlice<ushort>(new UnmanagedMemoryBlock<ushort>(count));
-                case NPTypeCode.Int32: return new ArraySlice<int>(new UnmanagedMemoryBlock<int>(count));
-                case NPTypeCode.UInt32: return new ArraySlice<uint>(new UnmanagedMemoryBlock<uint>(count));
-                case NPTypeCode.Int64: return new ArraySlice<long>(new UnmanagedMemoryBlock<long>(count));
-                case NPTypeCode.UInt64: return new ArraySlice<ulong>(new UnmanagedMemoryBlock<ulong>(count));
-                case NPTypeCode.Char: return new ArraySlice<char>(new UnmanagedMemoryBlock<char>(count));
-                case NPTypeCode.Half: return new ArraySlice<Half>(new UnmanagedMemoryBlock<Half>(count));
-                case NPTypeCode.Double: return new ArraySlice<double>(new UnmanagedMemoryBlock<double>(count));
-                case NPTypeCode.Single: return new ArraySlice<float>(new UnmanagedMemoryBlock<float>(count));
-                case NPTypeCode.Decimal: return new ArraySlice<decimal>(new UnmanagedMemoryBlock<decimal>(count));
-                case NPTypeCode.Complex: return new ArraySlice<Complex>(new UnmanagedMemoryBlock<Complex>(count));
-                default:
-                    throw new NotSupportedException();
-            }
-        }
+            => Allocate(typeCode, count, fillDefault: false);
 
         public static IArraySlice Allocate(NPTypeCode typeCode, long count, bool fillDefault)
         {
-            if (!fillDefault)
-                return Allocate(typeCode, count);
+            UnmanagedStorage.TypedSlices slices = default;
+            return Allocate(typeCode, count, fillDefault, ref slices);
+        }
 
-            // fillDefault == fill with default(T), whose bit pattern is all-zero
-            // for every supported dtype — so route to the calloc-backed zeroed
-            // allocation (lazy OS demand-zero pages) instead of an explicit fill.
-            switch (typeCode)
+        // A storage needs both the unboxed lane and the slice interface. Make
+        // them together so a fresh allocation dispatches on its dtype only once.
+        internal static IArraySlice Allocate(NPTypeCode typeCode, long count, bool fillDefault,
+            ref UnmanagedStorage.TypedSlices slices)
+            => typeCode switch
             {
-                case NPTypeCode.Boolean: return new ArraySlice<bool>(UnmanagedMemoryBlock<bool>.AllocateZeroed(count));
-                case NPTypeCode.SByte: return new ArraySlice<sbyte>(UnmanagedMemoryBlock<sbyte>.AllocateZeroed(count));
-                case NPTypeCode.Byte: return new ArraySlice<byte>(UnmanagedMemoryBlock<byte>.AllocateZeroed(count));
-                case NPTypeCode.Int16: return new ArraySlice<short>(UnmanagedMemoryBlock<short>.AllocateZeroed(count));
-                case NPTypeCode.UInt16: return new ArraySlice<ushort>(UnmanagedMemoryBlock<ushort>.AllocateZeroed(count));
-                case NPTypeCode.Int32: return new ArraySlice<int>(UnmanagedMemoryBlock<int>.AllocateZeroed(count));
-                case NPTypeCode.UInt32: return new ArraySlice<uint>(UnmanagedMemoryBlock<uint>.AllocateZeroed(count));
-                case NPTypeCode.Int64: return new ArraySlice<long>(UnmanagedMemoryBlock<long>.AllocateZeroed(count));
-                case NPTypeCode.UInt64: return new ArraySlice<ulong>(UnmanagedMemoryBlock<ulong>.AllocateZeroed(count));
-                case NPTypeCode.Char: return new ArraySlice<char>(UnmanagedMemoryBlock<char>.AllocateZeroed(count));
-                case NPTypeCode.Half: return new ArraySlice<Half>(UnmanagedMemoryBlock<Half>.AllocateZeroed(count));
-                case NPTypeCode.Double: return new ArraySlice<double>(UnmanagedMemoryBlock<double>.AllocateZeroed(count));
-                case NPTypeCode.Single: return new ArraySlice<float>(UnmanagedMemoryBlock<float>.AllocateZeroed(count));
-                case NPTypeCode.Decimal: return new ArraySlice<decimal>(UnmanagedMemoryBlock<decimal>.AllocateZeroed(count));
-                case NPTypeCode.Complex: return new ArraySlice<Complex>(UnmanagedMemoryBlock<Complex>.AllocateZeroed(count));
-                default:
-                    throw new NotSupportedException();
-            }
+                NPTypeCode.Boolean => AllocateBoxed(count, fillDefault, out slices.Boolean),
+                NPTypeCode.SByte => AllocateBoxed(count, fillDefault, out slices.SByte),
+                NPTypeCode.Byte => AllocateBoxed(count, fillDefault, out slices.Byte),
+                NPTypeCode.Int16 => AllocateBoxed(count, fillDefault, out slices.Int16),
+                NPTypeCode.UInt16 => AllocateBoxed(count, fillDefault, out slices.UInt16),
+                NPTypeCode.Int32 => AllocateBoxed(count, fillDefault, out slices.Int32),
+                NPTypeCode.UInt32 => AllocateBoxed(count, fillDefault, out slices.UInt32),
+                NPTypeCode.Int64 => AllocateBoxed(count, fillDefault, out slices.Int64),
+                NPTypeCode.UInt64 => AllocateBoxed(count, fillDefault, out slices.UInt64),
+                NPTypeCode.Char => AllocateBoxed(count, fillDefault, out slices.Char),
+                NPTypeCode.Half => AllocateBoxed(count, fillDefault, out slices.Half),
+                NPTypeCode.Double => AllocateBoxed(count, fillDefault, out slices.Double),
+                NPTypeCode.Single => AllocateBoxed(count, fillDefault, out slices.Single),
+                NPTypeCode.Decimal => AllocateBoxed(count, fillDefault, out slices.Decimal),
+                NPTypeCode.Complex => AllocateBoxed(count, fillDefault, out slices.Complex),
+                _ => throw new NotSupportedException()
+            };
+
+        // Keep the typed slice and memory block locals in the selected arm.
+        // Inlining all 15 constructors makes even a tiny allocation pay for
+        // a large stack frame. default(T) is all-zero for every numeric lane.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static IArraySlice AllocateBoxed<T>(long count, bool fillDefault, out ArraySlice<T> slice) where T : unmanaged
+        {
+            var allocated = new ArraySlice<T>(fillDefault
+                ? UnmanagedMemoryBlock<T>.AllocateZeroed(count)
+                : new UnmanagedMemoryBlock<T>(count));
+            // Finish boxing before modifying an existing storage's live lane.
+            IArraySlice boxed = allocated;
+            slice = allocated;
+            return boxed;
         }
 
         public static IArraySlice Allocate(NPTypeCode typeCode, long count, object fill)

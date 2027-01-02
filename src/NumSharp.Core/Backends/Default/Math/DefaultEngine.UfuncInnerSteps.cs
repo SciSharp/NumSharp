@@ -61,7 +61,7 @@ namespace NumSharp.Backends
         /// <para>Strides are compared in BYTES, as NumPy does; the copies a step creates are modelled as fresh,
         /// contiguous, aligned arrays of the loop dtype that cannot overlap anything.</para>
         /// </remarks>
-        internal static void NumPyUfuncInputSteps(UfuncLoopOperand[] inputs, NDArray @out, NDArray where,
+        private static void NumPyUfuncInputSteps(UfuncLoopOperand[] inputs, NDArray @out, NDArray where,
                                                   NPTypeCode loop, long[] dims, Span<long> steps)
         {
             var plan = NumPyUfuncCalls(inputs, @out, where, loop, dims);
@@ -89,7 +89,7 @@ namespace NumSharp.Backends
         /// operands' broadcast, an out exactly that shape): NumPy's trivial-loop check accepts any cast its casting rule
         /// allows, and the iterator simulation trusts the broadcast.
         /// </remarks>
-        internal static NumPyUfuncCallPlan NumPyUfuncCalls(UfuncLoopOperand[] inputs, NDArray @out, NDArray where,
+        private static NumPyUfuncCallPlan NumPyUfuncCalls(UfuncLoopOperand[] inputs, NDArray @out, NDArray where,
                                                            NPTypeCode loop, long[] dims)
         {
             long bufsize = NDIterBufferManager.CurrentBufferSize;
@@ -579,7 +579,7 @@ namespace NumSharp.Backends
         /// contiguity and alignment flags, first-element address, and the array itself (for overlap questions). A
         /// fresh operand — a copy NumPy makes, or a Python scalar it converts — has no array and overlaps nothing.
         /// </summary>
-        internal readonly struct UfuncLoopOperand
+        private readonly struct UfuncLoopOperand
         {
             /// <summary>The operand's dims (empty for 0-d).</summary>
             public readonly long[] Dims;
@@ -687,6 +687,18 @@ namespace NumSharp.Backends
             /// </remarks>
             public static UfuncLoopOperand OfInput(NDArray input, NPTypeCode loop)
                 => input.ndim == 0 ? Copy(System.Array.Empty<long>(), loop) : Of(input);
+
+            /// <summary>The array an earlier statement's ufunc allocated for its result: fresh, dense, in a given
+            /// layout.</summary>
+            /// <param name="layout">Its shape, dense, offset 0.</param>
+            /// <param name="dtype">Its dtype.</param>
+            /// <returns>The operand view of it.</returns>
+            public static UfuncLoopOperand Result(in Shape layout, NPTypeCode dtype)
+            {
+                int item = dtype.SizeOf();
+                return new UfuncLoopOperand(layout.dimensions, System.Array.ConvertAll(layout.strides, s => s * item), dtype,
+                    layout.IsContiguous, layout.IsFContiguous, true, 0, null);
+            }
 
             /// <summary>A fresh C-contiguous array of <paramref name="dtype"/> with <paramref name="dims"/> — a copy NumPy makes.</summary>
             /// <param name="dims">The copy's dims (0-d or 1-D here).</param>

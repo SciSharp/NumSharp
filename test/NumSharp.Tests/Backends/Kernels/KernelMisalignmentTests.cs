@@ -8,23 +8,23 @@ namespace NumSharp.Tests.Backends.Kernels;
 public class KernelMisalignmentTests
 {
     /// <summary>
-    /// NumPy: np.square(np.int32(3)) -> int32(9) (preserves dtype)
-    /// NumSharp: np.square(3) -> int32(9) (preserves dtype) - FIXED
+    /// np.square keeps an integer's dtype. A C# int is Python's int, so np.square(3) is NumPy's np.int64(9); an int32 array
+    /// element is an np.int32 and stays one.
     /// </summary>
     [TestMethod]
     public void Square_IntegerInput_PreservesDtype()
     {
-        // NumPy behavior: preserves int32 dtype
+        // >>> np.square(3)
+        // np.int64(9)
+        var result = np.square(3);
+        Assert.AreEqual(typeof(long), result.dtype);
+        Assert.AreEqual(9L, (long)result);
+
         // >>> np.square(np.int32(3))
         // np.int32(9)
-        // >>> np.square(np.int32(3)).dtype
-        // dtype('int32')
-
-        var result = np.square(3);
-
-        // NumSharp now preserves int dtype (matching NumPy)
-        Assert.AreEqual(typeof(int), result.dtype);
-        Assert.AreEqual(9, (int)result);
+        var element = np.square(np.array(new[] { 3 })[0]);
+        Assert.AreEqual(typeof(int), element.dtype);
+        Assert.AreEqual(9, (int)element);
     }
 
     /// <summary>
@@ -125,27 +125,21 @@ public class KernelMisalignmentTests
     }
 
     /// <summary>
-    /// Round 13 (B36): NumSharp.reciprocal now preserves integer dtype with
-    /// C-truncated 1/x, matching NumPy. Previously promoted to double and
-    /// returned 0.5. `[Misaligned]` retained since int→long promotion of the
-    /// scalar input is orthogonal to reciprocal semantics.
+    /// np.reciprocal keeps an integer's dtype with a C-truncated 1/x. A C# int is Python's int, an int64.
     /// </summary>
     [TestMethod]
-    [Misaligned]
     public void Reciprocal_Integer_TypePromotion()
     {
         // NumPy behavior:
         // >>> np.reciprocal(2)
-        // 0
+        // np.int64(0)
         // >>> np.reciprocal(np.array([2, 3, 4]))
         // array([0, 0, 0])
 
         var result = np.reciprocal(2);
 
-        // reciprocal now preserves the input integer dtype (int32 from C# int)
-        // and returns C-truncated 1/x = 0.
-        Assert.AreEqual(typeof(int), result.dtype);
-        Assert.AreEqual(0, (int)result);
+        Assert.AreEqual(typeof(long), result.dtype);
+        Assert.AreEqual(0L, (long)result);
     }
 
     /// <summary>

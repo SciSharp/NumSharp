@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -42,7 +43,7 @@ namespace NumSharp.Backends.Kernels
         /// (i16/u16/char -&gt; bool), or null. f16 source is excluded (float-&gt;int is a value
         /// truncate, not a low-byte narrow — kept on the Half kernels).
         /// </summary>
-        internal static unsafe StridedCastKernel TryGetSubwordNarrowStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetSubwordNarrowStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Avx2.IsSupported) return null;
             // src must be a 2-byte INTEGER (i16/u16/char); Half is a value cast.

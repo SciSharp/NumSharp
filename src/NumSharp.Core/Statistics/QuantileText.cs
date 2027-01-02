@@ -327,7 +327,7 @@ namespace NumSharp.Statistics
         /// <returns>The virtual index (fractional, possibly outside <c>[0, n - 1]</c>).</returns>
         /// <exception cref="ArgumentOutOfRangeException">A selection method (never passed: those take, they do not
         ///     interpolate).</exception>
-        internal static double VirtualIndex(QuantileMethod method, long n, double q)
+        private static double VirtualIndex(QuantileMethod method, long n, double q)
         {
             double count = n;
             return method switch

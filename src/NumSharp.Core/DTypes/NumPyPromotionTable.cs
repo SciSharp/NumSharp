@@ -53,7 +53,7 @@ namespace NumSharp
         /// <param name="from">A builtin type number.</param>
         /// <param name="to">A builtin type number.</param>
         /// <returns>True when NumPy's legacy rules call the cast safe.</returns>
-        internal static bool CanCastSafely(int from, int to) => Safe[from, to];
+        private static bool CanCastSafely(int from, int to) => Safe[from, to];
 
         /// <summary>The safe-cast table, built before <see cref="Promotion"/> (static fields initialise in declaration order).</summary>
         private static readonly bool[,] Safe = BuildCanCastSafely();

@@ -57,9 +57,9 @@ class ScenarioAuditTests(unittest.TestCase):
         self.assertEqual({
             "scenarios": 499,
             "csharp": 499 * 15,
-            "python": 1699,
-            "comparable": 1699,
-            "csharp_only": 499 * 15 - 1699,
+            "python": 1700,
+            "comparable": 1700,
+            "csharp_only": 499 * 15 - 1700,
             "python_only": 0,
         }, self.audit["totals"])
 
@@ -102,6 +102,11 @@ class ScenarioAuditTests(unittest.TestCase):
         self.assertEqual(
             set(EXPECTED_DTYPES) - {"int32", "float16", "float32", "float64"},
             {dtype for dtype, cell in row["cells"].items() if cell["state"] == "csharp_only"})
+
+    def test_modf_includes_the_float16_twin(self):
+        row = self.by_identity["np.modf"]
+        self.assertEqual({"int32", "float16", "float32", "float64"},
+                         {dtype for dtype, cell in row["cells"].items() if cell["comparable"]})
 
     def test_html_has_all_three_single_mark_lenses_and_filters(self):
         for value in ("comparable", "csharp", "python"):

@@ -107,11 +107,11 @@ namespace NumSharp.Tests.Backends.Iterators
             Layout(sum0).Should().Equal(L(8, 32, 0, 1, 1));
             sum0.ravel().ToArray<double>().Should().Equal(12.0, 48.0, 15.0, 51.0, 18.0, 54.0, 21.0, 57.0);
 
-            Check(np.evaluate(NDExpr.Sum(x, 0, true)), 8, 32, 0, 1, 1);
-            Check(np.evaluate(NDExpr.Sum((NDExpr)x * 2, 1, true)), 8, 24, 0, 1, 1);
+            Check(np.evaluate(NDExpr.Sum(x, 0, keepdims: true)), 8, 32, 0, 1, 1);
+            Check(np.evaluate(NDExpr.Sum((NDExpr)x * 2, 1, keepdims: true)), 8, 24, 0, 1, 1);
             Check(np.evaluate(NDExpr.Max(x, 2, true)), 32, 8, 1, 0, 1);
             Check(np.evaluate(NDExpr.Mean(x, 1)), 8, 24, 0, 1, 1);
-            Check(np.evaluate(NDExpr.Var(x, 0, true)), 8, 32, 0, 1, 1);
+            Check(np.evaluate(NDExpr.Var(x, 0, keepdims: true)), 8, 32, 0, 1, 1);
             Check(np.evaluate(NDExpr.Any(NDExpr.Greater(x, 5), 0, true)), 1, 4, 0, 1, 1);
             Check(np.evaluate(NDExpr.CountNonzero(NDExpr.Greater(x, 5), 1)), 8, 24, 0, 1, 1);
 
@@ -122,9 +122,9 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // C and F children: keepdims owns its data in C / F order (the C case was a reshaped view).
             using var c = np.arange(24.0).reshape(3, 4, 2);
-            Check(np.evaluate(NDExpr.Sum(c, 1, true)), 16, 8, 1, 0, 1);
+            Check(np.evaluate(NDExpr.Sum(c, 1, keepdims: true)), 16, 8, 1, 0, 1);
             using var f = np.asfortranarray(np.arange(12.0).reshape(3, 4));
-            Check(np.evaluate(NDExpr.Sum(f, 1, true)), 8, 1, 1, 1);
+            Check(np.evaluate(NDExpr.Sum(f, 1, keepdims: true)), 8, 1, 1, 1);
 
             // A flat keepdims result: (1,1,1), owning its one element.
             using var flat = np.evaluate(NDExpr.Sum(x, keepdims: true));

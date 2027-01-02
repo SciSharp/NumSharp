@@ -625,7 +625,7 @@ namespace NumSharp.Backends
         ///     does not parse into an EMPTY numeric result raises nothing (<c>np.full((0,), 'x', dtype=int)</c> is an empty
         ///     array, probed 2.4.2; it raised the parse's ValueError).</para>
         /// </remarks>
-        internal static object FullFillElement(object fill_value, NPTypeCode typeCode, long size)
+        private static object FullFillElement(object fill_value, NPTypeCode typeCode, long size)
         {
             // An EMPTY result writes no element, so NumPy's copyto converts only what it converts BEFORE the copy: a Python
             // int, float or complex is packed first (np.full((0,), 300, dtype=np.int8) raises), while None, text and every

@@ -24,7 +24,7 @@ namespace NumSharp.IO
         ///     <c>'utf-16-be'</c>): a low surrogate first (<c>illegal encoding</c>, its two bytes), a high surrogate not
         ///     followed by a low one (<c>illegal UTF-16 surrogate</c>, the high surrogate's bytes), and at the end
         ///     <c>unexpected end of data</c> (a high surrogate cut off) or <c>truncated data</c> (an odd byte).</exception>
-        internal static int DecodeUtf16(ReadOnlySpan<byte> s, ref int byteorder, bool final, Span<char> dest, out int consumed)
+        private static int DecodeUtf16(ReadOnlySpan<byte> s, ref int byteorder, bool final, Span<char> dest, out int consumed)
         {
             int q = 0, e = s.Length;
             int bo = byteorder;
@@ -163,7 +163,7 @@ namespace NumSharp.IO
         /// <exception cref="UnicodeDecodeError">CPython's texts under <c>'utf-32-le'</c> / <c>'utf-32-be'</c>: <c>code point
         ///     in surrogate code point range(0xd800, 0xe000)</c>, <c>code point not in range(0x110000)</c> (the four bytes),
         ///     <c>truncated data</c> (the trailing bytes, when final).</exception>
-        internal static int DecodeUtf32(ReadOnlySpan<byte> s, ref int byteorder, bool final, Span<char> dest, out int consumed)
+        private static int DecodeUtf32(ReadOnlySpan<byte> s, ref int byteorder, bool final, Span<char> dest, out int consumed)
         {
             int q = 0, e = s.Length;
             int bo = byteorder;

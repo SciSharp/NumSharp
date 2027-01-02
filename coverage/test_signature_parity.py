@@ -617,12 +617,12 @@ class GapMapJoinTests(unittest.TestCase):
 
 
 class CommittedGapMapTests(unittest.TestCase):
-    """The committed gap map (docs/plans/numpy-signature-diff.csv) keeps the interface the join reads."""
+    """The committed gap map (coverage/fixtures/numpy-signature-diff.csv) keeps the interface the join reads."""
 
     @classmethod
     def setUpClass(cls):
         """Read the committed CSV once."""
-        cls.rows = gap_module.read_csv(ROOT / "docs" / "plans" / "numpy-signature-diff.csv")
+        cls.rows = gap_module.read_csv(ROOT / "coverage" / "fixtures" / "numpy-signature-diff.csv")
 
     def test_every_row_maps_to_a_numpy_id_and_every_finding_splits_where_it_starts(self):
         """A group the join cannot map, or a probe text the splitter misreads, fails here before the generator."""

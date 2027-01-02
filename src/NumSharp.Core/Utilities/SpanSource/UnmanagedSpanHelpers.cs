@@ -378,7 +378,7 @@ namespace NumSharp.Utilities
         /// This is needed for .NET 8 compatibility as IsAddressLessThanOrEqualTo was added in .NET 9.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool IsAddressLessThanOrEqualTo<T>(ref T left, ref T right)
+        private static bool IsAddressLessThanOrEqualTo<T>(ref T left, ref T right)
         {
             return !Unsafe.IsAddressGreaterThan(ref left, ref right);
         }

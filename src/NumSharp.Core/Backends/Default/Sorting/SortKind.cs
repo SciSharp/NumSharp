@@ -64,7 +64,7 @@ namespace NumSharp.Backends.Sorting
     internal static class SortKindArguments
     {
         /// <summary>The text of NumPy's refusal of <c>kind</c> together with <c>stable</c>.</summary>
-        internal const string KindAndKeywordsMessage =
+        private const string KindAndKeywordsMessage =
             "`kind` and keyword parameters can't be provided at the same time. Use only one of them.";
 
         /// <summary>The text of NumPy's refusal of <c>order</c> on an array without fields (every NumSharp dtype).</summary>
@@ -137,7 +137,7 @@ namespace NumSharp.Backends.Sorting
         /// <returns>The kind.</returns>
         /// <exception cref="ValueError">The first character names no kind; the text quotes the argument as Python's
         ///     <c>repr</c> does.</exception>
-        internal static NPY_SORTKIND Parse(string kind)
+        private static NPY_SORTKIND Parse(string kind)
         {
             if (kind.Length >= 1)
             {

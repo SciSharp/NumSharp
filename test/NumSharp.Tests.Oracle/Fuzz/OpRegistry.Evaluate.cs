@@ -1,15 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using System.Threading;
 using NumSharp;
 using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Fuzz
 {
     /// <summary>
-    ///     The C# half of the <c>evaluate.jsonl</c> tier (generator: <c>gen_oracle.gen_evaluate</c>).
+    ///     The C# half of the <c>evaluate.jsonl</c> and <c>evaluate_statements.jsonl</c> tiers (generators:
+    ///     <c>gen_oracle.gen_evaluate</c> and <c>gen_oracle.gen_evaluate_statements</c>).
     ///     Parses the corpus prefix grammar into an <see cref="NDExpr"/> over the reconstructed
     ///     operands and runs <c>np.evaluate</c>; NumPy's unfused node-by-node chain is the oracle.
     ///
@@ -19,24 +22,109 @@ namespace NumSharp.Tests.Fuzz
     ///       li:&lt;int&gt; lu:&lt;uint64&gt;  weak Python int          lf:&lt;float&gt;  weak Python float
     ///       lb:0|1                 weak Python bool         lc:&lt;re&gt;;&lt;im&gt; weak Python complex
     ///       lh:&lt;float&gt;            STRONG float16 scalar
+    ///       no:0                   an argument left out (None)
     ///       ls:&lt;hex&gt;              Python str (its UTF-32LE bytes; the string oracle's evaltext section)
     ///       fn(arg,...)            node — see BuildNode
+    ///       name=expr|...|expr     named parts, then the tree: each is ONE node, read wherever its name stands
     ///     </code>
-    ///     params["reduce"] = {kind, axis, keepdims} wraps the tree in a root reduction;
+    ///     params["reduce"] = {kind, axis, keepdims, ...} wraps the tree in a root reduction (<see cref="BuildReduction"/>);
     ///     params["out"] = true names the LAST operand as the out= target (tuple result:
     ///     [returned, whole out base buffer], the out_where convention);
     ///     params["where"] = true (plan P4.5) additionally appends a boolean mask AFTER out, so the
     ///     operand list is [inputs…, out, mask] and the masked write leaves masked-off out slots at
     ///     their prior contents (the whole-out-base slot of the tuple proves it).
+    ///     params["exprs"] = [expr, ...] in the place of "expr" is one call of several expressions, and
+    ///     params["outs"] = [k or null, ...] names the operand that each is written into (<see cref="EvaluateSeveral"/>).
     /// </summary>
     public static partial class OpRegistry
     {
-        internal static NDArray EvaluateFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        /// <summary>
+        ///     Whether the replay writes its trees over positional operands (<c>NDExpr.Input(i)</c> and an operand list) instead
+        ///     of embedding the arrays. A tier runs twice for it: one tree has one answer, however its leaves name the operands.
+        /// </summary>
+        /// <remarks>Flows with the test that sets it, so a tier replaying at the same time keeps the embedded form.</remarks>
+        internal static readonly AsyncLocal<bool> EvaluatesPositionally = new();
+
+        /// <summary>
+        ///     How the replay's expressions are compiled (<see cref="NDExpr.Kernels"/>). A tier runs again with every one divided by the
+        ///     ways of its nodes, and with every one computed element by element: neither shows in an answer.
+        /// </summary>
+        /// <remarks>Flows with the test that sets it, like <see cref="EvaluatesPositionally"/>.</remarks>
+        internal static readonly AsyncLocal<NDExprKernels> EvaluatesWith = new();
+
+        /// <summary>Runs one case under <see cref="EvaluatesWith"/>.</summary>
+        /// <typeparam name="T">The kind of answer.</typeparam>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <param name="evaluate">What runs it.</param>
+        /// <returns>The answer.</returns>
+        private static T WithItsKernels<T>(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops, Func<IReadOnlyDictionary<string, JsonElement>, NDArray[], T> evaluate)
         {
+            // The engine's hook is the thread's, and a test's cases do not stay on one.
+            NDExpr.Kernels = EvaluatesWith.Value;
+            try
+            {
+                return evaluate(p, ops);
+            }
+            finally
+            {
+                NDExpr.Kernels = NDExprKernels.Planned;
+            }
+        }
+
+        /// <summary>What stands first in every positional operand list and is read by no tree: shapes that go with hardly any
+        ///     other, a dtype that would win every promotion, and text, which has rules of its own.</summary>
+        private static readonly NDArray[] UnreadOperands =
+        {
+            np.ones(new Shape(7, 5, 3), np.complex128), np.array(new[] { "a", "bc", "d", "e", "f", "g", "h", "i", "j", "k", "l" }), NDArray.Scalar(7m),
+        };
+
+        /// <summary>The operand list of a case's call: null when the tree embeds its arrays.</summary>
+        /// <param name="ops">The case's operands.</param>
+        /// <param name="nInputs">How many of them the tree may read.</param>
+        /// <returns>An operand that no leaf names, then the case's from the last to the first
+        ///     (<see cref="EvaluateLeaf"/>).</returns>
+        private static NDArray[] EvaluateOperandList(NDArray[] ops, int nInputs)
+        {
+            if (!EvaluatesPositionally.Value)
+                return null;
+            var list = new NDArray[nInputs + 1];
+            list[0] = UnreadOperands[(nInputs == 0 ? 0 : ops[0].size) % UnreadOperands.Length];
+            for (int k = 0; k < nInputs; k++)
+                list[nInputs - k] = ops[k];
+            return list;
+        }
+
+        /// <summary>The leaf of operand <paramref name="k"/> of a case.</summary>
+        /// <param name="ops">The case's operands.</param>
+        /// <param name="k">Its number in the corpus.</param>
+        /// <param name="nInputs">How many of them the tree may read.</param>
+        /// <returns>The array itself, or its position in <see cref="EvaluateOperandList"/>.</returns>
+        private static NDExpr EvaluateLeaf(NDArray[] ops, int k, int nInputs)
+            => EvaluatesPositionally.Value ? NDExpr.Input(nInputs - k) : NDExpr.Arr(ops[k]);
+
+        /// <summary>Evaluates one case whose answer is an array.</summary>
+        /// <param name="p">The case's parameters: the expression, and <c>out</c>, <c>dtype</c> or <c>order</c>.</param>
+        /// <param name="ops">Its operands, the output last when there is one.</param>
+        /// <returns>The answer.</returns>
+        /// <exception cref="Exception">Whatever np.evaluate raises, which an error case is compared by.</exception>
+        internal static NDArray EvaluateFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops) => WithItsKernels(p, ops, EvaluateArray);
+
+        /// <summary>The body of <see cref="EvaluateFromCorpus"/>, under the replay's kernels.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <returns>The answer.</returns>
+        private static NDArray EvaluateArray(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        {
+            if (p.ContainsKey("exprs"))
+                return EvaluateSeveral(p, ops)[0];   // a refusal
+
             bool hasOut = p.TryGetValue("out", out var o) && o.ValueKind == JsonValueKind.True;
-            var expr = BuildEvaluateTree(p, ops, hasOut ? ops.Length - 1 : ops.Length);
+            int nInputs = hasOut ? ops.Length - 1 : ops.Length;
+            var expr = BuildEvaluateTree(p, ops, nInputs);
+            var operands = EvaluateOperandList(ops, nInputs);
             if (hasOut)
-                return np.evaluate(expr, @out: ops[ops.Length - 1]);
+                return np.evaluate(expr, operands, @out: ops[ops.Length - 1]);
 
             // Phase 4.5 keywords: dtype= (implicit root cast) and order= (fresh-result layout), mutually
             // exclusive with out= so they only ride the non-out path. casting= governs out= only, so it
@@ -44,23 +132,93 @@ namespace NumSharp.Tests.Fuzz
             DType dtype = null;
             if (p.TryGetValue("dtype", out var dt) && dt.ValueKind == JsonValueKind.String)
                 dtype = EvaluateDtype(dt.GetString());   // a number's NPTypeCode, or a text descriptor (phase E3)
-            char order = p.TryGetValue("order", out var ord) && ord.ValueKind == JsonValueKind.String
-                ? ord.GetString()[0] : 'K';
-            return np.evaluate(expr, dtype: dtype, order: order);
+            return np.evaluate(expr, operands, dtype: dtype, order: EvaluateOrder(p));
         }
 
-        internal static NDArray[] EvaluateOutFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        /// <summary>The <c>order=</c> of a case.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <returns>The keyword's letter, np.evaluate's default when the case has none.</returns>
+        private static char EvaluateOrder(IReadOnlyDictionary<string, JsonElement> p)
+            => p.TryGetValue("order", out var order) && order.ValueKind == JsonValueKind.String ? order.GetString()[0] : 'K';
+
+        /// <summary>Evaluates one case whose answer is several arrays: the output and its whole buffer, or a result and its
+        ///     strides.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands, then the output and the mask where there are any.</param>
+        /// <returns>The answers.</returns>
+        /// <exception cref="Exception">Whatever np.evaluate raises, which an error case is compared by.</exception>
+        internal static NDArray[] EvaluateOutFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops) => WithItsKernels(p, ops, EvaluateArrays);
+
+        /// <summary>The body of <see cref="EvaluateOutFromCorpus"/>, under the replay's kernels.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <returns>The answers.</returns>
+        /// <exception cref="InvalidOperationException">The answer is not the array it was to be written into.</exception>
+        private static NDArray[] EvaluateArrays(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (p.ContainsKey("exprs"))
+                return EvaluateSeveral(p, ops);
+
+            // params["strides"] = true (blocks C18 and C21): the result and its strides in elements, 0 along an axis of one element.
+            if (p.TryGetValue("strides", out var strides) && strides.ValueKind == JsonValueKind.True)
+            {
+                var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length), EvaluateOperandList(ops, ops.Length), order: EvaluateOrder(p));
+                return new[] { laid, StepsOf(laid) };
+            }
+
             // params["where"]=true (plan P4.5) appends the boolean mask as the LAST operand, AFTER out:
             // the operand list is [inputs…, out, mask]. Without it, out is the last operand.
             bool hasWhere = p.TryGetValue("where", out var w) && w.ValueKind == JsonValueKind.True;
             int outIdx = hasWhere ? ops.Length - 2 : ops.Length - 1;
             var target = ops[outIdx];
             var expr = BuildEvaluateTree(p, ops, outIdx);   // inputs are [0, outIdx)
+            var operands = EvaluateOperandList(ops, outIdx);
             var returned = hasWhere
-                ? np.evaluate(expr, @out: target, where: ops[ops.Length - 1])
-                : np.evaluate(expr, @out: target);
+                ? np.evaluate(expr, operands, @out: target, where: ops[ops.Length - 1])
+                : np.evaluate(expr, operands, @out: target);
+            if (!ReferenceEquals(returned, target))
+                throw new InvalidOperationException("np.evaluate did not return its out=");
             return new[] { returned, BaseBuffer(target) };
+        }
+
+        /// <summary>Evaluates one case of several expressions in one call (block S4).</summary>
+        /// <param name="p">The case's parameters: <c>exprs</c>, of which a later one may read what an earlier one has named, and
+        ///     <c>outs</c>, per expression the operand it is written into or null; absent for fresh arrays only.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <returns>The results, a fresh one followed by its strides, then the whole memory of every array that was written
+        ///     into.</returns>
+        /// <exception cref="Exception">Whatever np.evaluate raises.</exception>
+        /// <exception cref="InvalidOperationException">A result is not the array it was to be written into.</exception>
+        private static NDArray[] EvaluateSeveral(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        {
+            var named = new Dictionary<string, NDExpr>();
+            var exprs = p["exprs"].EnumerateArray().Select(text => new EvaluateExprParser(text.GetString(), ops, ops.Length, named).Parse()).ToArray();
+            var at = p.TryGetValue("outs", out var outs) ? outs.EnumerateArray().Select(k => k.ValueKind == JsonValueKind.Null ? -1 : k.GetInt32()).ToArray() : null;
+            var results = np.evaluate(exprs, EvaluateOperandList(ops, ops.Length), at?.Select(k => k < 0 ? null : ops[k]).ToArray());
+
+            var slots = new List<NDArray>();
+            for (int i = 0; i < results.Length; i++)
+            {
+                slots.Add(results[i]);
+                if (at is null || at[i] < 0)
+                    slots.Add(results[i].size == 0 ? np.zeros(new Shape(results[i].ndim), np.int64) : StepsOf(results[i]));
+                else if (!ReferenceEquals(results[i], ops[at[i]]))
+                    throw new InvalidOperationException($"expression {i} did not return its out=");
+            }
+
+            slots.AddRange((at ?? Array.Empty<int>()).Where(k => k >= 0).Distinct().Select(k => BaseBuffer(ops[k])));
+            return slots.ToArray();
+        }
+
+        /// <summary>Where the elements of a result lie.</summary>
+        /// <param name="laid">The result.</param>
+        /// <returns>Its strides in elements, 0 along an axis of one element, which is never stepped along.</returns>
+        private static NDArray StepsOf(NDArray laid)
+        {
+            var steps = new long[laid.ndim];
+            for (int i = 0; i < steps.Length; i++)
+                steps[i] = laid.shape[i] == 1 ? 0 : laid.Shape.strides[i];
+            return np.array(steps);
         }
 
         /// <summary>
@@ -83,90 +241,234 @@ namespace NumSharp.Tests.Fuzz
 
         private static NDExpr BuildEvaluateTree(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops, int nInputs)
         {
-            var parser = new EvaluateExprParser(p["expr"].GetString(), ops, nInputs);
+            var named = new Dictionary<string, NDExpr>();
+            var parser = new EvaluateExprParser(p["expr"].GetString(), ops, nInputs, named);
             NDExpr tree = parser.Parse();
 
             if (p.TryGetValue("reduce", out var red) && red.ValueKind == JsonValueKind.Object)
             {
-                string kind = red.GetProperty("kind").GetString();
-                int? axis = red.TryGetProperty("axis", out var ax) && ax.ValueKind == JsonValueKind.Number ? ax.GetInt32() : null;
-                bool keepdims = red.TryGetProperty("keepdims", out var kd) && kd.ValueKind == JsonValueKind.True;
-                int ddof = red.TryGetProperty("ddof", out var ddj) && ddj.ValueKind == JsonValueKind.Number ? ddj.GetInt32() : 0;
-
-                // The weighted average reduces over TWO trees — the values tree already parsed above and a
-                // second WEIGHTS tree carried in red["weights"] — so it is built before the single-child
-                // reduce switch. Both trees bind against the SAME operand list (in0/in1/…).
-                if (kind == "average")
-                {
-                    var weightsExpr = red.GetProperty("weights").GetString();
-                    NDExpr weightsTree = new EvaluateExprParser(weightsExpr, ops, nInputs).Parse();
-                    return axis is int aAvg
-                        ? NDExpr.Average(tree, weightsTree, aAvg, keepdims)
-                        : keepdims ? NDExpr.Average(tree, weightsTree, true)   // flat + keepdims (P2 M5)
-                                   : NDExpr.Average(tree, weightsTree);
-                }
-
-                // Flat (axis=null) arms honor keepdims via the P2 M5 keepdims overloads: keepdims=false
-                // is the 0-d form, keepdims=true the (1,)*ndim form (the bool is REQUIRED on those
-                // overloads, so the ternary picks the intended one — never the 0-d form by default).
-                tree = (kind, axis) switch
-                {
-                    ("sum", null) => keepdims ? NDExpr.Sum(tree, true) : NDExpr.Sum(tree),
-                    ("prod", null) => keepdims ? NDExpr.Prod(tree, true) : NDExpr.Prod(tree),
-                    ("min", null) => keepdims ? NDExpr.Min(tree, true) : NDExpr.Min(tree),
-                    ("max", null) => keepdims ? NDExpr.Max(tree, true) : NDExpr.Max(tree),
-                    ("mean", null) => keepdims ? NDExpr.Mean(tree, true) : NDExpr.Mean(tree),
-                    ("any", null) => keepdims ? NDExpr.Any(tree, true) : NDExpr.Any(tree),
-                    ("all", null) => keepdims ? NDExpr.All(tree, true) : NDExpr.All(tree),
-                    ("count_nonzero", null) => keepdims ? NDExpr.CountNonzero(tree, true) : NDExpr.CountNonzero(tree),
-                    ("nansum", null) => keepdims ? NDExpr.NanSum(tree, true) : NDExpr.NanSum(tree),
-                    ("nanprod", null) => keepdims ? NDExpr.NanProd(tree, true) : NDExpr.NanProd(tree),
-                    ("ptp", null) => keepdims ? NDExpr.Ptp(tree, true) : NDExpr.Ptp(tree),
-                    ("nanmin", null) => keepdims ? NDExpr.NanMin(tree, true) : NDExpr.NanMin(tree),
-                    ("nanmax", null) => keepdims ? NDExpr.NanMax(tree, true) : NDExpr.NanMax(tree),
-                    ("argmax", null) => keepdims ? NDExpr.ArgMax(tree, true) : NDExpr.ArgMax(tree),
-                    ("argmin", null) => keepdims ? NDExpr.ArgMin(tree, true) : NDExpr.ArgMin(tree),
-                    ("nanmean", null) => keepdims ? NDExpr.NanMean(tree, true) : NDExpr.NanMean(tree),
-                    ("var", null) => keepdims ? NDExpr.Var(tree, true, ddof) : NDExpr.Var(tree, ddof),
-                    ("std", null) => keepdims ? NDExpr.Std(tree, true, ddof) : NDExpr.Std(tree, ddof),
-                    ("sum", int a) => NDExpr.Sum(tree, a, keepdims),
-                    ("prod", int a) => NDExpr.Prod(tree, a, keepdims),
-                    ("min", int a) => NDExpr.Min(tree, a, keepdims),
-                    ("max", int a) => NDExpr.Max(tree, a, keepdims),
-                    ("mean", int a) => NDExpr.Mean(tree, a, keepdims),
-                    ("any", int a) => NDExpr.Any(tree, a, keepdims),
-                    ("all", int a) => NDExpr.All(tree, a, keepdims),
-                    ("count_nonzero", int a) => NDExpr.CountNonzero(tree, a, keepdims),
-                    ("nansum", int a) => NDExpr.NanSum(tree, a, keepdims),
-                    ("nanprod", int a) => NDExpr.NanProd(tree, a, keepdims),
-                    ("ptp", int a) => NDExpr.Ptp(tree, a, keepdims),
-                    ("nanmin", int a) => NDExpr.NanMin(tree, a, keepdims),
-                    ("nanmax", int a) => NDExpr.NanMax(tree, a, keepdims),
-                    ("argmax", int a) => NDExpr.ArgMax(tree, a, keepdims),
-                    ("argmin", int a) => NDExpr.ArgMin(tree, a, keepdims),
-                    ("nanmean", int a) => NDExpr.NanMean(tree, a, keepdims),
-                    ("var", int a) => NDExpr.Var(tree, a, keepdims, ddof),
-                    ("std", int a) => NDExpr.Std(tree, a, keepdims, ddof),
-                    _ => throw new NotSupportedException($"evaluate reduce kind '{kind}'"),
-                };
+                return BuildReduction(red, tree, ops, nInputs, named);
             }
 
             return tree;
         }
 
-        /// <summary>Recursive-descent parser over the prefix grammar; one instance per case.</summary>
+        /// <summary>
+        ///     The reduction node of a case's <c>params["reduce"]</c>: the factory of the np.* function named by <c>kind</c>,
+        ///     with NumPy's arguments (an <c>axis</c> list is its tuple; <c>where</c>, <c>initial</c> and <c>weights</c> are
+        ///     expressions of the corpus grammar over the same operands; <c>mean: true</c> is the mean over the same axes,
+        ///     kept, as a reduction of its own).
+        /// </summary>
+        /// <param name="red">The case's reduction.</param>
+        /// <param name="tree">The reduced tree.</param>
+        /// <param name="ops">The case's operands.</param>
+        /// <param name="nInputs">How many of them the expressions may read.</param>
+        /// <param name="named">The parts the tree named, which the arguments may read as well.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A kind without a factory here.</exception>
+        private static NDExpr BuildReduction(JsonElement red, NDExpr tree, NDArray[] ops, int nInputs, Dictionary<string, NDExpr> named)
+        {
+            int? Integer(string name) => red.TryGetProperty(name, out var j) && j.ValueKind == JsonValueKind.Number ? j.GetInt32() : null;
+            NDExpr Expression(string name) => red.TryGetProperty(name, out var j) && j.ValueKind == JsonValueKind.String
+                ? new EvaluateExprParser(j.GetString(), ops, nInputs, named).Parse()
+                : null;
+
+            NDAxis? axis = Integer("axis") is int one ? new NDAxis(one)
+                : red.TryGetProperty("axis", out var ax) && ax.ValueKind == JsonValueKind.Array ? new NDAxis(ax.EnumerateArray().Select(e => e.GetInt32()).ToArray())
+                : default(NDAxis?);
+            bool keepdims = red.TryGetProperty("keepdims", out var kd) && kd.ValueKind == JsonValueKind.True;
+            DType dtype = red.TryGetProperty("dtype", out var dt) && dt.ValueKind == JsonValueKind.String ? EvaluateDtype(dt.GetString()) : null;
+            int ddof = Integer("ddof") ?? 0;
+            int? correction = Integer("correction");
+            NDExpr where = Expression("where"), initial = Expression("initial");
+            NDExpr mean = red.TryGetProperty("mean", out var m) && m.ValueKind == JsonValueKind.True ? NDExpr.Mean(tree, axis, keepdims: true) : null;
+
+            return Reduction(red.GetProperty("kind").GetString(), tree, axis, dtype, ddof, correction, keepdims, where, initial, mean, Expression("weights"));
+        }
+
+        /// <summary>The reduction node of one np.* function.</summary>
+        /// <param name="kind">The function's name.</param>
+        /// <param name="tree">What it reduces.</param>
+        /// <param name="axis">Its <c>axis</c>, null for None.</param>
+        /// <param name="dtype">Its <c>dtype</c>, or null.</param>
+        /// <param name="ddof">np.var's and np.std's <c>ddof</c>.</param>
+        /// <param name="correction">Their <c>correction</c>, or null.</param>
+        /// <param name="keepdims">Its <c>keepdims</c>.</param>
+        /// <param name="where">Its <c>where</c>, or null.</param>
+        /// <param name="initial">Its <c>initial</c>, or null.</param>
+        /// <param name="mean">np.var's and np.std's <c>mean</c>, or null.</param>
+        /// <param name="weights">np.average's <c>weights</c>, or null.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A function without a factory here.</exception>
+        private static NDExpr Reduction(string kind, NDExpr tree, NDAxis? axis, DType dtype, int ddof, int? correction, bool keepdims, NDExpr where, NDExpr initial, NDExpr mean, NDExpr weights)
+            => kind switch
+            {
+                "sum" => NDExpr.Sum(tree, axis, dtype, keepdims, initial, where),
+                "prod" => NDExpr.Prod(tree, axis, dtype, keepdims, initial, where),
+                "mean" => NDExpr.Mean(tree, axis, dtype, keepdims, where),
+                "var" => NDExpr.Var(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "std" => NDExpr.Std(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "min" => NDExpr.Min(tree, axis, keepdims, initial, where),
+                "max" => NDExpr.Max(tree, axis, keepdims, initial, where),
+                "ptp" => NDExpr.Ptp(tree, axis, keepdims),
+                "any" => NDExpr.Any(tree, axis, keepdims, where),
+                "all" => NDExpr.All(tree, axis, keepdims, where),
+                "count_nonzero" => NDExpr.CountNonzero(tree, axis, keepdims),
+                "nansum" => NDExpr.NanSum(tree, axis, dtype, keepdims, initial, where),
+                "nanprod" => NDExpr.NanProd(tree, axis, dtype, keepdims, initial, where),
+                "nanmean" => NDExpr.NanMean(tree, axis, dtype, keepdims, where),
+                "nanmin" => NDExpr.NanMin(tree, axis, keepdims, initial, where),
+                "nanmax" => NDExpr.NanMax(tree, axis, keepdims, initial, where),
+                "argmax" => NDExpr.ArgMax(tree, axis, keepdims),
+                "argmin" => NDExpr.ArgMin(tree, axis, keepdims),
+                "nanvar" => NDExpr.NanVar(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "nanstd" => NDExpr.NanStd(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "nanargmax" => NDExpr.NanArgMax(tree, axis, keepdims),
+                "nanargmin" => NDExpr.NanArgMin(tree, axis, keepdims),
+                "median" => NDExpr.Median(tree, axis, keepdims),
+                "nanmedian" => NDExpr.NanMedian(tree, axis, keepdims),
+                // The weighted average reduces over TWO trees; both bind against the SAME operand list (in0/in1/...).
+                "average" => NDExpr.Average(tree, axis, weights, keepdims),
+                _ => throw new NotSupportedException($"evaluate reduce kind '{kind}'"),
+            };
+
+        /// <summary>
+        ///     A reduction inside a tree: <c>red_&lt;function&gt;</c> and its keywords, <c>_a&lt;axes&gt;</c> (<c>0x2</c> for a tuple,
+        ///     <c>0x</c> for one of one axis, <c>m1</c> for -1), <c>_k</c>, <c>_d&lt;ddof&gt;</c>, <c>_t&lt;dtype&gt;</c>; those that are
+        ///     arguments of the token stand behind what is reduced: <c>_w</c> (where), <c>_i</c> (initial), <c>_m</c> (mean), then
+        ///     np.average's weights.
+        /// </summary>
+        /// <param name="token">The token.</param>
+        /// <param name="args">Its arguments.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A function without a factory here.</exception>
+        /// <exception cref="FormatException">An option that is not of the grammar.</exception>
+        private static NDExpr BuildInnerReduction(string token, List<NDExpr> args)
+        {
+            string text = token.Substring("red_".Length), kind = text.StartsWith("count_nonzero", StringComparison.Ordinal) ? "count_nonzero" : text.Split('_')[0];
+            var options = text.Substring(kind.Length).Split('_', StringSplitOptions.RemoveEmptyEntries);
+            NDAxis? axis = null;
+            DType dtype = null;
+            int ddof = 0;
+            foreach (string option in options)
+                switch (option[0])
+                {
+                    case 'a': axis = AxisOption(option); break;
+                    case 'd': ddof = int.Parse(option.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture); break;
+                    case 't': dtype = EvaluateDtype(option.Substring(1)); break;
+                    case 'k' or 'w' or 'i' or 'm' when option.Length == 1: break;
+                    default: throw new FormatException($"'{option}' in {token}");
+                }
+
+            int at = 1;
+            NDExpr Argument(string option) => options.Contains(option) ? args[at++] : null;
+            NDExpr where = Argument("w"), initial = Argument("i"), mean = Argument("m");
+            return Reduction(kind, args[0], axis, dtype, ddof, null, options.Contains("k"), where, initial, mean, kind == "average" && at < args.Count ? args[at] : null);
+        }
+
+        /// <summary>The <c>axis</c> of a token's option.</summary>
+        /// <param name="option"><c>a</c> and the axes: <c>a1</c>, <c>am1</c> for -1, <c>a0x2</c> for a tuple, <c>a0x</c> for a tuple of
+        ///     one.</param>
+        /// <returns>The argument.</returns>
+        /// <exception cref="FormatException">An axis is no number.</exception>
+        private static NDAxis AxisOption(string option)
+        {
+            var axes = option.Substring(1).Split('x', StringSplitOptions.RemoveEmptyEntries).Select(a => int.Parse(a.Replace('m', '-'), CultureInfo.InvariantCulture)).ToArray();
+            return axes.Length == 1 && !option.EndsWith('x') ? new NDAxis(axes[0]) : new NDAxis(axes);
+        }
+
+        /// <summary>
+        ///     A function over whole arrays inside a tree: <c>arr_&lt;function&gt;</c> and its keywords, <c>_a&lt;axes&gt;</c>, <c>_k</c> and
+        ///     <c>_t&lt;dtype&gt;</c> as in <see cref="BuildInnerReduction"/>, <c>_n&lt;n&gt;</c> of np.diff, <c>_m&lt;mode&gt;</c> of np.take,
+        ///     <c>_q&lt;method&gt;</c> of a quantile (its name without the underscores), <c>_s&lt;dx&gt;</c> of np.trapezoid in quarters,
+        ///     <c>_j&lt;discont&gt;</c> of np.unwrap, <c>_i</c> (include_initial); those that are arguments of the token stand behind the
+        ///     function's own, in the order they are named: <c>_p</c> (prepend), <c>_e</c> (append, np.ediff1d's to_end), <c>_b</c> (its
+        ///     to_begin), <c>_w</c> (weights), <c>_x</c> (np.trapezoid's x), <c>_r</c> (np.unwrap's period).
+        /// </summary>
+        /// <param name="token">The token.</param>
+        /// <param name="args">Its arguments.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A function without a factory here.</exception>
+        /// <exception cref="FormatException">An option that is not of the grammar.</exception>
+        private static NDExpr BuildArrayFunction(string token, List<NDExpr> args)
+        {
+            var parts = token.Split('_');   // arr, the function, its options
+            string function = parts[1], method = "linear", mode = "raise";
+            int at = function == "take" || function.EndsWith("ile", StringComparison.Ordinal) ? 2 : 1, n = 1;
+            NDAxis? axis = null;
+            int? along = null;
+            DType dtype = null;
+            bool keepdims = false, initial = false;
+            double dx = 1;
+            double? discont = null;
+            NDExpr prepend = null, append = null, weights = null, begin = null, positions = null, period = null;
+            foreach (string option in parts.Skip(2))
+                switch (option[0])
+                {
+                    case 'a':
+                        axis = AxisOption(option);
+                        if (!option.Contains('x'))
+                            along = int.Parse(option.Substring(1).Replace('m', '-'), CultureInfo.InvariantCulture);
+                        break;
+                    case 'k': keepdims = true; break;
+                    case 't': dtype = EvaluateDtype(option.Substring(1)); break;
+                    case 'n': n = int.Parse(option.Substring(1).Replace('m', '-'), CultureInfo.InvariantCulture); break;
+                    case 'm': mode = option.Substring(1); break;
+                    case 'q': method = option.Substring(1) switch { "invertedcdf" => "inverted_cdf", "nosuch" => "no_such", var name => name }; break;
+                    case 's': dx = int.Parse(option.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture) / 4.0; break;
+                    case 'j': discont = double.Parse(option.AsSpan(1), NumberStyles.Float, CultureInfo.InvariantCulture); break;
+                    case 'i': initial = true; break;
+                    case 'p': prepend = args[at++]; break;
+                    case 'e': append = args[at++]; break;
+                    case 'b': begin = args[at++]; break;
+                    case 'w': weights = args[at++]; break;
+                    case 'x': positions = args[at++]; break;
+                    case 'r': period = args[at++]; break;
+                    default: throw new FormatException($"'{option}' in {token}");
+                }
+
+            return function switch
+            {
+                "cumsum" => NDExpr.CumSum(args[0], along, dtype),
+                "cumprod" => NDExpr.CumProd(args[0], along, dtype),
+                "nancumsum" => NDExpr.NanCumSum(args[0], along, dtype),
+                "nancumprod" => NDExpr.NanCumProd(args[0], along, dtype),
+                "cumulativesum" => NDExpr.CumulativeSum(args[0], along, dtype, initial),
+                "cumulativeprod" => NDExpr.CumulativeProd(args[0], along, dtype, initial),
+                "diff" => NDExpr.Diff(args[0], n, along ?? -1, prepend, append),
+                "ediff1d" => NDExpr.Ediff1d(args[0], append, begin),
+                "trapezoid" => NDExpr.Trapezoid(args[0], positions, dx, along ?? -1),
+                "unwrap" => NDExpr.Unwrap(args[0], discont, along ?? -1, period),
+                "take" => NDExpr.Take(args[0], args[1], along, mode),
+                "percentile" => NDExpr.Percentile(args[0], args[1], axis, method, keepdims, weights),
+                "quantile" => NDExpr.Quantile(args[0], args[1], axis, method, keepdims, weights),
+                "nanpercentile" => NDExpr.NanPercentile(args[0], args[1], axis, method, keepdims, weights),
+                "nanquantile" => NDExpr.NanQuantile(args[0], args[1], axis, method, keepdims, weights),
+                _ => throw new NotSupportedException($"evaluate array function '{function}'"),
+            };
+        }
+
+        /// <summary>Recursive-descent parser over the prefix grammar; one instance per expression.</summary>
         private sealed class EvaluateExprParser
         {
-            private readonly List<string> _tokens;
+            private readonly string _expr;
             private readonly NDArray[] _ops;
             private readonly int _nInputs;
+            private readonly Dictionary<string, NDExpr> _named;
+            private List<string> _tokens;
             private int _pos;
 
-            public EvaluateExprParser(string expr, NDArray[] ops, int nInputs)
+            /// <summary>Prepares to parse one expression.</summary>
+            /// <param name="expr">Its text: named parts, then the tree.</param>
+            /// <param name="ops">The case's operands.</param>
+            /// <param name="nInputs">How many of them it may read.</param>
+            /// <param name="named">The nodes named so far, by name; the expression's own named parts are added to it.</param>
+            public EvaluateExprParser(string expr, NDArray[] ops, int nInputs, Dictionary<string, NDExpr> named)
             {
-                _tokens = Tokenize(expr);
+                _expr = expr;
                 _ops = ops;
                 _nInputs = nInputs;
+                _named = named;
             }
 
             private static List<string> Tokenize(string expr)
@@ -185,11 +487,24 @@ namespace NumSharp.Tests.Fuzz
                 return toks;
             }
 
+            /// <summary>Parses the named parts in order, then the tree.</summary>
+            /// <returns>The tree. Everywhere it names a part it holds that part's one node, literals included.</returns>
+            /// <exception cref="FormatException">The text is not of the grammar.</exception>
             public NDExpr Parse()
             {
-                var e = ParseNode();
-                if (_pos != _tokens.Count)
-                    throw new FormatException($"trailing tokens in evaluate expr at {_pos}");
+                NDExpr e = null;
+                foreach (string part in _expr.Split('|'))
+                {
+                    int equals = part.IndexOf('=');
+                    _tokens = Tokenize(part.Substring(equals + 1));
+                    _pos = 0;
+                    e = ParseNode();
+                    if (_pos != _tokens.Count)
+                        throw new FormatException($"trailing tokens in evaluate expr at {_pos}");
+                    if (equals > 0)
+                        _named[part.Substring(0, equals)] = e;
+                }
+
                 return e;
             }
 
@@ -201,8 +516,13 @@ namespace NumSharp.Tests.Fuzz
                 if (tok.StartsWith("in", StringComparison.Ordinal) && int.TryParse(tok.AsSpan(2), out int k))
                 {
                     if (k >= _nInputs) throw new FormatException($"in{k} out of range ({_nInputs} inputs)");
-                    return NDExpr.Arr(_ops[k]);
+                    return EvaluateLeaf(_ops, k, _nInputs);
                 }
+
+                if (_named.TryGetValue(tok, out var part) && (_pos == _tokens.Count || _tokens[_pos] != "("))
+                    return part;
+                if (tok == "prev")
+                    return NDExpr.Prev;
 
                 int colon = tok.IndexOf(':');
                 if (colon > 0)
@@ -240,6 +560,7 @@ namespace NumSharp.Tests.Fuzz
                         return NDExpr.Const(new Complex(ParseDouble(parts[0]), ParseDouble(parts[1])));
                     }
                     case "lh": return NDExpr.Const((Half)ParseDouble(val));
+                    case "no": return null;   // an argument left out: None
                     // A Python str (the string oracle's evaltext section): its UTF-32LE bytes in hex, so a NUL or a code
                     // point above U+FFFF travels exactly; in the tree it is a C# string, NumPy's str.
                     case "ls": return (NDExpr)System.Text.Encoding.UTF32.GetString(Convert.FromHexString(val));
@@ -280,6 +601,17 @@ namespace NumSharp.Tests.Fuzz
                         ? -int.Parse(s.Substring(1), CultureInfo.InvariantCulture)
                         : int.Parse(s, CultureInfo.InvariantCulture);
                     return NDExpr.Round(a[0], d);
+                }
+                if (name.StartsWith("red_", StringComparison.Ordinal))
+                    return BuildInnerReduction(name, a);
+                if (name.StartsWith("arr_", StringComparison.Ordinal))
+                    return BuildArrayFunction(name, a);
+                // Block S6: shift_<by>[_a<axis>](x[, fill]) and scan[_a<axis>](body, init), m for a minus.
+                if (name.StartsWith("shift_", StringComparison.Ordinal) || name.StartsWith("scan", StringComparison.Ordinal))
+                {
+                    int[] options = Array.ConvertAll(name.Split('_')[1..], option => int.Parse(option.TrimStart('a').Replace('m', '-'), CultureInfo.InvariantCulture));
+                    return name.StartsWith("scan", StringComparison.Ordinal) ? NDExpr.Scan(a[0], a[1], options.Length > 0 ? options[0] : null)
+                        : NDExpr.Shift(a[0], options[0], options.Length > 1 ? options[1] : -1, Opt(a, 1));
                 }
                 switch (name)
                 {
@@ -322,8 +654,33 @@ namespace NumSharp.Tests.Fuzz
                     case "gt": return NDExpr.Greater(a[0], a[1]);
                     case "ge": return NDExpr.GreaterEqual(a[0], a[1]);
                     case "where": return NDExpr.Where(a[0], a[1], a[2]);
-                    // np.clip(x, lo, hi): NDExpr.Clip's two clip halves (the string oracle's evaltext refusals over text).
+                    // np.clip(x, lo, hi), a bound left out as no:0 (over text: the string oracle's evaltext refusals)
                     case "clip": return NDExpr.Clip(a[0], a[1], a[2]);
+                    // np.select: the conditions, as many choices, and the default (no:0 leaves it out)
+                    case "select":
+                    {
+                        int n = a.Count / 2;
+                        return NDExpr.Select(a.GetRange(0, n).ToArray(), a.GetRange(n, n).ToArray(), a[2 * n]);
+                    }
+                    // Functions that other nodes compute, and np.isin (evaluate_statements, block S1). A pair's parts are nodes of
+                    // their own; a fill left out is no:0.
+                    case "sinc": return NDExpr.Sinc(a[0]);
+                    case "i0": return NDExpr.I0(a[0]);
+                    case "fix": return NDExpr.Fix(a[0]);
+                    case "isreal": return NDExpr.IsReal(a[0]);
+                    case "iscomplex": return NDExpr.IsComplex(a[0]);
+                    case "modf0": return NDExpr.Modf(a[0]).Fractional;
+                    case "modf1": return NDExpr.Modf(a[0]).Integral;
+                    case "frexp0": return NDExpr.Frexp(a[0]).Mantissa;
+                    case "frexp1": return NDExpr.Frexp(a[0]).Exponent;
+                    case "divmod0": return NDExpr.Divmod(a[0], a[1]).Quotient;
+                    case "divmod1": return NDExpr.Divmod(a[0], a[1]).Remainder;
+                    case "nantonum": return NDExpr.NanToNum(a[0], a[1], a[2], a[3]);
+                    case "floatpower": return NDExpr.FloatPower(a[0], a[1]);
+                    case "ldexp": return NDExpr.Ldexp(a[0], a[1]);
+                    case "isin": return NDExpr.IsIn(a[0], a[1]);
+                    case "isin_not": return NDExpr.IsIn(a[0], a[1], invert: true);
+                    case "complex": return NDExpr.Complex(a[0], a[1]);
                     // unary
                     case "neg": return NDExpr.Negate(a[0]);
                     case "abs": return NDExpr.Abs(a[0]);
@@ -406,6 +763,7 @@ namespace NumSharp.Tests.Fuzz
                     case "isnegative": return NDExpr.IsNegative(a[0]);
                     case "isinteger": return NDExpr.IsInteger(a[0]);
                     case "isclose": return NDExpr.IsClose(a[0], a[1], a[2], a[3]);
+                    case "isclose_nan": return NDExpr.IsClose(a[0], a[1], a[2], a[3], equal_nan: true);
                     case "samesign": return NDExpr.SameSign(a[0], a[1]);
                     case "between": return NDExpr.Between(a[0], a[1], a[2]);
                     case "cmp": return NDExpr.Cmp(a[0], a[1]);

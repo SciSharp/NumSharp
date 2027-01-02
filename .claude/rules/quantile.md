@@ -57,6 +57,10 @@ one builder per precision (`DirectILKernelGenerator.QuantilePlan`, cached per dt
   out takes the truncated median; parity QA-55); np.nanmedian is the nan forms'
   `out[...] = result` (np.copyto's broadcast and texts, the unsafe cast). An empty input under the nan forms is
   np.nanmean's prologue against the input. Gate: `Math/OutShapeRefusals.NumPy.Test.cs`.
+- A plain form's slice with a NaN answers with that element, `arr[-1]`: untouched where the result has the data's dtype (a
+  signalling NaN stays signalling), converted into any other. A 0-d answer without an `out=` is REPLACED by it (`if
+  result.ndim == 0 and out is None: result = arr[-1]`), so there one NaN among the data decides the dtype: float32 data with
+  `np.array(0.5)` for `q` gives a float64 number or a float32 NaN. A NaN of the interpolation (`inf - inf`) does not.
 - All-NaN data answers `np.full(q.shape, nan)` in the data's dtype, and an all-NaN FIRST slice makes the result the data's
   dtype. `np.nanquantile` takes the element for an integer `q` and reads an array `q` as a strong float64 weight. Empty data
   raises NumPy's IndexError (`index -1 ...`; `index 0 ...` for integer data).
@@ -69,8 +73,7 @@ one builder per precision (`DirectILKernelGenerator.QuantilePlan`, cached per dt
   the result, stride 0 on the new axes, OWNDATA false (`np.median(F (2,3,4), axis=1, keepdims=True)` has strides
   (8, 0, 16); `axis=None` gives (0, 0, 0)).
 - The nan forms along an axis return `np.apply_along_axis`'s object: a view of its C buffer with `q`'s axes moved first
-  (F-ordered, OWNDATA false). An all-NaN slice is Python's `np.nan` (`0x7FF8...`), a plain form's NaN slice copies the
-  data's own NaN. The nan forms' q-axis order over merged axes follows NumPy, which moves q's axes from the UNnormalized
+  (F-ordered, OWNDATA false). An all-NaN slice is Python's `np.nan` (`0x7FF8...`). The nan forms' q-axis order over merged axes follows NumPy, which moves q's axes from the UNnormalized
   -1 (`UReduced.NumPyAxis`); over all-NaN data they write a positive NaN through views and the layout NumPy's broadcast
   store gives (`FillWithNumPyNaN`).
 - Open (`OpenBugs.NpLayer.cs`, NL15): complex np.nanmedian keeps the NaNs NumPy's `_nanmedian` removes

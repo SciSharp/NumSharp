@@ -94,7 +94,7 @@ namespace NumSharp.Backends.Kernels
         /// (see <c>AxisSort.ComplexCmp</c>), so <c>searchsorted</c> stays consistent with a
         /// complex-sorted array — a real-only compare did not.
         /// </summary>
-        internal static int NumpyComplexLess(System.Numerics.Complex a, System.Numerics.Complex b)
+        private static int NumpyComplexLess(System.Numerics.Complex a, System.Numerics.Complex b)
         {
             double ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
             bool aiN = double.IsNaN(ai), biN = double.IsNaN(bi);

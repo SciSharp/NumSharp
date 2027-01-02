@@ -738,7 +738,7 @@ namespace NumSharp.Tests.Exceptions
         [DataRow("1180591620717411303424", "1024. EiB")]
         [DataRow("1208925819614629174706176", "1048576. EiB")]
         public void ArrayMemoryErrorSizeToString_MatchesNumPy(string bytes, string text)
-            => ArrayMemoryError.SizeToString(BigInteger.Parse(bytes, System.Globalization.CultureInfo.InvariantCulture)).Should().Be(text);
+            => CoreTestAccess.FormatSize(BigInteger.Parse(bytes, System.Globalization.CultureInfo.InvariantCulture)).Should().Be(text);
 
         /// <summary>
         ///     NumSharp's raise sites that mirror NumPy raise the Python classes: an integer literal out of the dtype's range

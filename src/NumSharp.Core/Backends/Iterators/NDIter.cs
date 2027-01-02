@@ -334,7 +334,7 @@ namespace NumSharp.Backends.Iteration
         // directly, so ReleaseStateBlock is safe for any pointer FreeState accepts.
 
         /// <summary>Bytes reserved after the state header for the dimension + per-operand arrays.</summary>
-        internal const int StateArenaBytes = 1536;
+        private const int StateArenaBytes = 1536;
 
         /// <summary>Blocks parked per thread by <see cref="ReleaseStateBlock"/>.</summary>
         internal const int StateBlockCacheSlots = 4;
@@ -369,7 +369,7 @@ namespace NumSharp.Backends.Iteration
         /// been freed: single-block states are re-zeroed and parked in the per-thread cache
         /// (or freed when it is full); states without an inline arena are freed directly.
         /// </summary>
-        internal static void ReleaseStateBlock(NDIterState* state)
+        private static void ReleaseStateBlock(NDIterState* state)
         {
             if (state == null)
                 return;
@@ -1089,19 +1089,17 @@ namespace NumSharp.Backends.Iteration
                 // - F-order on F-contiguous: Sort by stride, coalesce → memory order (== F-order)
                 // - F-order on C-contiguous: NO coalescing, reverse axes, iterate F-order
 
-                // Check contiguity once, use for all order decisions.
-                // allowFlip=true (absolute strides) only when FlipNegativeStrides will run,
-                // which is only for K-order (non-forced order).
-                // For C/F/A forced orders, negative strides are not contiguous since we
-                // preserve logical iteration order instead of memory order.
-                bool allowFlip = !isForcedOrder && (flags & NDIterGlobalFlags.DONT_NEGATE_STRIDES) == 0;
-                bool isCContiguous = CheckAllOperandsContiguous(true, allowFlip);
-                bool isFContiguous = CheckAllOperandsContiguous(false, allowFlip);
+                // Check contiguity once, use for all order decisions. An axis along which every operand runs
+                // backwards has been turned by now (K-order), so a stride that is still negative stays so: a
+                // forced order preserves the logical order, and an axis that only some operands run backwards
+                // cannot be merged with its neighbours.
+                bool isCContiguous = CheckAllOperandsContiguous(true);
+                bool isFContiguous = CheckAllOperandsContiguous(false);
                 bool hasBroadcast = HasBroadcastStrides();
 
                 // For coalescing to work correctly:
                 // 1. All operands must be contiguous (either C or F order)
-                //    - This includes reversed arrays (negative strides become positive after flip)
+                //    - This includes arrays that are all reversed (their strides are positive since the flip)
                 // 2. No broadcast dimensions (stride=0) - breaks stride-based sorting
                 bool isContiguous = (isCContiguous || isFContiguous) && !hasBroadcast;
 
@@ -2297,7 +2295,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="ops">The operand slots (the temporaries are in them).</param>
         /// <param name="originals">Per slot, the original the temporary replaced, or null where nothing was replaced.</param>
-        internal static void ReleaseRouteTemps(NDArray[]? ops, NDArray?[]? originals)
+        private static void ReleaseRouteTemps(NDArray[]? ops, NDArray?[]? originals)
         {
             if (ops is null || originals is null)
                 return;
@@ -2491,7 +2489,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="allowFlip">True if negative strides will be flipped (K-order).
         /// When true, uses absolute values for stride comparison. When false (C/F/A forced
         /// orders), requires actual positive strides for contiguity.</param>
-        private bool CheckAllOperandsContiguous(bool cOrder, bool allowFlip = true)
+        private bool CheckAllOperandsContiguous(bool cOrder)
         {
             // Contiguity must be judged on the ITERATOR's effective layout, not the raw operand's.
             // With op_axes the iterator spans a SUBSET of the operand's axes: axes [0,2] of a
@@ -2520,12 +2518,13 @@ namespace NumSharp.Backends.Iteration
 
                 int baseIdx = op * stridesNDim;
 
-                // Check contiguity using the iterator's per-operand strides.
-                // Negative strides are only treated as "contiguous" when FlipNegativeStrides
-                // will run (K-order / A-order without FORCEDORDER); it has already run by this
-                // point, so the state strides are positive there — Math.Abs keeps a plain
-                // reversed operand contiguous. For forced C/F order, negative strides break
-                // contiguity because the iterator traverses logical order, not memory order.
+                // Check contiguity using the iterator's per-operand strides, sign included.
+                // FlipNegativeStrides has run where it may (K-order), so an operand that is
+                // reversed with all the others has positive strides here. One that stays
+                // negative is walked in its logical order, by itself or because another operand
+                // runs forward: its axes do not merge, and the coalescing that "contiguous" leads
+                // to would leave them in its own order, the innermost first (np.nditer([a[:, ::-1], a])
+                // then went down the columns).
                 long expected = 1;
                 if (cOrder)
                 {
@@ -2535,8 +2534,7 @@ namespace NumSharp.Backends.Iteration
                         long dim = shape[axis];
                         if (dim == 1)
                             continue;  // Size-1 dimensions are always contiguous
-                        long stride = allowFlip ? Math.Abs(strides[baseIdx + axis]) : strides[baseIdx + axis];
-                        if (stride != expected)
+                        if (strides[baseIdx + axis] != expected)
                             return false;
                         expected *= dim;
                     }
@@ -2549,8 +2547,7 @@ namespace NumSharp.Backends.Iteration
                         long dim = shape[axis];
                         if (dim == 1)
                             continue;  // Size-1 dimensions are always contiguous
-                        long stride = allowFlip ? Math.Abs(strides[baseIdx + axis]) : strides[baseIdx + axis];
-                        if (stride != expected)
+                        if (strides[baseIdx + axis] != expected)
                             return false;
                         expected *= dim;
                     }
@@ -4705,7 +4702,7 @@ namespace NumSharp.Backends.Iteration
         ///     or <c>using</c> disposal, so the flag is set by the time the caller's <c>using</c> disposes the
         ///     iterator. A caller that catches a driver's exception and goes on with the same iterator keeps the flag:
         ///     its later write-backs are dropped too.</remarks>
-        internal bool MarkFailed()
+        private bool MarkFailed()
         {
             if (_state != null)
                 _state->Failed = true;
@@ -4900,6 +4897,17 @@ namespace NumSharp.Backends.Iteration
                     }
                 }
 
+                // Short rows of adjacent elements on both sides: many of them in one loop instead of a call for each, for every
+                // dtype (the kernels below differ in what they do with a stepped row).
+                if (RowCopy.TryCopy((byte*)state.GetDataPointer(0), (byte*)state.GetDataPointer(1), state.GetStridesPointer(0),
+                        state.GetStridesPointer(1), state.GetShapePointer(), state.NDim, dst.InternalArray.ItemLength))
+                    return true;
+
+                // Two to four channels between planes and pixels, whichever axis the state has innermost.
+                if (ChannelCopy.TryCopy((byte*)state.GetDataPointer(0), (byte*)state.GetDataPointer(1), state.GetStridesPointer(0),
+                        state.GetStridesPointer(1), state.GetShapePointer(), state.NDim, dst.InternalArray.ItemLength))
+                    return true;
+
                 // General path (strided / broadcast): route through the IL StridedCastKernel —
                 // detects unit-stride innermost axis and uses Buffer.MemoryCopy per row; falls
                 // back to scalar incremental-coord inner loop when inner is also strided. Returns
@@ -4983,9 +4991,8 @@ namespace NumSharp.Backends.Iteration
         ///     The unified allocate-and-fill core for copying, retyping, and casting. Allocates a
         ///     fresh array of <paramref name="dstType"/> whose physical layout follows
         ///     <paramref name="order"/> (NumPy C/F/A/K resolved via <see cref="OrderResolver"/>),
-        ///     then fills it from <paramref name="src"/> through the in-place <see cref="Copy(NDArray, NDArray)"/>
-        ///     primitive. Every elementwise concern — broadcast, arbitrary strides, transpose, and
-        ///     cross-dtype conversion — is absorbed by the NDIter copy core, so a single call covers
+        ///     then fills it from <paramref name="src"/>. A broadcast cast can fill a whole run per
+        ///     conversion. Other layouts use <see cref="Copy(NDArray, NDArray)"/>. A single call covers
         ///     <c>ndarray.copy()</c>, <c>astype()</c>, and <c>Clone()</c> alike.
         /// </summary>
         /// <param name="dstType">dtype DESCRIPTOR of the result (equal to <paramref name="src"/>'s for a plain copy/retype). A
@@ -5018,7 +5025,8 @@ namespace NumSharp.Backends.Iteration
             dst.TensorEngine = engine;
             try
             {
-                Copy(dst, src);
+                if (!MatrixCopy.TryFresh(dst, src) && (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src)))
+                    Copy(dst, src);
             }
             catch
             {
@@ -5026,6 +5034,73 @@ namespace NumSharp.Backends.Iteration
                 throw;
             }
             return dst;
+        }
+
+        // A scalar conversion plus a vectorized fill loses to the strided kernels on short runs.
+        // The int32 -> float64 row crosses over near 16 repeats, some byte outputs only above 32.
+        private static readonly long BroadcastCastMinRun =
+            long.TryParse(Environment.GetEnvironmentVariable("NS_BROADCAST_CAST_MIN_RUN"), out var n) && n >= 2
+                ? n : 64;
+
+        /// <summary>
+        /// Copy a broadcast operand into the fresh dense result of <see cref="CopyAs"/>. NumPy's
+        /// KEEPORDER puts the zero-stride axes innermost. For example, source strides (0, 1) give
+        /// destination strides (1, rows), so one source value fills one contiguous column.
+        /// </summary>
+        private static bool TryCopyBroadcastRuns(NDArray dst, NDArray src)
+        {
+            var from = src.GetTypeCode;
+            var to = dst.GetTypeCode;
+            if (from == NPTypeCode.String || to == NPTypeCode.String)
+                return false;
+
+            var shape = src.Shape;
+            var dims = shape.dimensions;
+            var ss = shape.strides;
+            var ds = dst.Shape.strides;
+            // The fastest output axis that changes the source address starts a new run.
+            // Read the allocated strides so this also works for explicit C/F order and permutations.
+            int axis = -1;
+            long run = shape.size;
+            for (int d = 0; d < dims.Length; d++)
+            {
+                if (dims[d] > 1 && ss[d] != 0 && ds[d] < run)
+                {
+                    axis = d;
+                    run = ds[d];
+                }
+            }
+            if (axis < 0 || run < BroadcastCastMinRun)
+                return false; // Includes scalar broadcasts, already handled by Copy.
+
+            int srcBytes = src.dtypesize, dstBytes = dst.dtypesize;
+            long width = dims[axis], step = ss[axis] * srcBytes;
+            byte* output = (byte*)dst.Address;
+            for (long start = 0; start < shape.size; start += width * run)
+            {
+                // Decode only the outer coordinates, once per block. A single broadcast row
+                // or column has just the first block, with all outer coordinates zero.
+                long offset = shape.offset;
+                if (start != 0)
+                {
+                    for (int d = 0; d < dims.Length; d++)
+                    {
+                        if (ds[d] > run && dims[d] > 1 && ss[d] != 0)
+                            offset += start / ds[d] % dims[d] * ss[d];
+                    }
+                }
+
+                byte* input = (byte*)src.Address + offset * srcBytes;
+                for (long i = 0; i < width; i++)
+                {
+                    // Equal numeric dtypes take ConvertValue's raw copy, preserving even noncanonical bool bytes.
+                    NDIterCasting.ConvertValue(input, output, from, to);
+                    ILKernelGenerator.ReplicateFirstElement(output, run, dstBytes);
+                    input += step;
+                    output += run * dstBytes;
+                }
+            }
+            return true;
         }
 
         /// <summary>
@@ -5051,7 +5126,7 @@ namespace NumSharp.Backends.Iteration
                 // True KEEPORDER (PyArray_NewLikeArray NPY_KEEPORDER): a neither-contiguous source
                 // allocates along its SORTED STRIDE PERM rather than collapsing to C — a 3-D
                 // transpose keeps its exact stride order (a neither-contiguous owned result) and a
-                // broadcast's stride-0 axes sort slowest (F-ish layout). Probed NumPy 2.4.2 via
+                // broadcast's stride-0 axes become the fastest output axes. Probed NumPy 2.4.2 via
                 // copy/astype/np.sort order='K'. Sources that ARE C- or F-contiguous fall through
                 // to the binary resolve below, which is exact for them.
                 return srcShape.KeepOrder();
@@ -5224,8 +5299,8 @@ namespace NumSharp.Backends.Iteration
                 // never InitializeArc'd — a bare UnmanagedStorage carries no counted reference — so its
                 // block sits at refcount 0 and a lone Release() is a no-op stray. Take the one owning
                 // reference the clone implicitly holds, then release it: the 0 → 1 → 0 transition frees
-                // the buffer straight back to SizeBucketedBufferPool (the finalizer would eventually do
-                // the same via Abandon, but eagerly here reclaims the pool slot for warm reuse).
+                // the buffer straight back to SizeBucketedBufferPool (the block's finalizer would do the
+                // same eventually, but eagerly here reclaims the pool slot for warm reuse).
                 var overlapBlock = overlapTemp?.InternalArray;
                 if (overlapBlock is not null)
                 {

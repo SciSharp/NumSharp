@@ -72,6 +72,23 @@ which NumPy's methods refuse). A positional third argument is `dtype` and a four
   float32 and along both axes; an overflow before a zero is NaN) and the `reduce_kwargs` tier's sum / prod / mean / var /
   std cells (sections A–E with I `initial=`, D `dtype=`, M `mean=` / `ddof` / `correction=`; the NL12 mask cells and
   np.prod's plain inexact cells are not generated); the fuzz tier's prod cells are strict (no order excuse).
+- Axis `sum` and `prod` with an integer **accumulator** (`ExecuteAxisReduction` in `Default.Reduction.Add.cs`) include
+  Boolean → int64 and Char → uint64. Callers handle `out=` before this executor, so it always owns a fresh result.
+  If every retained axis longer than one has stride zero, each output sees exactly the same row.
+  When this saves at least 32 input reads, run the existing kernel once with
+  the reduced axis's full length and signed stride, then `ReplicateFirstElement` over the fresh output. Even a zero
+  stride on the reduced axis counts every copy. A varying retained axis or a per-row mask precludes this shortcut.
+  Without SIMD, same-type integer sums and products still use the typed kernel's scalar loop to keep modular arithmetic.
+  Tests in `Math/RepeatedIntegerRowTests.cs`, timings in `benchmark/nditer/probes/repeated_rows_probe.cs`.
+- For flat integer `sum` and `prod` on strided views, `TryExecuteElementReductionViaNDIter` uses
+  `EXTERNAL_LOOP` when multiple dimensions survive coalescing. Read the unbuffered operand's element stride with
+  `GetInnerLoopElementStride(0)`. The cached inner-stride array can still be uninitialized at this point.
+  `IntegerReductionRows<T>` reduces each run with the resolved accumulator, so a partial product or sum wraps
+  at the requested width. Boolean counting treats every nonzero byte as true. A zero modular product ends the scan.
+  A noncontiguous 2-D view with a ±1 reduction stride, a varying retained axis, a run of at least 16 elements and
+  a 64-bit integer accumulator can use the same kernels for an axis reduction. Walk each run forward and keep
+  the signed stride between runs. Tests in `Math/StridedIntegerReductionTests.cs`, measurements in
+  [strided-integer-reductions.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/strided-integer-reductions.md).
 
 ## `np.prod` / `np.cumprod`: the complex128 and float16 loops
 
@@ -85,14 +102,16 @@ makes is part of the answer:
 - float16 (`HALF_multiply`): the reduce form multiplies one call in float32 and narrows once (a partial past float32 stays
   inf; one past float16 only does not); the elementwise form narrows every product.
 - `np.prod` of a complex128 or float16 LOOP (the input's dtype or `dtype=`) runs `AddMulNumPy` (the keyword path's
-  `NumPyReduceIterator`, from the identity) without any keyword too, whenever more than one element meets an output: the
-  axis sort, coalescing, buffered casts (a `dtype=float16` cast loop narrows at every `np.getbufsize()` fill) and call
-  forms are NumPy's. np.nanprod of complex rides it. The size-1 shortcuts keep copying; the complex identity they skip
-  is pinned (`OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement`).
-- complex128 `np.cumprod` multiplies with `loop_scalar` on every route (the IL same-type helper, the flat fallback, the
-  axis kernel), still from `1+0j` where NumPy copies element 0 (`OpenBugsReductionTests.CumProd_Complex_CopiesTheFirstElement`).
+  `NumPyReduceIterator`, from the identity) without any keyword too: the axis sort, coalescing, buffered casts (a
+  `dtype=float16` cast loop narrows at every `np.getbufsize()` fill) and call forms are NumPy's. np.nanprod of complex
+  rides it. One element per output is a product like any other for complex128 (`(1+0j) * x` is not `x` where a part is
+  -0.0); the other dtypes' size-1 shortcuts copy it, which is exact but for a signalling NaN's quiet bit (QB-18).
+- Complex128 `np.cumprod` copies element zero before multiplying with `loop_scalar` on every route (the IL
+  same-type helper, the flat fallback and the axis kernel). Starting at `1+0j` can lose zero signs or propagate
+  a NaN from the other component. `CumProd_Complex_CopiesTheFirstElement` and
+  `ComplexCancellationOracleTests.ComplexAccumulateFirstValue` pin this distinction from `prod`.
   float16 cumprod narrows every step: NumPy's accumulate never makes a reduce-form call.
-- np.evaluate's complex and float16 `Prod` keep the 4-accumulator fold (`evaluate.md`).
+- np.evaluate's `Prod` is np.prod: these kernels over the produced blocks, or np.prod itself (`evaluate.md`).
 - Gates: `Math/np.prod.ComplexAndHalfLoops.Test.cs` (NumPy-probed bits: every call form, a cast loop whose buffer fills
   change the last bit), the `reduce_kwargs` tier's prod cells.
 
@@ -117,8 +136,13 @@ makes is part of the answer:
   it is), then `out[j] = out[j-1] op in[j]` as a vector loop over each contiguous block of at least 32 positions. Each
   position sees NumPy's sequential scan, the running value first, so the bytes are the per-position kernels'; only the
   order across positions changes (np.cumsum of a (100, 100, 100) C array along axis 0: 0.6 ms by rows against 2.3 ms
-  for the per-position walk; NumPy, which walks per position, 6.8 ms). float16, bool, char, decimal and complex128 keep
+  for the per-position walk; NumPy, which walks per position, 6.8 ms). Bool, char, decimal and complex128 keep
   the per-position kernels (complex128's product is NumPy's contracted loop_scalar form).
+- Float16 accumulators (`Default.Reduction.ScanHalf.cs`, `ILKernelGenerator.Scan.Half.cs`) copy the first element's
+  bits, then store and carry a float16-rounded prefix after each float32 operation. A new NaN wins, quieted.
+  Flat scans use the result as the C-order cast buffer when needed. Both axis operations share the accumulate
+  iterator and, with AVX2, use `HalfArithRun` across independent positions in the dense row route.
+  `Math/HalfScanTests.cs` pins every binary16 encoding on both schedules.
 - `out=` of the wrong shape (parity QA-31; `DefaultEngine.StoreIntoMisfitOut`): the text depends on
   `PyUFunc_Accumulate`'s path. Its outer ITERATOR (an input of more than one dimension after CheckAxis's ravel, a loop
   dtype not equivalent to the input's or the out's, an unaligned operand, an out overlapping the input under
@@ -152,6 +176,12 @@ makes is part of the answer:
   not the innermost, `IsSequentialWideningAxisSum`), else casts in blocks of `CastLoopBlockElements` (128K) along the
   outermost kept axis. A FLAT integer / bool cast loop (order-free: modular addition, OR) casts and sums in blocks along
   the outermost axis in memory.
+- A cast loop over a RUN longer than one buffer fill (the reduced axis is the operand's innermost in memory and holds more
+  than `np.getbufsize()` elements, `IsRunLongerThanTheBuffer`) goes through the reduction iterator
+  (`ReduceAddThroughIterator`): NumPy casts and sums one fill at a time, so a run is several pairwise sums, where a cast
+  copy is one. It covers `np.sum(dtype=)`, `np.mean` of integers and float16, `np.var` / `np.std` in another loop, `np.nansum`
+  and `np.nanmean`, and is faster than the cast copy (1.1x–3x at 10M elements). Never sum a cast copy in one call where NumPy
+  passes `dtype=` to the reduction.
 - The flat engine (`NumPyAddReduce`; float16 / float32 / float64 / complex128 loops, the input already the loop dtype or
   cast into it) follows NpyIter's call schedule: axes sorted by |stride| and coalesced signed
   (`NumPyMinMaxReduce.FlatIteratorAxes`), then `npyiter_find_buffering_setup`'s cost model (`FlatBufferingDim`; a cast
@@ -195,17 +225,21 @@ makes is part of the answer:
   operation maximum which has no identity` from `np.max` / `np.min` / `np.nanmax` / `np.nanmin` / `np.ptp` and
   np.evaluate's `Min` / `Max`; `attempt to get argmax of an empty sequence` from `np.argmax` / `np.argmin`); `ValueError`
   derives from `ArgumentException`, so a handler for that still catches it.
-- Open: a sum of SEVERAL NaNs keeps another NaN's payload (MSVC's `pairwise_sum` operand order; an `[OpenBugs]` pin; a
-  complex128 short run chooses its NaN per part, group 8); the plain C-contiguous sum along an OUTER axis keeps a
-  column's FIRST NaN where NumPy's elementwise add keeps the later row's (the axis kernel's slab fold, `[OpenBugs]` group
-  15); the reduce step `*acc += pairwise_sum(call)` (`AccumulateDouble` / `AccumulateSingle`) leaves the NaN of NaN + NaN
-  to the JIT, so a Debug build keeps the pairwise sum's NaN where NumPy and a Release build keep the accumulator's (NL8,
-  `OpenBugs.NpLayer.cs`); an axis reduction in a
-  cast loop whose reduced runs exceed the buffer splits differently from NumPy
-  (`OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills`; `np.var`/`np.std` with `dtype=`
-  inherit it), except when the axis leaves ONE output (a 1-D operand's only axis, or siblings all of extent 1), which
-  NumPy runs as the flat schedule and so does NumSharp (`TryExactOneOutputAxisSum`), a one-output reversed axis included.
-- Gates: `sum_identity.jsonl` (zero excuses; section "s" holds order-sensitive flat schedules under `np.setbufsize`
+- A sum of SEVERAL NaNs keeps NumPy's (win-amd64) for float16, float32 and float64: in the pairwise sum an accumulator's
+  beside an element, the RIGHT one's in the tree over the eight accumulators, for the two halves of a run and for a total
+  beside a later run. Every scalar addition of the folds names it (`ILKernelGenerator.AddElement` / `AddPartialSums`:
+  `Sse2.AddScalar` is not commutative, so no JIT exchanges its operands; .NET 11 does exchange those of a plain `+`). A
+  VECTOR addition keeps the accumulator's only beside a memory operand; between two registers (a reversed or stepped block,
+  a widened float16 one) the JIT exchanges the operands since .NET 10, so such a leaf whose sum is a NaN is added again with
+  a blend that keeps the accumulators' (`LeafKeepingNaN`, `HalfLeafKeepingNaN`). Gates: `Backends/Kernels/PairwiseSumNaNTests.cs`, `NDEvaluateReductionTests.StreamedReductions_*`.
+- Open: a complex128 run chooses its NaN per part (group 8 of `OpenBugs.Reductions.cs`: beside an element the running
+  sum's in the real part and the element's in the imaginary one; the right one's elsewhere), and the plain C-contiguous
+  sum along an OUTER axis keeps a column's FIRST NaN where NumPy's elementwise add keeps the later row's (the axis
+  kernel's slab fold, group 15).
+- An axis reduction in a cast loop whose reduced runs exceed the buffer is added one buffer fill at a time, as NumPy does
+  (`np.var` / `np.std` / `np.mean` with `dtype=` too); one whose axis leaves ONE output runs the flat schedule
+  (`TryExactOneOutputAxisSum`).
+- Gates: `sum_identity.jsonl` (zero excuses; section "r" holds axis runs around the buffer size; section "s" holds order-sensitive flat schedules under `np.setbufsize`
   16 / 32, section "o" one-output axis schedules), `reduce_start.jsonl` (zero excuses),
   `Math/np.sum.{Identity,FlatSchedule,CastLoopBlocks}.Test.cs`, `Backends/Kernels/{PairwiseFoldRunKind,CopyRunSubword}Tests.cs`.
 
@@ -237,6 +271,57 @@ engine's exact pieces:
 - Gates: `varstd.jsonl` (zero excuses: layouts × dtypes × axis × keepdims × ddof, `ddof >= n`, `dtype=` over ten loops,
   special values, `np.setbufsize` fills, order-sensitive sizes) with `VarStdChunked`, `decimal_varstd.jsonl`,
   `Math/np.var.NumPyPort.Test.cs`.
+
+## Dense float32 / float64 rows: eight at a time
+
+`Backends/Default/Math/Reduction/NumPyRowReduce.cs` (sum, mean, var, std) and `Default.Reduction.MinMax.Rows.cs` (max,
+min, nanmax, nanmin). One row of 32 elements is four vector additions between a call and a sum across a vector, 27 ns;
+eight rows side by side take 3 to 4 ns a row.
+- Which rows (`RowWalk.TryStart`): the reduced axes are one dense run from stride 1 (several axes each going on where the
+  ones inside it end: an image's pixels), every kept axis has a larger positive stride, two rows or more of two elements
+  or more, AVX. NumPy's iterator then hands its loop a whole row at a time, unbuffered. The kept axes may lie in any
+  order. Reversed, repeated and stepped layouts keep their routes.
+- The bits: each row has its own eight accumulators and NumPy's order (`pairwise_sum`: below 8 elements one after another
+  from -0.0, up to 128 the eight and their tree, then the rest, above 128 two halves), and the reduction's +0 at the end.
+  Only WHICH NaN comes out depends on the operands' order, which the JIT may exchange: a row whose sum is NaN is summed
+  again by the emitted fold (`SumAgain`), and a variance with a NaN goes to `_var`'s statements as a whole. A maximum
+  shows NumPy's schedule only in the sign of a zero and in a NaN: rows that end in a zero, and a group with a NaN
+  anywhere, are reduced again by `ReduceRow`. An array of zeros therefore costs both passes.
+- Callers: `ExecuteAxisReductionNDIter` (every float axis sum without a cast), `AddMulThroughIterator` (a set of axes),
+  `VarStdNumPy` and `VarStdKeywordsNumPy` (`RowDeviationSums`: mean and deviations of a row while it is in the cache, no
+  array of deviations), `NumPyMinMaxReduce.ReduceAxis`, `StreamPinnedRows` (np.evaluate's sum over a computed operand,
+  whose blocks hold rows up to 4 KB two at a time). A new reduction over rows belongs behind `IRows<T>`, not in a loop of
+  its own.
+- `DivideByCountLikeNumPy` divides a dense float32 sum in float32 up to a count of 2**24 (`MostDivisor`): NumPy's float64
+  quotient rounded to float32 is the same number there, because float64 has more than twice the digits.
+- Hooks (thread-static): `NumPyRowReduce.Disabled` gives the other routes' bytes, `Runs` proves which route ran. Gates:
+  `Math/ReductionOverRowsTests.cs` (NumPy's digests for every row length, every layout and special value against the other
+  routes), and the oracle's reduce tiers.
+
+## A few columns, and several axes
+
+The features of samples and the pixels of an image: many short rows reduced along the outer axes. The loops that serve a slab add
+one row to the result at a time, which for ten numbers is a call, a load and a store around two additions.
+- `NumPySlabReduce.cs`: float32 / float64 sums (mean, var and std with them) of 2 columns up to 1 KB of them, the sums of all
+  columns in registers from the first row to the last (100,000 x 10: 0.17 ms, was 1.85). NumPy's order is `out[c] += x[r, c]` row
+  after row, and so is this one. Integers take several rows as one wide row through the widening kernels.
+- `Default.Reduction.MinMax.Rows.cs`, `TryReduceGroupedRows`: the extremes of a dense slab with rows under 64 bytes, 2 KB of rows
+  at a time.
+- `Default.Reduction.Add.Stages.cs`: a sum or an extreme over a SET of axes, one axis after the other instead of the port of
+  NumPy's walk (`NumPyReduceIterator`), where that gives the same bits: integer sums, their float64 sums while
+  `count * max|x| <= 2^53` (`IsOrderFreeSum`), and float sums whose innermost run of memory is reduced (NumPy adds the pairwise sum
+  of each run: the runs first, then their sums in the iterator's order; only while a kept axis is the innermost of what is left, because
+  over a reduced one there, rows with a gap behind each, the second stage would add pairwise). The mean of the pixels of a (512, 512, 3) uint8 image:
+  0.16 ms, was 13. Neighbouring reduced axes that are one run of memory are merged into one axis first (`MergeNeighbours`): as two
+  stages they took longer than the walk. Integers whose float64 sum may leave 2^53 are rounded first, as NumPy's buffer does, and summed by
+  `NumPySlabReduce` while the innermost axis is kept. Everything else (such sums with the innermost axis reduced, whose pairwise runs
+  NumPy's buffers cut; stepped or reversed floats) keeps the walk.
+- The bits that depend on the order go back to the older routes: a result that is NaN (which payload survives), and an extreme
+  that is a zero when the operand holds a -0.0 at all (`HasNegativeZero`).
+- The loops carry `AggressiveOptimization`: without it they run in tier 0, five to ten times slower, for the first 100 ms of a
+  process, which is all that a short program sees.
+- Hooks (thread-static): `NumPySlabReduce.Disabled` gives the older routes' bytes, layout included, `Runs` proves which ran. Gate:
+  `Math/ReductionOverNarrowRowsTests.cs`.
 
 ## `np.mean`: NumPy's `_mean`
 
@@ -329,15 +414,14 @@ result struct).
   axis route), every axis their flat route, any other set (two axes or more, or the empty tuple) ONE reduction over the
   set: `DefaultEngine.ReduceAddOverAxes` / `MeanOverAxes` (`Default.Reduction.Add.Axes.cs`) run `NumPyReduceIterator`
   with `NumPyAddLoops`, the result owning its data in the iterator's layout.
-- The products' sum streams where that is exact: with the same dimensions and one memory order (both C- or both
-  F-contiguous), a float32 / float64 / complex128 result and one axis or every axis, `np.evaluate(Sum(Cast(a) * Cast(w),
-  axis))` replaces the product buffer (the same products rounded in the result dtype, added in np.sum's order).
-  Everything else forms the product in NumPy's ufunc layout (`Shape.NpyIterOutputShape`) and sums it. The fused
+- The products' sum streams for a float32 / float64 / complex128 result over one axis or every axis, whatever the layouts
+  are, one weight per row or column included: `np.evaluate(Sum(Cast(a) * Cast(w), axis))` replaces the product buffer (the
+  same products rounded in the result dtype, added in the order in which NumPy's product would lie in memory). Everything
+  else forms the product in NumPy's ufunc layout (`Shape.NpyIterOutputShape`) and sums it. The fused
   weighted-sum kernel (`DirectILKernelGenerator.WeightedSum.cs`, public API shipped in 0.70.0) is no longer called: it
   added both sums in its own SIMD order, a few ULP off NumPy's pairwise sums.
 - Residuals: a decimal operand with NaN weights raises np.sum's `OverflowException` (NaN into decimal); an unweighted
-  complex128 mean over several NaNs keeps np.sum's NaN per part, not NumPy's (group 8); broadcast weights form the
-  product.
+  complex128 mean over several NaNs keeps np.sum's NaN per part, not NumPy's (group 8).
 - Gates: `Statistics/np.average.NumPyPort.Test.cs`, `Statistics/np.average.TupleAxes.Test.cs`,
   `Backends/Iterators/NDIterEmptyIterationTests.cs` (an empty iteration runs no inner loop); the oracle holds average
   strict (`ByteExactArithmeticUnaryOps`, `Average_NoDivergenceIsExcused`).
@@ -458,9 +542,8 @@ index (`DONT_NEGATE_STRIDES`: a reversed run is visited from its high address do
   min, NaN → 0xFFFF or 0, so "take iff strictly greater" is the fold step for all four rules). AXIS picks ROW (a SIMD core
   per ±1-stride row, a branch-free masked fold for rows ≤ 16, the out-of-line branchy fold otherwise) or SLAB (the
   elementwise pair-select over 4096-lane blocks, a stepped inner run gathered first).
-- np.evaluate's flat `Max`/`Min` over a float16 child use the same walks (`TryExactFlatMinMaxHalf`: a leaf in place, a
-  computed child in NumPy's layout); the `dtype=float16` flat path casts first; the `(Half, Half)` axis kernel key is an
-  adapter onto the walk.
+- np.evaluate's `Max`/`Min` of a float16 operand are np.max / np.min themselves; the `dtype=float16` flat path casts first;
+  the `(Half, Half)` axis kernel key is an adapter onto the walk.
 - `np.ptp` (NumPy's `subtract(maximum.reduce, minimum.reduce)`) inherits the walks: its NaN is the same first NaN,
   quieted by HALF_subtract's float32 arithmetic.
 - Gates: `Math/HalfMinMaxLayoutTests.cs` (NumPy-probed bit literals), the raw-byte `half_minmax` tier, the float16
@@ -569,8 +652,6 @@ every layout, axis and keepdims. Integers, bool, char and decimal are np.sum / n
   deviations too (three reads, no buffer). Otherwise the copy is materialized for `ReduceAdd`, and one fused
   `np.evaluate` pass writes the squared deviations into a K-order buffer. float16 and hosts without dynamic code run
   NumPy's eager statements. Because the sums never walk the view, np.sum's view divergences do not reach nanvar.
-- Open: np.sum's cast-loop rows longer than the buffer reach `dtype=`; `out=` / `where=` / `mean=` / `correction=` and
-  NumPy's parameter order are not implemented.
 - Gates: `nanvarstd.jsonl` (zero excuses), the `nanreduce` / `specials` / `reduce_start` tiers (nanvar/nanstd out of the
   nan-family blankets and in `ByteExactArithmeticUnaryOps`), `Math/np.nanvar.NumPyPort.Test.cs`.
 

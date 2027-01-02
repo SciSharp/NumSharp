@@ -83,16 +83,15 @@ namespace NumSharp.Tests.Interop.MLNet
 
         /// <summary>
         ///     Every scenario, finalized in every order of its participants: a buffer a caller still reaches through an
-        ///     uncounted alias keeps its values, is not freed, and ends with every counted reference given back exactly once;
-        ///     the export counter returns to where it was.
+        ///     uncounted alias keeps its values, is not freed, and ends with every reference the view and its cursors took given
+        ///     back exactly once (the dropped arrays' own are left); the export counter returns to where it was.
         /// </summary>
         /// <remarks>
         ///     <para>Each order is one REAL collection of the scenario's objects (<see cref="LifetimeHarness.StageCollection"/>):
         ///     they are made unreachable and their finalizers run on the finalizer thread in the chosen order.</para>
         ///     <para>The view's and the cursor's finalizers used <c>Release</c>, whose decrement to zero frees the buffer at
-        ///     once, so whenever the source array's own finalizer (an <c>Abandon</c>) ran first, they freed a buffer an alias
-        ///     still read. A real collection happened to pick the passing order for this bridge; the failing ones were reachable
-        ///     all the same.</para>
+        ///     once, under an alias that still read it (the arrays had a finalizer of their own then, which gave their reference
+        ///     back; they have none, and theirs stays counted).</para>
         /// </remarks>
         [TestMethod]
         public void Finalizers_InEveryOrder_NeverFreeUnderAReachableAlias_AndGiveEachReferenceBackOnce()
@@ -106,7 +105,7 @@ namespace NumSharp.Tests.Interop.MLNet
                 {
                     runs++;
                     int exports = NDArrayMLNetInterop.LiveExports;
-                    (IArraySlice alias, string orderText, LifetimeHarness.FinalizationReport report) = StageScenario(build, order);
+                    (IArraySlice alias, int arrays, string orderText, LifetimeHarness.FinalizationReport report) = StageScenario(build, order);
                     LifetimeHarness.RunStagedCollection(report);
 
                     List<NDArray> poison = LifetimeHarness.Poison(N, 777.0);
@@ -126,8 +125,8 @@ namespace NumSharp.Tests.Interop.MLNet
 
                     if (alias.IsReleased)
                         failures.Add($"{name} [{orderText}]: the buffer was freed while an alias still reaches it");
-                    if (count != 0)
-                        failures.Add($"{name} [{orderText}]: reference count {count} after every holder was finalized (0 expected: -1 = freed, > 0 = a reference never given back)");
+                    if (count != arrays)
+                        failures.Add($"{name} [{orderText}]: reference count {count} after every holder was finalized ({arrays} expected, the dropped arrays' own: -1 = freed, more = a reference never given back)");
                     if (NDArrayMLNetInterop.LiveExports != exports)
                         failures.Add($"{name} [{orderText}]: exports {exports} -> {NDArrayMLNetInterop.LiveExports}");
                     if (failures.Count > before)
@@ -135,7 +134,7 @@ namespace NumSharp.Tests.Interop.MLNet
                 }
             }
 
-            Assert.AreEqual(2 + 2 + 6 + 2 + 6 + 24, runs, "the scenarios' orders were not all run");
+            Assert.AreEqual(1 + 1 + 1 + 1 + 2 + 2, runs, "the scenarios' orders were not all run");
             if (failures.Count > 0)
                 Assert.Fail($"{broken} of {runs} finalization orders broke the lifetime contract:\n" + string.Join("\n", failures.Take(40)));
         }
@@ -250,13 +249,13 @@ namespace NumSharp.Tests.Interop.MLNet
         /// <param name="order">The finalization order, as indices into the participants that have a finalizer.</param>
         /// <returns>The alias, the order's text, and the staged collection's report.</returns>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static (IArraySlice, string, LifetimeHarness.FinalizationReport) StageScenario(Func<Scenario> build, int[] order)
+        private static (IArraySlice, int, string, LifetimeHarness.FinalizationReport) StageScenario(Func<Scenario> build, int[] order)
         {
             Scenario s = build();
             object[] finalizable = Finalizable(s);
             object[] ordered = Array.ConvertAll(order, i => finalizable[i]);
             string text = string.Join(" → ", Array.ConvertAll(ordered, o => o.GetType().Name));
-            return (s.Alias, text, LifetimeHarness.StageCollection(ordered));
+            return (s.Alias, LifetimeHarness.ArraysOver(s.Alias, s.Participants), text, LifetimeHarness.StageCollection(ordered));
         }
 
         /// <summary>The participants of <paramref name="s"/> whose type has a finalizer of its own, in declaration order.</summary>

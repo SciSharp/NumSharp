@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Runtime.Intrinsics;
+using NumSharp.Utilities;
 
 namespace NumSharp.Tests.Math
 {
@@ -60,6 +62,28 @@ namespace NumSharp.Tests.Math
             index = System.Math.Max(index, 0);
             index = System.Math.Min(index, IndexClamp);
             return (ulong)(index >> 19);
+        }
+
+        /// <summary>
+        /// <c>NDFloatMath.Tanh(float)</c> finds its subinterval with one compare, NumPy with a <c>Max</c> and a <c>Min</c>, which the
+        /// vector forms keep. Which subinterval it is depends on 10 bits of the operand: with every value of them, both signs, and the
+        /// other bits at their ends and in between, the scalar gives the bits of the vectors, among them those of ±0, the subnormals,
+        /// the infinities and the NaNs.
+        /// </summary>
+        /// <remarks>All 2^32 operands were compared when either form was written.</remarks>
+        [TestMethod]
+        public void TanhFloat32_InEverySubinterval_IsTheVectorForm()
+        {
+            foreach (uint sign in new[] { 0u, 0x80000000u })
+                for (uint pattern = 0; pattern < 1024; pattern++)
+                    foreach (uint rest in new[] { 0u, 1u, 0x0fffffu, 0x155555u, 0x1fffffu })
+                    {
+                        float x = System.BitConverter.UInt32BitsToSingle(sign | pattern >> 2 << 23 | (pattern & 3) << 21 | rest);
+                        uint alone = System.BitConverter.SingleToUInt32Bits(NDFloatMath.Tanh(x));
+                        System.BitConverter.SingleToUInt32Bits(NDFloatMath.Tanh(Vector128.Create(x)).ToScalar()).Should().Be(alone, "of 0x{0:x8} in four lanes", System.BitConverter.SingleToUInt32Bits(x));
+                        System.BitConverter.SingleToUInt32Bits(NDFloatMath.Tanh(Vector256.Create(x)).GetElement(5)).Should().Be(alone, "of 0x{0:x8} in eight", System.BitConverter.SingleToUInt32Bits(x));
+                        System.BitConverter.SingleToUInt32Bits(NDFloatMath.Tanh(Vector512.Create(x)).GetElement(11)).Should().Be(alone, "of 0x{0:x8} in sixteen", System.BitConverter.SingleToUInt32Bits(x));
+                    }
         }
 
         [TestMethod]

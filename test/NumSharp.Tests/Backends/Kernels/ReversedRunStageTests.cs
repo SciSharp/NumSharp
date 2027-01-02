@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using AwesomeAssertions;
 using NumSharp.Backends.Kernels;
 
@@ -15,7 +17,7 @@ namespace NumSharp.Tests.Backends.Kernels
     /// </summary>
     /// <remarks>
     ///     The dtypes cover every SIMD lane width (1, 2, 4 and 8 bytes; signed, unsigned, float and bool) and the lengths
-    ///     each vector group's edges (32 lanes of a byte, 16 of an int16, 8 and 4 above): one group, one element more and
+    ///     each vector group's edges at 128, 256 and 512 bits. Cover one group, one element more and
     ///     one less, four groups (the unrolled loop) and the scalar tail after them. The fenced test puts every reversed
     ///     operand against an inaccessible page on both sides, so a load or store that leaves the view ends the test host.
     /// </remarks>
@@ -32,7 +34,7 @@ namespace NumSharp.Tests.Backends.Kernels
         ///     Lengths around every vector group: 0 and 1, both sides of one, two and four groups of each lane width, and
         ///     odd tails behind several unrolled iterations.
         /// </summary>
-        private static readonly long[] Lengths = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 131, 263 };
+        private static readonly long[] Lengths = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 131, 255, 256, 257, 263 };
 
         /// <summary>
         ///     Random values of <paramref name="dt"/>: whole numbers in [0, 100) (a float gets a quarter on top, bool takes
@@ -388,8 +390,20 @@ namespace NumSharp.Tests.Backends.Kernels
         [DoNotParallelize] // reads the process-wide kernel caches another test may clear (GeneratedDelegates.ClearInnerLoop)
         public void ReversedIterations_RunTheReversedRunVariants()
         {
-            if (!DirectILKernelGenerator.CanReverseLanes(NPTypeCode.Int32))
-                Assert.Inconclusive("The host has no 256-bit AVX2 lane reversal: reversed operands keep the gather route.");
+            bool available = DirectILKernelGenerator.VectorBits switch
+            {
+                128 => Sse2.IsSupported || AdvSimd.Arm64.IsSupported,
+                256 => Avx2.IsSupported,
+                512 => Avx512F.IsSupported,
+                _ => false
+            };
+            foreach (var type in new[] { NPTypeCode.Int32, NPTypeCode.Double })
+                Assert.AreEqual(available, DirectILKernelGenerator.CanReverseLanes(type), type.ToString());
+            bool narrow = available && (DirectILKernelGenerator.VectorBits != 512 || Avx512BW.IsSupported);
+            foreach (var type in new[] { NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.Int16 })
+                Assert.AreEqual(narrow, DirectILKernelGenerator.CanReverseLanes(type), type.ToString());
+            if (!available)
+                return;
 
             var key = InnerLoopKernelKey.Binary(BinaryOp.Add, NPTypeCode.Int32, NPTypeCode.Int32, NPTypeCode.Int32);
             var a = np.arange(100).astype(np.int32);

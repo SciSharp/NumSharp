@@ -370,7 +370,7 @@ bytes)` on `slice.Address + Shape.Offset × itemsize`; the import takes the poin
   managed values during the run, so an input referenced only by the argument list can be collected while
   native code reads it; the same holds for anything that keeps a value past a call (`OrtIoBinding`,
   `SessionOptions.AddInitializer`, `OrtValue.CreateSequence`). `session.Run(NDArray…)` does this for you.
-  The full lifetime and garbage-collection analysis: `docs/plans/interop-lifetime-gc-analysis.md`.
+  The full lifetime and garbage-collection analysis: [interop-lifetime-gc-analysis.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/interop-lifetime-gc-analysis.md).
 
 ## Threads and disposal
 
@@ -527,5 +527,5 @@ an older ORT the tests of their behaviour report Inconclusive and the test of th
   from NumSharp column slices with its unread `Label` input fed as zeros, and checked against ML.NET's scores
 - [Interoperability overview](index.md) - the contract every bridge builds on
 - [Python & numpy (pythonnet)](pythonnet-numpy.md) - the sibling bridge whose lifetime model this one mirrors
-- Package README: `src/NumSharp.Interop.OnnxRuntime/README.md` · plan: `docs/plans/onnxruntime.md` ·
-  the 2026-10 rework and its record: `docs/plans/onnxruntime-rework.md`
+- Package README: `src/NumSharp.Interop.OnnxRuntime/README.md` · plan: [onnxruntime.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/onnxruntime.md) ·
+  the 2026-10 rework and its record: [onnxruntime-rework.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/onnxruntime-rework.md)

@@ -66,11 +66,20 @@ namespace NumSharp
         /// </summary>
         /// <param name="new_shape">Shape of resized array. A 0-d shape resizes to a scalar.</param>
         /// <param name="refcheck">
-        ///     If <c>true</c> (default), reference counting is used to check that this array's buffer
-        ///     is not shared with another array before resizing (when the total size changes).
-        ///     Set to <c>false</c> to skip that check.
+        ///     If <c>true</c> (default), an array whose buffer another array uses is not resized (when the total size changes), as
+        ///     in NumPy. The reference count answers while nobody has shared the buffer, or whoever did was disposed. A view that was
+        ///     dropped without <see cref="NDArray.Dispose"/> is still counted, so then the garbage collector is asked whether it is
+        ///     there. Set to <c>false</c> to skip the check: a view in use keeps the old buffer and its values.
         /// </param>
-        /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.ndarray.resize.html</remarks>
+        /// <remarks>
+        ///     https://numpy.org/doc/stable/reference/generated/numpy.ndarray.resize.html
+        ///     <para><b>Dispose views before a resize that has to be fast.</b> Asking the collector takes 0.1 to 0.4 ms after a recent
+        ///     view, and a full collection after an old one or while a view is in use: 14 to 60 ms beside a million live objects.</para>
+        ///     <para><b>In a Debug build, and in the first calls of a method</b>, .NET keeps every temporary of a method until it
+        ///     returns. After <c>np.sum(a["1:"])</c> the same method cannot resize <c>a</c> there: write
+        ///     <c>using (var part = a["1:"]) ...</c>, or pass <c>refcheck: false</c>. A view that was dropped by a method that has
+        ///     returned is no obstacle in any build.</para>
+        /// </remarks>
         /// <exception cref="IncorrectShapeException">
         ///     If this array is not single-segment (contiguous); if growing/shrinking an array that
         ///     does not own its data or (with <paramref name="refcheck"/>) is referenced by another

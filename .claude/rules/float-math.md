@@ -96,11 +96,15 @@ only AFTER its operand and length checks, as NumPy's `arr_interp` / `arr_interp_
 positional-dtype convenience overloads.
 - Real float32/float64 are byte-identical to NumPy 2.5.4: `Math.Asinh/Acosh/Atanh` and the `MathF` twins call the same
   MSVC `ucrtbase` CRT as `npy_asinh/acosh/atanh` (specials, ±inf, NaN, subnormals and ±0 included).
-- These are the one arc family NumPy has no active SIMD kernel for on win-amd64 (its SVML `asinh`/`acosh`/`atanh` are
-  AVX-512/Linux-gated), so byte parity requires the scalar CRT on both sides, and parity is the speed ceiling. The kernel
-  is a non-unrolled scalar loop (`EmitUnaryScalarLoop`; there is no `Vector<double>.Asinh`) with raw-pointer direct
-  calls. Do not unroll it (the CRT call latency dominates) or vectorize it (`TensorPrimitives` is itself scalar and
-  0-ULP for these three precisely because no correctly rounded vector form exists; a SIMD polynomial would diverge).
+- `DoubleInverseHyperbolic` checks the host's scalar bits before using a dense kernel. On win-x64 the four-lane path
+  uses the CRT's compensated `log1p` form and retains `Math.Log` for its rounding. Linux x64 without FMA uses the
+  unfused AVX reduction and the two-part centers derived from `LogReductionData`. The existing Linux AVX-512 path
+  has its own host check. An unrecognized library or unsupported CPU uses the scalar kernel.
+- `DoubleHyperbolic` handles `sinh` and `cosh` on the unit interval. Windows evaluates positive magnitudes through
+  the CRT and restores the odd sign for `sinh`. Linux x64 distinguishes fused and unfused arithmetic. The latter
+  uses the shared exponential table without AVX2 gathers. Preserve the grouping and probe cutoffs on both hosts.
+  Only use these kernels for independent output. Finish a short final tile in place after gathering a strided
+  row. See `Math/DenseInverseHyperbolicTests.cs`, `Math/DenseHyperbolicTests.cs` and the dense hyperbolic plan.
 - Integer/bool tier to float per `ResolveUnaryFloatReturnType` (bool/i8/u8 → f16, i16/u16/char → f32, i32+ → f64).
   float16 is byte-exact through `Half.Asinh/Acosh/Atanh` (they compute in float32, NumPy's `astype 'e'->'f'`). Decimal
   goes through the decimal→double bridge (15 significant digits in the valid domain; out-of-domain NaN/inf throws
@@ -152,10 +156,24 @@ sine polynomial), so `MathF.Exp`/`Log`/`Sin`/`Cos` differ from NumPy on many inp
   multiply-add. Verified over all 2³² float32 inputs and, at float64, every sign × exponent × 2²⁰ mantissa prefix plus
   random full-width patterns. Gates: `numpy_f32_kernels.jsonl`, `numpy_f64_kernels.jsonl`, with tanh carved out of the
   unary-ULP excuse at both widths (`NumPyPortedFloat64Kernels`).
-- The tanh coefficient fetch is a transpose, not a gather: a subinterval's 8 float32 coefficients are 8 consecutive
+- Without hardware FMA, scalar tanh uses `NDFloatMath.TanhSoftware.cs`. A float32 product is exact in float64.
+  If the sum lands on a float32 midpoint or in the subnormal range, the BCL resolves the rounding. For float64,
+  ordinary Horner steps are accepted only when an error bound proves the same rounded result as the fused steps.
+  An ambiguous step replays a suffix with the original fused arithmetic. Keep the per-interval bounds in sync with the
+  table centers and polynomial if they change. `TanhSoftwareTests` exercises both paths on the same CPU, including
+  one-ULP discriminators and midpoint cases. Worker1's AVX-only Linux NumPy wheel can dispatch tanh to a different
+  scalar algorithm, so check the pinned oracle data and the fused transcription for exactness on this machine.
+- The tanh coefficient fetch is a transpose on AVX2, not a gather: a subinterval's 8 float32 coefficients are 8 consecutive
   floats (one `Vector256`), so the whole table read is 8 contiguous row loads and an 8×8 transpose, where a gather per
-  coefficient issues 8 `vgatherdps`. float64 stays scalar (its lookup would cost 18 gathers per 4 lanes). `Vector512` is
-  composed from two verified `Vector256` halves.
+  coefficient issues 8 `vgatherdps`. With AVX-512 it is NumPy's permute over the table by COLUMNS (`TanhColumnsF32`, on a cache
+  line): `Vector512` picks a coefficient of all 32 subintervals at once, `Vector256` with two permutes and a blend, never with one
+  of 512 bits, which lowers the clock of everything around it. The scalar finds its subinterval with one compare and keeps the
+  sign in the vector register, for its latency: a recurrence waits for every tanh. All forms were compared over all 2³² operands.
+  Dense fresh float64 results of at least 512 elements can take `NDFloatMath.TanhDense` on AVX2/FMA.
+  It transposes four rows of 18 doubles in groups of four, using two adjacent values per row for the
+  offset and constant coefficient. This preserves the scalar Horner order without 18 gathers. A block
+  containing an exceptional exponent and the final one to three lanes use the scalar port. Keep
+  `SixMathOracleTests.DoubleTanhEveryIntervalIndexAndMixedMantissas` byte-exact.
 - Specials (mostly consequences of NumPy blanking NaN lanes before its range compares): any NaN (quiet, signalling,
   either sign, any payload) returns `0x7fc00000` (.NET's `float.NaN` is `0xffc00000`); `exp` saturates at
   `x ≥ 88.72283935546875` → `+inf` and `x ≤ -103.97208404541015625` → `+0`, the band between giving subnormals through
@@ -200,19 +218,16 @@ np.evaluate's nodes all take them (a win-amd64 pin, like hypot: glibc rounds dif
   Specials by hand: a NaN passes through untouched (a signalling NaN stays signalling), `-1` → `-inf`, `+inf` → `+inf`,
   `x < -1` and `-inf` → the POSITIVE quiet NaN. Probed on 320,000 inputs per dtype (tiny, subnormal, (-1, 1), near -1,
   [1, 10], up to the largest finite value) and 100,000-element grid digests.
-- `expm1` / `expm1f`: outside `[-ln 2, ln 1.5]` the UCRT returns exactly `exp(x) - 1` (`expf(x) - 1f`, at and beyond the
-  float32 roundings of the same constants), so those results are NumPy's bits. Inside the band it runs an undocumented
-  polynomial (not correctly rounded; every public formula tested was rejected), so the band runs Sun's `s_expm1.c`
-  (`NDLog1pExpm1Math.Expm1Sun`, shared with the random samplers' `Generator.Expm1`; float32 rounds the float64 result
-  once): 58% / 57% of in-band inputs equal, never more than 2 (float64) / 3 (float32) ULP away, tiny arguments and -0.0
-  unchanged, a NaN untouched, `-inf` → `-1`. Oracle: branch (S1).
-- `np.logaddexp` / `np.logaddexp2` (`NDLogAddExpMath`, NumPy's `npy_logaddexp` statements) run the log1p model, so
-  logaddexp is bit-exact at float64 / float32 / float16, the cancellation regime included (the fdlibm log1p it ran before
-  was one ULP off, amplified up to 16,384 result ULP near zero). logaddexp2 inherits np.exp2's residual: .NET's
-  `double.Exp2` / `float.Exp2` (= `Math.Pow(2, x)`) differ from the UCRT's `exp2` on ~0.02% / 0.04% of inputs (one ULP,
-  amplified where the result cancels); Core takes no P/Invoke, so the UCRT's exp2 itself is out of reach.
-- `NDLogAddExpMath.Log1p` / `Log1pf` stay public as the portable fdlibm ports (≤ 1 ULP from the UCRT); no kernel calls
-  them. float64 `exp`/`log`/`sin`/`cos` agree with NumPy bit for bit on win-amd64.
+- On Windows x64, `expm1` and `expm1f` use separate rational approximations inside the open interval
+  `(-ln 2, ln 1.5)`. Do not contract the multiply/add operations or reorder the final division and multiplication.
+  The last bit of the real loop can be amplified by cancellation in complex `expm1`. At and beyond those bounds
+  the UCRT returns `exp(x) - 1` at the loop precision. The portable Sun algorithm remains in use by random sampling.
+- `NDLogAddExpMath` follows NumPy's `npy_logaddexp` and `npy_logaddexp2`. On glibc x64, the nonnegative
+  log1p term uses the double fdlibm port, rounded once for float32 before the final addition. The Windows x64
+  UCRT model stays separate. Differences in the host exp2 can still propagate through a cancellation.
+- `ComplexCancellationOracleTests` checks the Windows band at both precisions and the complex cancellation
+  cases. On Linux x64, regenerate the host-specific sqrt and logaddexp bytes with
+  `python test/oracle/gen_libm_linux.py` after regenerating the source corpus.
 - Gates: `Math/Log1pExpm1NumPyLoops.Test.cs` (the finding's values, the specials, NaN pass-through, SHA-256 digests of
   100,000-element grids, the cancellation pairs), the `unary_extra` / `specials` / `precision` tiers (log1p carved out
   of the unary blanket at both widths, `UcrtModelExactKernels`).
@@ -238,10 +253,12 @@ quiets a signalling NaN).
 ## `np.hypot` and the complex modulus: the UCRT's hypot
 
 float64 `np.hypot` and the complex functions that take a modulus (`NDComplexMath.Hypot`: `sqrt`, `log` and so `log2` /
-`log10`, `log1p`; complex `abs` has its own fused `cabs`) run the win-amd64 UCRT's `hypot` (`Utilities/NDHypotMath.cs`): `sqrt(x*x + y*y)` with the operands
+`log10`, `log1p`; `NDComplexMath.Sign`, which divides each part by it; complex `abs` has its own fused `cabs`, whose last bit
+differs for a quarter of all numbers) run the win-amd64 UCRT's `hypot` (`Utilities/NDHypotMath.cs`): `sqrt(x*x + y*y)` with the operands
 scaled by a power of two outside `[2^-500, 2^500]`, which makes it faithfully rounded and bit-identical to NumPy. Special
 values: an infinity beats a NaN (`+inf`), else the FIRST NaN operand is returned verbatim (payload and sign). The
-`Vector256` body (`NDHypotMath.Simd.cs`) computes the same `sqrt(hi*hi + lo*lo)` per lane. Complex `log`/`log2`/`log10`
+`Vector256` body (`NDHypotMath.Simd.cs`) computes the same `sqrt(hi*hi + lo*lo)` per lane; it takes a repeated number as the second
+operand, so a NaN repeated on the FIRST side has a loop of its own (`HypotXScalarF64` / `F32`). Complex `log`/`log2`/`log10`
 near 1 keep a ≤ 2-ULP real-part difference: they run a managed log1p where the UCRT runs its own. Gates:
 `Math/HypotTests.cs` (the 8-element SIMD body and a broadcast included), the elementwise tiers (hypot left the libm
 excuse).
@@ -250,7 +267,8 @@ excuse).
 
 The complex128 unary ufuncs in `Utilities/NDComplexMath.cs` (sqrt, log, log2, log10, log1p, exp, exp2, expm1, square,
 reciprocal, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, arctan, arcsinh, arccosh, arctanh, conjugate, negative,
-positive) match NumPy 2.5.4 bit for bit including the NaN SIGN. win-amd64 NumPy runs MSVC UCRT's complex functions, whose
+positive) are checked against NumPy 2.5.4 including NaN signs. The [gap replay](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-gap-closure/README.md)
+lists remaining numerical differences. win-amd64 NumPy runs MSVC UCRT's complex functions, whose
 "produce a NaN" slots emit the positive `NPY_NAN` (`0x7ff8…`), while .NET's `double.NaN` is `0xfff8…`. Per path:
 - a positive-NaN constant where NumPy canonicalises;
 - `hypot`/`cexp`/`ctanh` propagate the input NaN's sign;
@@ -260,5 +278,23 @@ positive) match NumPy 2.5.4 bit for bit including the NaN SIGN. win-amd64 NumPy 
 
 The oracle compares these ops' complex NaNs raw-byte (`ComplexNanContractOps` + `BitDiff.Compare(nanBitExact)` + a
 `DiffHasSignFlip` hard failure) over the ±0/±inf/±NaN grid with both NaN signs. Complex and float16 `sign`/`maximum` keep
-the input NaN bits, as NumPy does. complex128 runs scalar through `System.Numerics.Complex` operators / `Complex.Pow`,
-about 2× slower than NumPy.
+the input NaN bits, as NumPy does. complex128 runs scalar, about 2× slower than NumPy.
+
+On Linux x64 `tan(complex128)` follows the host `ctan` formula. The order of `sin(x)*cos(x)/cos²(x)` is
+observable even at imaginary zero. For finite imaginary parts up to magnitude 354, `TanFinite` is also used
+by the repeated-coordinate cache in `DenseUnaryLookup`. On Windows the cache uses the Kahan factors
+from `TanhFinite`. Keep `GlibcTan` separate so the Windows loop can inline. Keep the NaN signs, zero components and large
+imaginary fallback covered. The Linux reference bytes for the four portable oracle tiers come from
+`test/oracle/gen_ctan_linux.py`. See [Project D](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-project-d/README.md).
+
+## complex128 products and quotients: never `Complex`'s `*` and `/`
+
+Since .NET 11 `System.Numerics.Complex`'s `*` and `/` compute a result of two NaN parts again and answer with infinities and
+zeros (C99's Annex G): `1j * (inf + infj)` is `-inf + infj` there and `nan + nanj` in NumPy and on .NET 8 to 10. Its product
+and quotient with a `double` differ in the sign of a zero part too. A loop that uses them depends on the runtime, so each one
+names NumPy's formula: `NDComplexMath.Multiply` (np.multiply's fused kernel), `NDComplexMath.TextbookMultiply` (a loop without
+the vector kernel: a matmul without BLAS), `ComplexDivideNumPy` (np.divide), `ComplexDivideByCountLikeNumPy` (a mean),
+`NDComplexMath.SmithDivide` (the managed LU). `+`, `-` and `==` are the same on every runtime. Generic arithmetic is the
+operator too: `T * T` under `INumberBase<T>` with `T = Complex` needs a branch of its own (`DefaultEngine.DotValues`,
+`CrossProduct.Product`), and no search for `Complex` finds it. Gate: `Math/ComplexRuntimeOperatorTests.cs`, whose failures only
+the net10.0 build on .NET 11 can show.

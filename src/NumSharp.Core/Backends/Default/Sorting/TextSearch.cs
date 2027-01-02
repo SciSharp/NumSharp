@@ -165,7 +165,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="fromUnit">The first unit compared (the units before it are known equal).</param>
         /// <param name="unit">1 for <c>S</c>, 4 for <c>U</c>.</param>
         /// <returns>-1, 0 or 1.</returns>
-        internal static int CompareMixed(byte* a, int unitsA, byte* b, int unitsB, int fromUnit, int unit)
+        private static int CompareMixed(byte* a, int unitsA, byte* b, int unitsB, int fromUnit, int unit)
         {
             int common = Math.Min(unitsA, unitsB);
             if (fromUnit < common)
@@ -202,7 +202,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="unit">1 for <c>S</c>, 4 for <c>U</c>.</param>
         /// <returns>-1, 0 or 1.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static int CompareStrings(byte* a, int unitsA, byte* b, int unitsB, int fromUnit, int unit)
+        private static int CompareStrings(byte* a, int unitsA, byte* b, int unitsB, int fromUnit, int unit)
             => unitsA == unitsB
                 ? TextArgReduce.CompareFrom(a, b, fromUnit * unit, unitsA * unit, unit)
                 : CompareMixed(a, unitsA, b, unitsB, fromUnit, unit);
@@ -221,7 +221,7 @@ namespace NumSharp.Backends.Sorting
         /// <remarks>Most comparisons of a binary search are decided by the head; the vector compare it skips was a call
         ///     whose fixed cost exceeded the comparison (the search over a one-unit haystack took 6.4 ns a step).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static int CompareDirect(byte* a, int unitsA, byte* b, int unitsB, int unit)
+        private static int CompareDirect(byte* a, int unitsA, byte* b, int unitsB, int unit)
         {
             if (unitsA == unitsB)
             {

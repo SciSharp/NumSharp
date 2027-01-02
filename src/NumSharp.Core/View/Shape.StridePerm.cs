@@ -23,7 +23,7 @@ namespace NumSharp
         ///     equal magnitudes keeping their original axis order (NumPy's comparator tie-breaks
         ///     on the perm index — "C-order is the default in the face of ambiguity").
         /// </summary>
-        internal static int[] SortedStridePerm(long[] strides)
+        private static int[] SortedStridePerm(long[] strides)
         {
             int ndim = strides.Length;
             var perm = new int[ndim];
@@ -137,6 +137,8 @@ namespace NumSharp
         ///     slowest (probed 2.4.2: copying a <c>(4, 3)</c> row-broadcast with order='K'
         ///     yields byte strides <c>(8, 32)</c> — F-contiguous).
         /// </summary>
+        /// <returns>These dimensions with the strides of a dense buffer in this memory order, at offset 0; no array is shared with this
+        ///     shape.</returns>
         internal readonly Shape KeepOrder()
         {
             var dims = (long[])dimensions.Clone();

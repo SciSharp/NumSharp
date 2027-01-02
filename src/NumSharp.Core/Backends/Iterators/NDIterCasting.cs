@@ -495,7 +495,7 @@ namespace NumSharp.Backends.Iteration
         /// </returns>
         /// <exception cref="NotSupportedException"><paramref name="type"/> is Complex or not a storage dtype.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static double ReadAsDouble(void* ptr, NPTypeCode type)
+        internal static double ReadAsDouble(void* ptr, NPTypeCode type)
         {
             return type switch
             {

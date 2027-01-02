@@ -356,7 +356,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="op">The comparison of A against B.</param>
         /// <param name="aIndex">The operand slot A is read from.</param>
         /// <returns>The kernel.</returns>
-        internal static unsafe NDInnerLoopFunc ManagedKernel(TextCompareOp op, int aIndex)
+        private static unsafe NDInnerLoopFunc ManagedKernel(TextCompareOp op, int aIndex)
             => (dataptrs, strides, count, auxdata) =>
             {
                 byte* pa = (byte*)dataptrs[aIndex], pb = (byte*)dataptrs[1 - aIndex], po = (byte*)dataptrs[2];

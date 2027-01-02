@@ -63,6 +63,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The requested fresh-result memory order ('C'/'F'/'A'/'K'), or <c>'\0'</c> to mean <c>'K'</c> (today's layout heuristic). Read through <see cref="Order"/>.</summary>
         private readonly char _order;
 
+        /// <summary>The keywords of a <see cref="CompiledExpression"/>'s evaluation: np.evaluate's own defaults, whose result lies in
+        ///     memory as NumPy's would. <c>default</c> is for internal evaluations and differs in that.</summary>
+        internal static readonly NDEvaluateOptions OfHandle = new(null, null, 'K');
+
         /// <summary>
         ///     Build a resolved keyword bundle. All arguments are already validated by the API — an
         ///     unset value is expressed as <c>null</c> / <c>'\0'</c> so <c>default</c> stays the no-override
@@ -102,11 +106,24 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The options of the natural evaluation.</returns>
         internal NDEvaluateOptions ForNaturalResult() => new NDEvaluateOptions(null, null, _order);
 
+        /// <summary>The same keywords with another <c>order=</c>: what <c>'A'</c> comes to for a call
+        ///     (DefaultEngine.ResolveAnyOrder).</summary>
+        /// <param name="order"><c>'C'</c> or <c>'F'</c>.</param>
+        /// <returns>The options.</returns>
+        internal NDEvaluateOptions WithOrder(char order) => new NDEvaluateOptions(Dtype, _casting, order, Where, DtypeDescr);
+
         /// <summary>True when a <c>where=</c> write mask was supplied (the fused pass runs masked).</summary>
         internal bool HasWhere => Where is not null;
 
         /// <summary>The effective out= cast rule — the request, or <see cref="NPY_CASTING.NPY_SAME_KIND_CASTING"/> when unset.</summary>
         internal NPY_CASTING Casting => _casting ?? NPY_CASTING.NPY_SAME_KIND_CASTING;
+
+        /// <summary>
+        ///     True when the caller gave <c>casting=</c>. A reduction needs the difference: unset, its <c>out=</c> follows the
+        ///     NumPy function's own rule (np.sum writes with an unsafe cast, np.argmax takes a safe one), where an elementwise
+        ///     result falls back to <c>same_kind</c>.
+        /// </summary>
+        internal bool HasExplicitCasting => _casting.HasValue;
 
         /// <summary>The effective fresh-result order char — the request, or <c>'K'</c> when unset.</summary>
         internal char Order => _order == '\0' ? 'K' : _order;

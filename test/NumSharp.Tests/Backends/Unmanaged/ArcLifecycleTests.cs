@@ -28,15 +28,18 @@ namespace NumSharp.Tests.Backends.Unmanaged
     {
         // ----- helpers ------------------------------------------------------
 
-        private static long GetRefCount(IArraySlice slice)
+        /// <summary>The counted references on the buffer behind a slice, read from the block's private state.</summary>
+        /// <param name="slice">A storage's slice.</param>
+        /// <returns>The count; -1 once the buffer was released.</returns>
+        /// <remarks>The count is declared by the disposer's base type: a block that owns its memory has a subclass of it, whose
+        ///     own type does not list a base's private fields.</remarks>
+        internal static long GetRefCount(IArraySlice slice)
         {
-            var mb = slice.MemoryBlock;
-            var dispField = mb.GetType()
-                .GetField("_disposer", BindingFlags.NonPublic | BindingFlags.Instance);
-            var disp = dispField!.GetValue(mb);
-            var rcField = disp!.GetType()
-                .GetField("_refCount", BindingFlags.NonPublic | BindingFlags.Instance);
-            return (long)rcField!.GetValue(disp)!;
+            object disposer = GetDisposer(slice);
+            FieldInfo count = null;
+            for (var type = disposer.GetType(); count is null; type = type.BaseType!)
+                count = type.GetField("_refCount", BindingFlags.NonPublic | BindingFlags.Instance);
+            return (long)count.GetValue(disposer)!;
         }
 
         /// <summary>
@@ -45,6 +48,8 @@ namespace NumSharp.Tests.Backends.Unmanaged
         ///     to it is the only way to observe "reclaimed after the last alias died":
         ///     any probe that can still ask <c>IsReleased</c> IS a reachable alias.
         /// </summary>
+        /// <param name="slice">A storage's slice.</param>
+        /// <returns>The disposer.</returns>
         private static object GetDisposer(IArraySlice slice)
         {
             var mb = slice.MemoryBlock;
@@ -119,17 +124,23 @@ namespace NumSharp.Tests.Backends.Unmanaged
 
         // ----- finalizer safety net ------------------------------------------
 
+        /// <summary>
+        ///     Collecting an array that was dropped frees nothing while another alias of its buffer is reachable, and leaves its
+        ///     reference counted; the buffer goes with the last alias.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when the buffer is freed early, or not after
+        ///     the last alias died.</exception>
         [TestMethod]
-        public void Finalizer_AbandonsRef_ButNeverFreesUnderALiveAlias()
+        public void CollectedArray_NeverFreesUnderALiveAlias()
         {
-            // The NDArray finalizer proves only that THAT wrapper died — it proves
+            // A collected NDArray proves only that THAT wrapper died — it proves
             // nothing about other reachable aliases of the same buffer (the boxed
-            // slice held here is exactly such an alias). It therefore ABANDONS its
-            // ref (count drops, no free): freeing here was the
-            // SlicingWithNegativeIndex1 use-after-free. The buffer is reclaimed by
-            // the block's own finalizer in the GC cycle after the LAST alias dies —
-            // proven via a WeakReference to the inner Disposer, since any probe that
-            // can still ask IsReleased is itself a reachable alias.
+            // slice held here is exactly such an alias). It therefore has no
+            // finalizer: freeing here was the SlicingWithNegativeIndex1
+            // use-after-free. The buffer is reclaimed by the block's own finalizer
+            // in the GC cycle after the LAST alias dies — proven via a WeakReference
+            // to the inner Disposer, since any probe that can still ask IsReleased
+            // is itself a reachable alias.
             //
             // Frame discipline: a single-shot test method JITs at tier-0, whose
             // untracked eval-stack temps root everything they ever held until
@@ -140,13 +151,12 @@ namespace NumSharp.Tests.Backends.Unmanaged
             var (ndAlive, released, refCount, firstValue, weakDisposer) = ObserveWhileAliasHeld_ThenDropAlias(weak, holder);
 
             ndAlive.Should().BeFalse("NDArray should be collected after GC");
-            released.Should().BeFalse(
-                "the finalizer must ABANDON its ref, not free — the slice alias could still read the buffer");
-            refCount.Should().Be(0, "the NDArray's counted reference was dropped by the finalizer");
-            firstValue.Should().Be(0d, "the abandoned-but-aliased buffer stays readable");
+            released.Should().BeFalse("the slice alias could still read the buffer");
+            refCount.Should().Be(1, "an array has no finalizer: the reference of one that was dropped stays counted");
+            firstValue.Should().Be(0d, "the aliased buffer stays readable");
 
             // The alias was dropped inside the helper: the block's own finalizer
-            // must now reclaim the buffer (abandoned refs never leak). Young collection
+            // must now reclaim the buffer, whatever the count says. Young collection
             // first (the Disposer is at most gen 1 here), full ones only if it survived —
             // as strong as the full collection this replaced (GcQuiescence.WaitCollected).
             GcQuiescence.WaitCollected(weakDisposer);
@@ -166,7 +176,7 @@ namespace NumSharp.Tests.Backends.Unmanaged
             static (bool ndAlive, bool released, long refCount, double firstValue, WeakReference weakDisposer)
                 ObserveWhileAliasHeld_ThenDropAlias(WeakReference weak, IArraySlice[] holder)
             {
-                // The wrapper was allocated a moment ago: a young collection finalizes it, a full
+                // The wrapper was allocated a moment ago: a young collection finds it, a full
                 // one is the fallback if it somehow survived (GcQuiescence.WaitCollected).
                 GcQuiescence.WaitCollected(weak);
 
@@ -515,8 +525,8 @@ namespace NumSharp.Tests.Backends.Unmanaged
             c.Dispose();
             // c held the ONE counted reference (ReshapeCore disposed its internal copy
             // wrapper eagerly), so this LAST deterministic Dispose frees at refcount 0 —
-            // the ARC contract's eager-free path, previously blocked by the orphan
-            // intermediate whose abandoned ref only drained via the finalizer. (The raw
+            // the ARC contract's eager-free path, which an orphan intermediate would
+            // block, as its reference would stay counted. (The raw
             // _refCount of a released disposer is a sentinel, so only the release state
             // is asserted — the same shape as ReshapeContiguous_SharesRefCount.)
             c_slice.IsReleased.Should().BeTrue("last counted ref disposed — the copy's buffer frees eagerly");
@@ -791,11 +801,15 @@ namespace NumSharp.Tests.Backends.Unmanaged
             w.IsAlive.Should().BeFalse();
         }
 
+        /// <summary>
+        ///     An array nobody disposes is collected like any object, in one collection: it has no finalizer that would keep it for
+        ///     another.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when it survives, or takes its reference or its
+        ///     buffer with it.</exception>
         [TestMethod]
-        public void UndisposedNDArray_BecomesCollectable_ViaFinalizer()
+        public void UndisposedNDArray_BecomesCollectable_AndLeavesItsReference()
         {
-            // Without explicit Dispose, the NDArray still becomes collectable
-            // — it just takes one extra GC cycle (finalizer + reclaim).
             static (WeakReference weak, IArraySlice slice) MakeAndDrop()
             {
                 var a = new NDArray(NPTypeCode.Double, new Shape(1000), fillZeros: false);
@@ -804,16 +818,15 @@ namespace NumSharp.Tests.Backends.Unmanaged
 
             var (w, slice) = MakeAndDrop();
 
-            // The wrapper is young: a young collection surfaces it to the finalizer and the
-            // drain runs it (a short weak reference is cleared at that first collection);
-            // full collections only if it survived (GcQuiescence.WaitCollected).
+            // The wrapper is young: a young collection finds it; full collections only if it
+            // survived (GcQuiescence.WaitCollected).
             GcQuiescence.WaitCollected(w);
 
             w.IsAlive.Should().BeFalse("NDArray should be reclaimed");
             slice.IsReleased.Should().BeFalse(
-                "the finalizer ABANDONS its ref — this reachable slice alias can still read the buffer; " +
+                "this reachable slice alias can still read the buffer; " +
                 "the block's own finalizer frees it only after the alias dies");
-            GetRefCount(slice).Should().Be(0, "the NDArray's counted reference was dropped by the finalizer");
+            GetRefCount(slice).Should().Be(1, "nothing gives a dropped array's reference back");
         }
 
         // ----- multi-NDArray same Storage (manual sharing) -------------------
@@ -840,45 +853,43 @@ namespace NumSharp.Tests.Backends.Unmanaged
             slice.IsReleased.Should().BeTrue();
         }
 
-        // ----- bare-storage alias survives finalizer reclaim ------------------
+        // ----- bare-storage alias survives its array's collection -------------
 
         /// <summary>
         ///     The <c>SlicingWithNegativeIndex1</c> macOS-CI use-after-free, made
         ///     deterministic: the <c>np.arange</c> NDArray temp dies immediately while its
         ///     buffer is aliased by a bare <see cref="UnmanagedStorage"/> (which holds no
-        ///     counted ARC reference). The NDArray finalizer must ABANDON its ref, not free
-        ///     — a free here returned the buffer to the pool under the live alias, so the
-        ///     next same-size allocation overwrote it (CI read 0 where 8 was stored).
+        ///     counted ARC reference). Collecting the temp must free nothing: a free here
+        ///     returned the buffer to the pool under the live alias, so the next same-size
+        ///     allocation overwrote it (CI read 0 where 8 was stored).
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when the temp survives a collection, or the
+        ///     buffer does not.</exception>
         /// <remarks>
-        ///     Each iteration forces the temp's finalizer with a YOUNG collection
-        ///     (<see cref="GcQuiescence.CollectYoung"/>) and then proves it ran: the temp held the
-        ///     buffer's only counted reference, so a refcount of 0 means its finalizer abandoned it in
-        ///     THIS iteration — an iteration that silently skipped the finalizer cannot pass. The temp
-        ///     is allocated immediately before the collection, so it is gen-0 garbage; should it ever
-        ///     have been promoted past gen 1, the iteration falls back to a full drain rather than
-        ///     assert vacuously. A full drain per iteration (the original form) marked the whole
-        ///     test-run heap — ~95 ms each in a full suite run, 19 s for this loop.
+        ///     Each iteration collects the temp with a YOUNG collection and proves through a weak
+        ///     reference that it is gone in THIS iteration (<see cref="GcQuiescence.WaitCollected(WeakReference, int)"/>:
+        ///     full collections only should it have been promoted), so an iteration cannot pass
+        ///     vacuously. A full collection per iteration (the original form) marked the whole test-run
+        ///     heap — ~95 ms each in a full suite run, 19 s for this loop.
         /// </remarks>
         [TestMethod]
-        public void AliasedBaseBuffer_SurvivesFinalizerOfItsLastNDArray()
+        public void AliasedBaseBuffer_SurvivesTheCollectionOfItsLastNDArray()
         {
             [MethodImpl(MethodImplOptions.NoInlining)]
-            static UnmanagedStorage Make() => new UnmanagedStorage(np.arange(10).GetData(), new Shape(1, 10));
+            static (UnmanagedStorage storage, WeakReference temp) Make()
+            {
+                var temp = np.arange(10);
+                return (new UnmanagedStorage(temp.GetData(), new Shape(1, 10)), new WeakReference(temp));
+            }
 
             for (int i = 0; i < 200; i++)
             {
-                var a = Make();
-                GcQuiescence.CollectYoung();
-                if (GetRefCount(a.InternalArray) != 0)
-                    GcQuiescence.CollectFull();   // the temp outlived gen 1 somehow: find it the slow way
-
-                GetRefCount(a.InternalArray).Should().Be(0,
-                    "iteration {0}: the arange temp's finalizer must have run and ABANDONED its reference", i);
+                var (a, temp) = Make();
+                GcQuiescence.WaitCollected(temp).Should().BeTrue("iteration {0}: nothing reaches the arange temp", i);
                 a.InternalArray.IsReleased.Should().BeFalse(
-                    "iteration {0}: the aliased base buffer must survive the arange temp's finalizer", i);
+                    "iteration {0}: the aliased base buffer must survive the arange temp", i);
                 // A same-size allocation would steal a wrongly-pooled buffer and
-                // overwrite it — with the abandon contract it gets fresh memory.
+                // overwrite it — while the alias is reachable it gets fresh memory.
                 using var thief = np.full(new Shape(10), 7777L, np.int64);
                 // The view is 0-d, so its element is read without coordinates (two would be "too many indices").
                 a.GetView(":, 1:").GetView("-1, -2").GetValue<long>().Should().Be(8L,

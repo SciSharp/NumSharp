@@ -148,7 +148,7 @@ namespace NumSharp
         }
 
         /// <summary>The user's chararray inputs of one guarded ufunc call (each the marked plain view, or null).</summary>
-        internal readonly struct UfuncInputMarks
+        private readonly struct UfuncInputMarks
         {
             /// <summary>The first marked input, or null.</summary>
             private readonly NDArray _mark0;

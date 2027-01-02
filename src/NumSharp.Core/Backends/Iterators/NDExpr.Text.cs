@@ -53,6 +53,10 @@ using NumSharp.Backends.Strings;
 // sequence would hold (its K-order layout), so the stage meets NumPy's operand — and the sub-tree's own
 // errors come first, as in NumPy's statement order.
 //
+// A node that several others read is lowered once: `e = names == "paris"; e & ~e` is one comparison, and all its readers get
+// that stage's result. A shared node that calls a DELEGATE becomes a stage of its own (NDExprValueStage) even though it
+// computes on numbers, because its readers may end up in several statements and each would call the delegate again.
+//
 // Only a delegate (NDExpr.Call) refuses text, in every phase: its parameters are numbers, and NumPy has
 // no such node to follow (StringComputationNotSupportedException). Every other answer, value or error,
 // is NumPy's own, raised per call when the statement runs.
@@ -72,8 +76,8 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentNullException"><paramref name="text"/> is null.</exception>
         /// <remarks>
         ///     The text is an INPUT of the evaluation, not IL: one compiled program serves every text value of the same
-        ///     tree, so a literal that varies per call compiles nothing new (unlike a numeric literal, which is baked into
-        ///     the kernel). Its width is read by the comparison per call. A C# <c>string</c> is always <c>str</c>; compare
+        ///     tree, so a literal that varies per call compiles nothing new, as a number does not (NDExpr.Literals.cs). Its width is
+        ///     read by the comparison per call. A C# <c>string</c> is always <c>str</c>; compare
         ///     an <c>S</c> array against a 0-d <c>S</c> array (<c>np.array(bytes, dtype: "S")</c> reshaped to 0-d), since
         ///     NumPy's <c>bytes</c> and <c>str</c> never compare (<c>UFuncTypeError</c>).
         /// </remarks>
@@ -96,7 +100,23 @@ namespace NumSharp.Backends.Iteration
         ///     program-build bug, never a user's error.</exception>
         /// <remarks>Every other answer about text — NumPy's value or NumPy's error — comes from the stage when the call runs,
         ///     in NumPy's statement order, never from the lowering.</remarks>
-        internal abstract NDExprLowered LowerText(NDExprTextLowering ctx);
+        internal NDExprLowered LowerText(NDExprTextLowering ctx)
+        {
+            if (IsLeaf)
+                return LowerNode(ctx);
+            NDExprStack.Descend();
+            if (ctx.Lowered.TryGet(this, out var done))
+                return done;
+            var lowered = ctx.ComputedOnce(this, LowerNode(ctx));
+            ctx.Lowered.Set(this, lowered);
+            return lowered;
+        }
+
+        /// <summary>One node's part of <see cref="LowerText"/>: lowers the operands, in evaluation order, then this node over
+        ///     them.</summary>
+        /// <param name="ctx">The lowering of one program.</param>
+        /// <returns>The lowered node, or a text value.</returns>
+        internal virtual NDExprLowered LowerNode(NDExprTextLowering ctx) => Definition.LowerText(ctx);
     }
 
     /// <summary>
@@ -155,6 +175,14 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The program's input signature; <see cref="NPTypeCode.String"/> marks a text input.</summary>
         private readonly NPTypeCode[] _inputTypes;
 
+        /// <summary>The nodes that must be evaluated once whatever reads them, or null
+        ///     (<see cref="NDExprSharedNodes.CallsReadByStatements"/>).</summary>
+        private readonly HashSet<NDExpr> _once;
+
+        /// <summary>What each node was lowered to, for its other readers: its stages exist, and must not be recorded
+        ///     again.</summary>
+        internal readonly NDExprNodeMap<NDExprLowered> Lowered = new();
+
         /// <summary>Per original input: its index among the remainder's inputs, or -1 for a text input.</summary>
         private readonly int[] _remainderIndex;
 
@@ -171,17 +199,14 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The stages, in evaluation order (a stage's operands never name a later stage).</summary>
         internal readonly List<NDExprTextStage> Stages = new();
 
-        /// <summary>The stage a root reduction became (a reduction or a weighted average of text, root-only like every
-        ///     reduction), or -1: the call validates <c>out=</c> by the reduction's rules and refuses the elementwise
-        ///     keywords for it.</summary>
-        internal int RootReductionStage = -1;
-
         /// <summary>Creates the lowering of a program over <paramref name="inputTypes"/>.</summary>
         /// <param name="inputTypes">The program's input signature (embedded arrays in binding order, or the positional
         ///     operands).</param>
-        internal NDExprTextLowering(NPTypeCode[] inputTypes)
+        /// <param name="once">The nodes to evaluate into an array before anything reads them, or null.</param>
+        internal NDExprTextLowering(NPTypeCode[] inputTypes, HashSet<NDExpr> once = null)
         {
             _inputTypes = inputTypes;
+            _once = once;
             _remainderIndex = new int[inputTypes.Length];
             for (int i = 0; i < inputTypes.Length; i++)
             {
@@ -195,6 +220,26 @@ namespace NumSharp.Backends.Iteration
                 NumericInputs.Add(i);
                 RemainderTypes.Add(inputTypes[i]);
             }
+        }
+
+        /// <summary>A lowering over the same inputs whose stages nobody runs: for asking what a sub-tree would become.</summary>
+        /// <returns>A fresh lowering.</returns>
+        internal NDExprTextLowering Probe() => new(_inputTypes);
+
+        /// <summary>
+        ///     Makes a node that calls a delegate and has several readers a stage of its own, so that they all read one array,
+        ///     NumPy's statement <c>v = f(x)</c>; any other node is returned as it is.
+        /// </summary>
+        /// <param name="node">The node before lowering.</param>
+        /// <param name="lowered">The node after lowering.</param>
+        /// <returns>The leaf of the stage's result, or <paramref name="lowered"/>.</returns>
+        internal NDExprLowered ComputedOnce(NDExpr node, in NDExprLowered lowered)
+        {
+            // Text, or a leaf: its stage has run already.
+            if (_once is null || lowered.IsText || lowered.Node.IsLeaf || !_once.Contains(node))
+                return lowered;
+            var type = lowered.Node.ResolveNumPyTypes(RemainderTypes.ToArray(), out _);
+            return AddStage(new NDExprValueStage(type, NDExprStageOperand.Computed(lowered.Node)));
         }
 
         /// <summary>Whether original input <paramref name="index"/> holds text (S, U or StringDType).</summary>
@@ -240,17 +285,13 @@ namespace NumSharp.Backends.Iteration
             return NDExprLowered.Numeric(new InputNode(RemainderTypes.Count - 1));
         }
 
-        /// <summary>
-        ///     Records the stage a ROOT reduction became (a text reduction or weighted average): the call checks the
-        ///     reduction keywords and validates <c>out=</c> the way a reduction does (<see cref="RootReductionStage"/>).
-        /// </summary>
-        /// <param name="stage">The reduction stage.</param>
-        /// <returns>What reads its result (see <see cref="AddStage"/>).</returns>
-        internal NDExprLowered AddRootReduction(NDExprTextStage stage)
-        {
-            RootReductionStage = Stages.Count;
-            return AddStage(stage);
-        }
+        /// <summary>The stage whose result a lowered value is.</summary>
+        /// <param name="lowered">What lowering a node gave.</param>
+        /// <returns>Its index, or -1 for an input and for a value the remainder computes.</returns>
+        internal int StageOf(in NDExprLowered lowered)
+            => lowered.IsText ? lowered.TextStage
+                : lowered.Node is InputNode leaf && leaf.Index >= NumericInputs.Count ? RemainderStages[leaf.Index - NumericInputs.Count]
+                : -1;
 
         /// <summary>
         ///     The truth stage of a text value (see the file header): records it and returns the remainder leaf of its bool
@@ -302,6 +343,79 @@ namespace NumSharp.Backends.Iteration
                 return NDExprStageOperand.Absent;
             var lowered = original.LowerText(this);
             return Operand(lowered, original);
+        }
+
+        /// <summary>
+        ///     A numeric value that several statements read and that calls a delegate: evaluated once, into the array NumPy's own
+        ///     statement makes of it (<see cref="NDExprSharedNodes.CallsReadByStatements"/>).
+        /// </summary>
+        private sealed class NDExprValueStage : NDExprTextStage
+        {
+            /// <summary>Creates a value stage.</summary>
+            /// <param name="type">The value's dtype.</param>
+            /// <param name="value">The computed sub-tree.</param>
+            public NDExprValueStage(NPTypeCode type, NDExprStageOperand value) : base("value", type, value)
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <returns>The operand's own array: evaluating it was the statement. The caller keeps the operand it is handed back
+            ///     instead of releasing it.</returns>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0];
+        }
+
+        /// <summary>
+        ///     E2: the truth value of a text operand as a bool array, for a logical node, a where's condition or an
+        ///     Any / All / CountNonzero reduction that then reads it in the fused remainder (NumPy's structure: the cast, then
+        ///     the bool loop).
+        /// </summary>
+        private sealed class NDExprTruthStage : NDExprTextStage
+        {
+            /// <summary>The truth route.</summary>
+            private readonly NDExprTruthRule Rule;
+
+            /// <summary>Creates a truth stage.</summary>
+            /// <param name="rule">The route of the reader.</param>
+            /// <param name="text">The text operand.</param>
+            public NDExprTruthStage(NDExprTruthRule rule, NDExprStageOperand text)
+                : base(rule == NDExprTruthRule.Cast ? "astype(bool)" : "nonzero", NPTypeCode.Boolean, text)
+            {
+                Rule = rule;
+            }
+
+            /// <inheritdoc/>
+            /// <remarks>
+            ///     NumPy casts inside its iterator, so the reader's result takes its layout from the ORIGINAL operand, in which a
+            ///     broadcast axis abstains: a dense truth array would vote instead (a row-broadcast text array's K-order cast is
+            ///     F-contiguous, probed). So a broadcast operand's truth is computed over the operand with every stride-0 axis
+            ///     cut to one element and broadcast back: the same stride-0 pattern, every distinct element read once. Any other
+            ///     layout keeps its memory order (<see cref="NDStringTruth.Truth"/> lays the result out like astype(order='K')).
+            /// </remarks>
+            /// <exception cref="SystemError">The cast route over a <c>U</c> element that is one unit above U+10FFFF (NumPy's
+            ///     <c>PyUnicode_New</c> refusal).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+            {
+                var text = args[0];
+                var flavor = Rule switch
+                {
+                    NDExprTruthRule.Cast => NDStringTruth.Flavor.Cast,
+                    NDExprTruthRule.Nonzero => NDStringTruth.Flavor.Nonzero,
+                    _ => NDStringUfuncs.IsVString(text) ? NDStringTruth.Flavor.Cast : NDStringTruth.Flavor.Nonzero,
+                };
+                if (!text.Shape.IsBroadcasted)
+                    return NDStringTruth.Truth(text, flavor);
+
+                // One element along every stride-0 axis (the slice keeps the stride; the axis is now length 1).
+                var dims = text.Shape.dimensions;
+                var strides = text.Shape.strides;
+                var key = new StringBuilder();
+                for (int k = 0; k < dims.Length; k++)
+                    key.Append(k == 0 ? "" : ",").Append(strides[k] == 0 && dims[k] > 1 ? "0:1" : ":");
+                using var distinct = text[key.ToString()];
+                using var truth = NDStringTruth.Truth(distinct, flavor);
+                // The broadcast view holds its own reference on the truth buffer, so the compact array can be released here.
+                return NDArray.broadcast_to(truth, text.Shape);
+            }
         }
     }
 
@@ -469,8 +583,9 @@ namespace NumSharp.Backends.Iteration
         /// <param name="engine">The engine evaluating the call (its members are NumPy's statements).</param>
         /// <param name="args">The operand arrays, parallel to <see cref="Operands"/> (null for an absent one). The caller owns
         ///     them and disposes the ones it made after the call.</param>
-        /// <returns>A fresh array the caller owns (never one of <paramref name="args"/>), of <see cref="ResultType"/> (a text
-        ///     result's own descriptor).</returns>
+        /// <returns>A fresh array the caller owns, of <see cref="ResultType"/> (a text result's own descriptor). One of
+        ///     <paramref name="args"/> only when the call made it (<see cref="NDExprValueStage"/>): it is then the caller's to
+        ///     keep.</returns>
         internal abstract NDArray Execute(DefaultEngine engine, NDArray[] args);
 
         /// <summary>
@@ -485,37 +600,6 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InvalidOperationException">The stage takes no keywords — a driver bug.</exception>
         internal virtual NDArray ExecuteInto(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
             => throw new InvalidOperationException($"np.evaluate's '{Name}' stage takes no out= / where= of its own: a driver bug.");
-    }
-
-    /// <summary>
-    ///     E1: a comparison with a text operand, through <see cref="NDStringUfuncs.BinaryGuard"/> — the guard <c>np.equal</c>
-    ///     and its siblings run, which computes NumPy's result or raises NumPy's error.
-    /// </summary>
-    internal sealed class NDExprComparisonStage : NDExprTextStage
-    {
-        /// <summary>Creates a comparison stage.</summary>
-        /// <param name="ufunc">NumPy's ufunc name of the comparison (<c>"equal"</c> … <c>"greater_equal"</c>).</param>
-        /// <param name="left">The first operand.</param>
-        /// <param name="right">The second operand.</param>
-        internal NDExprComparisonStage(string ufunc, NDExprStageOperand left, NDExprStageOperand right)
-            : base(ufunc, NPTypeCode.Boolean, left, right)
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">NumPy has no loop for the operand pair (S with U, text with a number: its
-        ///     <c>UFuncTypeError</c> text naming the operand classes).</exception>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ufunc text).</exception>
-        /// <exception cref="ValueError">A StringDType ordering meets an NA of a <c>None</c>-like descriptor, or two
-        ///     StringDType operands carry incompatible NA objects (NumPy's texts).</exception>
-        /// <exception cref="InvalidOperationException">Neither operand is text — a lowering bug (a stage is only made for a
-        ///     node with a text operand).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-            // The guard answers every pair with a text operand: the comparison of two strings (S/S, U/U, T/T, T/U, U/T, any
-            // widths and NA objects), or NumPy's refusal; it returns null only when neither operand is text.
-            => NDStringUfuncs.BinaryGuard(Name, args[0], args[1])
-               ?? throw new InvalidOperationException(
-                   $"np.evaluate's '{Name}' stage has no text operand ({args[0].dtype}, {args[1].dtype}): a lowering bug.");
     }
 
     /// <summary>The route a NumPy reader takes to a string's truth value (<see cref="NDStringTruth.Flavor"/>).</summary>
@@ -537,153 +621,6 @@ namespace NumSharp.Backends.Iteration
     }
 
     /// <summary>
-    ///     E2: the truth value of a text operand as a bool array, for a logical node, a where's condition or an
-    ///     Any / All / CountNonzero reduction that then reads it in the fused remainder (NumPy's structure: the cast, then
-    ///     the bool loop).
-    /// </summary>
-    internal sealed class NDExprTruthStage : NDExprTextStage
-    {
-        /// <summary>The truth route.</summary>
-        internal readonly NDExprTruthRule Rule;
-
-        /// <summary>Creates a truth stage.</summary>
-        /// <param name="rule">The route of the reader.</param>
-        /// <param name="text">The text operand.</param>
-        internal NDExprTruthStage(NDExprTruthRule rule, NDExprStageOperand text)
-            : base(rule == NDExprTruthRule.Cast ? "astype(bool)" : "nonzero", NPTypeCode.Boolean, text)
-        {
-            Rule = rule;
-        }
-
-        /// <inheritdoc/>
-        /// <remarks>
-        ///     NumPy casts inside its iterator, so the reader's result takes its layout from the ORIGINAL operand, in which a
-        ///     broadcast axis abstains: a dense truth array would vote instead (a row-broadcast text array's K-order cast is
-        ///     F-contiguous, probed). So a broadcast operand's truth is computed over the operand with every stride-0 axis
-        ///     cut to one element and broadcast back: the same stride-0 pattern, every distinct element read once. Any other
-        ///     layout keeps its memory order (<see cref="NDStringTruth.Truth"/> lays the result out like astype(order='K')).
-        /// </remarks>
-        /// <exception cref="SystemError">The cast route over a <c>U</c> element that is one unit above U+10FFFF (NumPy's
-        ///     <c>PyUnicode_New</c> refusal).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-        {
-            var text = args[0];
-            var flavor = Rule switch
-            {
-                NDExprTruthRule.Cast => NDStringTruth.Flavor.Cast,
-                NDExprTruthRule.Nonzero => NDStringTruth.Flavor.Nonzero,
-                _ => NDStringUfuncs.IsVString(text) ? NDStringTruth.Flavor.Cast : NDStringTruth.Flavor.Nonzero,
-            };
-            if (!text.Shape.IsBroadcasted)
-                return NDStringTruth.Truth(text, flavor);
-
-            // One element along every stride-0 axis (the slice keeps the stride; the axis is now length 1).
-            var dims = text.Shape.dimensions;
-            var strides = text.Shape.strides;
-            var key = new StringBuilder();
-            for (int k = 0; k < dims.Length; k++)
-                key.Append(k == 0 ? "" : ",").Append(strides[k] == 0 && dims[k] > 1 ? "0:1" : ":");
-            using var distinct = text[key.ToString()];
-            using var truth = NDStringTruth.Truth(distinct, flavor);
-            // The broadcast view holds its own reference on the truth buffer, so the compact array can be released here.
-            return NDArray.broadcast_to(truth, text.Shape);
-        }
-    }
-
-    /// <summary>
-    ///     E2: <c>np.isnan</c> of a text operand through the engine's ufunc: True for a <c>StringDType</c> NA whose NA object
-    ///     is NaN-like; <c>S</c> / <c>U</c> raise NumPy's own refusal.
-    /// </summary>
-    internal sealed class NDExprIsNanStage : NDExprTextStage
-    {
-        /// <summary>Creates an isnan stage.</summary>
-        /// <param name="x">The operand.</param>
-        internal NDExprIsNanStage(NDExprStageOperand x) : base("isnan", NPTypeCode.Boolean, x)
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">An <c>S</c> / <c>U</c> operand (NumPy: <c>ufunc 'isnan' not supported for the input
-        ///     types ...</c>).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.IsNan(args[0], null, null, null);
-    }
-
-    /// <summary>
-    ///     A cast with text on either side, <c>x.astype(target)</c> — a statement of its own in NumPy, so its result is the
-    ///     K-order array astype returns. E2: text to a number (NumPy's parse: <c>int(str)</c>, <c>float(str)</c>, ...). E3: a
-    ///     number to text (NumPy's <c>str()</c> of each element, cut to a fixed width: <c>int64 → &lt;U21</c>, <c>U2</c> keeps two
-    ///     characters) and text to text (a recast between classes, widths and NA objects).
-    /// </summary>
-    internal sealed class NDExprCastStage : NDExprTextStage
-    {
-        /// <summary>The target dtype, a whole descriptor (a text one carries its class, width and NA object).</summary>
-        internal readonly DType Target;
-
-        /// <summary>Creates a cast stage.</summary>
-        /// <param name="x">The operand (text, or a number for a text target).</param>
-        /// <param name="target">The target dtype: a number, a bool, or a text descriptor.</param>
-        internal NDExprCastStage(NDExprStageOperand x, DType target) : base("astype", target.typecode, x)
-        {
-            Target = target;
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="ValueError">An element that does not parse (NumPy's <c>invalid literal for int() ...</c>, <c>could
-        ///     not convert string to float: ...</c>), or a <c>StringDType</c> NA cast to a non-nullable type.</exception>
-        /// <exception cref="OverflowError">A parsed integer out of the target's range (NumPy's
-        ///     <c>OverflowError</c>).</exception>
-        /// <exception cref="UnicodeEncodeError">A <c>U</c> / StringDType element outside ASCII cast to <c>S</c> (NumPy's
-        ///     ascii codec refusal).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0].astype(Target, copy: true);
-    }
-
-    /// <summary>
-    ///     E2: a numpy.strings function (<see cref="StringsNode"/>) through the engine's own implementation: the checks,
-    ///     the NA rules and the errors of <c>np.strings.{name}</c>.
-    /// </summary>
-    internal sealed class NDExprStringsStage : NDExprTextStage
-    {
-        /// <summary>The function.</summary>
-        internal readonly NDExprStringsFunction Function;
-
-        /// <summary>Creates a strings stage.</summary>
-        /// <param name="fn">The function.</param>
-        /// <param name="operands">Its operands: <c>x</c>, or <c>a, sub, start, end</c> for a search.</param>
-        internal NDExprStringsStage(NDExprStringsFunction fn, NDExprStageOperand[] operands)
-            : base(StringsNode.NumPyNameOf(fn), StringsNode.ResultTypeOf(fn), operands)
-        {
-            Function = fn;
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">No loop for the operand classes (a non-text <c>x</c> / <c>a</c>, an <c>S</c> array with a
-        ///     <c>str</c> substring, <c>isdecimal</c> / <c>isnumeric</c> over <c>S</c>), or two <c>StringDType</c> operands
-        ///     with different NA objects.</exception>
-        /// <exception cref="TypeError">A <c>start</c> / <c>end</c> that cannot reach int64 by a same_kind cast.</exception>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
-        /// <exception cref="ValueError">A <c>StringDType</c> NA the function's rule refuses, or <c>index</c> / <c>rindex</c>
-        ///     without a match.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-        {
-            int predicate = StringsNode.PredicateKindOf(Function);
-            if (predicate >= 0)
-                return NDStringMethods.Predicate(predicate, args[0], null, null, null);
-            return Function switch
-            {
-                NDExprStringsFunction.StrLen => NDStringMethods.StrLen(args[0], null, null, null),
-                NDExprStringsFunction.Find => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.RFind => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.Count => NDStringMethods.FindLike(Name, TextMethodOp.Count, args[0], args[1], args[2], args[3]),
-                // index / rindex are find / rfind whose ufunc name makes a missing match raise (np.strings.index's own call).
-                NDExprStringsFunction.Index => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.RIndex => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.StartsWith => NDStringMethods.FindLike(Name, TextMethodOp.StartsWith, args[0], args[1], args[2], args[3]),
-                _ => NDStringMethods.FindLike(Name, TextMethodOp.EndsWith, args[0], args[1], args[2], args[3]),
-            };
-        }
-    }
-
-    /// <summary>
     ///     The text half of a program (see the file header): the stages in evaluation order and either the numeric remainder
     ///     over the numeric inputs and the numeric stage results, or the TEXT ROOT — the text value that is the evaluation's
     ///     whole result. Immutable after construction and shared by every call of its program.
@@ -699,21 +636,22 @@ namespace NumSharp.Backends.Iteration
         internal readonly NDExpr Remainder;
 
         /// <summary>The original input index of each of the remainder's numeric inputs, in order.</summary>
-        internal readonly int[] NumericInputs;
+        private readonly int[] NumericInputs;
 
         /// <summary>The remainder's input dtypes (the numeric inputs', then each numeric stage result's).</summary>
-        internal readonly NPTypeCode[] RemainderTypes;
+        private readonly NPTypeCode[] RemainderTypes;
 
         /// <summary>Per remainder input after <see cref="NumericInputs"/>: the stage whose result it is.</summary>
-        internal readonly int[] RemainderStages;
+        private readonly int[] RemainderStages;
 
         /// <summary>The evaluation's result when it is text: a text input of the call (a bare text leaf as the whole
         ///     expression) or a text stage's result; <see cref="NDExprStageOperandKind.Absent"/> when the result is the numeric
         ///     remainder's.</summary>
         internal readonly NDExprStageOperand TextRoot;
 
-        /// <summary>The stage a root reduction (or weighted average) of text became, or -1 (see
-        ///     <see cref="NDExprTextLowering.RootReductionStage"/>).</summary>
+        /// <summary>The stage that a reduction (or weighted average) of text at the root of the expression became, or -1: the call
+        ///     validates <c>out=</c> by the reduction's rules and refuses the elementwise keywords for it. One inside the expression
+        ///     is a stage like any other.</summary>
         internal readonly int RootReductionStage;
 
         /// <summary>Creates the plan.</summary>
@@ -807,13 +745,16 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="StringComputationNotSupportedException">A delegate (<c>NDExpr.Call</c>) gets a text argument.</exception>
         internal static NDExprTextPlan Lower(NDExpr bound, NPTypeCode[] inputTypes)
         {
-            var ctx = new NDExprTextLowering(inputTypes);
+            // Any node may turn out to have a text operand, and then runs on its own: a delegate's value that several nodes read
+            // is evaluated first whoever they are. One temporary more than needed when they stay fused.
+            var once = NDExprSharedNodes.CallsReadByStatements(bound, static _ => true);
+            var ctx = new NDExprTextLowering(inputTypes, once);
             var root = bound.LowerText(ctx);
             // A text value at the root is the evaluation's result itself: a text stage's array, or a copy of a text input
             // (np.evaluate always answers with an array of its own); the call casts it into the keywords.
             var textRoot = root.IsText ? ctx.Operand(root, null) : NDExprStageOperand.Absent;
             return new NDExprTextPlan(ctx.Stages.ToArray(), root.IsText ? null : root.Node, ctx.NumericInputs.ToArray(),
-                ctx.RemainderTypes.ToArray(), ctx.RemainderStages.ToArray(), textRoot, ctx.RootReductionStage);
+                ctx.RemainderTypes.ToArray(), ctx.RemainderStages.ToArray(), textRoot, bound is ReduceNode or WeightedAverageNode ? ctx.StageOf(root) : -1);
         }
     }
 
@@ -824,35 +765,21 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class InputNode
     {
         /// <inheritdoc/>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
             => ctx.IsTextInput(_index) ? NDExprLowered.Text(_index) : NDExprLowered.Numeric(ctx.Renumber(this));
     }
 
     public sealed partial class ConstNode
     {
         /// <inheritdoc/>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx) => NDExprLowered.Numeric(this);
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx) => NDExprLowered.Numeric(this);
 
-        /// <summary>
-        ///     This literal as the 0-d operand NumPy's ufunc would see: a Python <c>bool</c> / <c>int</c> / <c>float</c> /
-        ///     <c>complex</c> (marked weak), or the NumPy scalar a <c>Half</c> / <c>char</c> stands for, or a strong decimal —
-        ///     the marks <see cref="NDArray.MarkAsCSharpLiteral{TArray}"/> gives a C# literal, so a refusal names the class
-        ///     NumPy names (<c>_PyLongDType</c> for a Python int).
-        /// </summary>
+        /// <summary>This literal as the 0-d operand of a statement (<see cref="NDExprNumber.ToOperandArray"/>): the value it has in
+        ///     the running evaluation.</summary>
         /// <returns>A new 0-d array the caller owns.</returns>
-#pragma warning disable NDW012 // not a leak: MarkAsCSharpLiteral hands back the 0-d it was given (marked), which is returned to the caller that owns it
-        internal NDArray ToOperandArray() => _kind switch
-        {
-            NDExprLiteralKind.Bool => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_i != 0)),
-            NDExprLiteralKind.Int => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_i)),
-            NDExprLiteralKind.UInt64 => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_u)),
-            NDExprLiteralKind.Float => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_f)),
-            NDExprLiteralKind.Complex => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_c)),
-            NDExprLiteralKind.Half => NDArray.MarkAsCSharpLiteral(NDArray.Scalar((Half)_f)),
-            NDExprLiteralKind.Decimal => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_m)),
-            _ => NDArray.MarkAsCSharpLiteral(NDArray.Scalar((char)_i)),
-        };
-#pragma warning restore NDW012
+        /// <exception cref="InvalidOperationException">The literal is bound and no evaluation runs that would bring its value: a
+        ///     defect of the caller.</exception>
+        internal NDArray ToOperandArray() => Current.ToOperandArray();
     }
 
     public sealed partial class BinaryNode
@@ -862,7 +789,7 @@ namespace NumSharp.Backends.Iteration
         ///     np.add concatenates two strings of one class (StringDType with U or a Python str too), np.multiply repeats a
         ///     StringDType string an integer number of times, and every other pair — S with U, text with a number, any other
         ///     ufunc — raises NumPy's no-loop error when the call runs.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
@@ -872,25 +799,22 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new BinaryNode(_op, l.Node, r.Node));
         }
-
-        /// <summary>The operation (the stage's ufunc).</summary>
-        internal BinaryOp TextOp => _op;
     }
 
     public sealed partial class UnaryNode
     {
         /// <summary>The operation.</summary>
-        internal UnaryOp Op => _op;
+        public UnaryOp Op => _op;
 
         /// <summary>The operand.</summary>
-        internal NDExpr Child => _child;
+        public NDExpr Child => _child;
 
         /// <inheritdoc/>
         /// <remarks>IsNaN of text is the engine's np.isnan (StringDType's NaN-like NA; NumPy's refusal for S / U). np.real /
         ///     np.imag of text compute (the array itself, an all-empty array of its dtype); every other unary ufunc —
         ///     logical_not included — is NumPy's own refusal, raised by the engine's member when the call runs
         ///     (<see cref="NDExprUnaryStage"/>).</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _child.LowerText(ctx);
             if (c.IsText)
@@ -901,6 +825,24 @@ namespace NumSharp.Backends.Iteration
 
             return NDExprLowered.Numeric(ReferenceEquals(c.Node, _child) ? this : new UnaryNode(_op, c.Node));
         }
+
+        /// <summary>
+        ///     E2: <c>np.isnan</c> of a text operand through the engine's ufunc: True for a <c>StringDType</c> NA whose NA object
+        ///     is NaN-like; <c>S</c> / <c>U</c> raise NumPy's own refusal.
+        /// </summary>
+        private sealed class NDExprIsNanStage : NDExprTextStage
+        {
+            /// <summary>Creates an isnan stage.</summary>
+            /// <param name="x">The operand.</param>
+            public NDExprIsNanStage(NDExprStageOperand x) : base("isnan", NPTypeCode.Boolean, x)
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">An <c>S</c> / <c>U</c> operand (NumPy: <c>ufunc 'isnan' not supported for the input
+            ///     types ...</c>).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.IsNan(args[0], null, null, null);
+        }
     }
 
     public sealed partial class CastNode
@@ -909,13 +851,42 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>A cast with text on either side is <c>x.astype(target)</c>, NumPy's own statement: text to a number is
         ///     NumPy's parse, a number to text NumPy's formatting cut to the width, text to text a recast
         ///     (<see cref="NDExprCastStage"/>). A cast of numbers to numbers stays fused.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _child.LowerText(ctx);
             if (c.IsText || _textTarget is not null)
                 return ctx.AddStage(new NDExprCastStage(ctx.Operand(c, _child), _textTarget ?? (DType)_target));
 
             return NDExprLowered.Numeric(ReferenceEquals(c.Node, _child) ? this : new CastNode(c.Node, _target));
+        }
+
+        /// <summary>
+        ///     A cast with text on either side, <c>x.astype(target)</c> — a statement of its own in NumPy, so its result is the
+        ///     K-order array astype returns. E2: text to a number (NumPy's parse: <c>int(str)</c>, <c>float(str)</c>, ...). E3: a
+        ///     number to text (NumPy's <c>str()</c> of each element, cut to a fixed width: <c>int64 → &lt;U21</c>, <c>U2</c> keeps two
+        ///     characters) and text to text (a recast between classes, widths and NA objects).
+        /// </summary>
+        private sealed class NDExprCastStage : NDExprTextStage
+        {
+            /// <summary>The target dtype, a whole descriptor (a text one carries its class, width and NA object).</summary>
+            private readonly DType Target;
+
+            /// <summary>Creates a cast stage.</summary>
+            /// <param name="x">The operand (text, or a number for a text target).</param>
+            /// <param name="target">The target dtype: a number, a bool, or a text descriptor.</param>
+            public NDExprCastStage(NDExprStageOperand x, DType target) : base("astype", target.typecode, x)
+            {
+                Target = target;
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="ValueError">An element that does not parse (NumPy's <c>invalid literal for int() ...</c>, <c>could
+            ///     not convert string to float: ...</c>), or a <c>StringDType</c> NA cast to a non-nullable type.</exception>
+            /// <exception cref="OverflowError">A parsed integer out of the target's range (NumPy's
+            ///     <c>OverflowError</c>).</exception>
+            /// <exception cref="UnicodeEncodeError">A <c>U</c> / StringDType element outside ASCII cast to <c>S</c> (NumPy's
+            ///     ascii codec refusal).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0].astype(Target, copy: true);
         }
     }
 
@@ -924,7 +895,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks><c>np.round(text, decimals)</c> is NumPy's refusal (its first step, <c>np.multiply</c> by 10^decimals,
         ///     has no text loop), raised by the engine's own round when the call runs (<see cref="NDExprRoundStage"/>).</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _child.LowerText(ctx);
             if (c.IsText)
@@ -936,10 +907,10 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class ComparisonNode
     {
         /// <summary>The first operand (a truth test's <c>x</c>, read by the reduction that lowers it).</summary>
-        internal NDExpr Left => _left;
+        public NDExpr Left => _left;
 
         /// <summary>The second operand (a truth test's literal zero).</summary>
-        internal NDExpr Right => _right;
+        public NDExpr Right => _right;
 
         /// <inheritdoc/>
         /// <remarks>
@@ -951,18 +922,18 @@ namespace NumSharp.Backends.Iteration
         /// </remarks>
         /// <exception cref="InvalidOperationException">A truth test over text reached here, which only a lowering bug can
         ///     cause (its reduction lowers it).</exception>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
             if (!l.IsText && !r.IsText)
                 return NDExprLowered.Numeric(ReferenceEquals(l.Node, _left) && ReferenceEquals(r.Node, _right)
                     ? this
-                    : new ComparisonNode(_op, l.Node, r.Node, _truthTest));
-            if (_truthTest)
+                    : new ComparisonNode(_op, l.Node, r.Node, _form));
+            if (IsTruthTest)
                 throw new InvalidOperationException(
                     "np.evaluate's truth test over text was not lowered by its reduction: a program-build bug.");
-            var stage = new NDExprComparisonStage(UfuncName(_op), ctx.Operand(l, _left), ctx.Operand(r, _right));
+            var stage = new NDExprComparisonStage(UfuncName(_op), ctx.Operand(l, _left), ctx.Operand(r, _right), AnswersWithoutLoop);
             return ctx.AddStage(stage);
         }
 
@@ -978,64 +949,73 @@ namespace NumSharp.Backends.Iteration
             ComparisonOp.Greater => "greater",
             _ => "greater_equal",
         };
+
+        /// <summary>
+        ///     E1: a comparison with a text operand, through <see cref="NDStringUfuncs.BinaryGuard"/> — the guard <c>np.equal</c>
+        ///     and its siblings run, which computes NumPy's result or raises NumPy's error.
+        /// </summary>
+        private sealed class NDExprComparisonStage : NDExprTextStage
+        {
+            /// <summary>Creates a comparison stage.</summary>
+            /// <param name="ufunc">NumPy's ufunc name of the comparison (<c>"equal"</c> … <c>"greater_equal"</c>).</param>
+            /// <param name="left">The first operand.</param>
+            /// <param name="right">The second operand.</param>
+            /// <param name="isOperator">Whether it is written <c>==</c> or <c>!=</c>.</param>
+            public NDExprComparisonStage(string ufunc, NDExprStageOperand left, NDExprStageOperand right, bool isOperator = false)
+                : base(ufunc, NPTypeCode.Boolean, left, right)
+                => _isOperator = isOperator;
+
+            private readonly bool _isOperator;
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">NumPy has no loop for the operand pair (S with U, text with a number: its
+            ///     <c>UFuncTypeError</c> text naming the operand classes). An operator answers with a constant there.</exception>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ufunc text).</exception>
+            /// <exception cref="ValueError">A StringDType ordering meets an NA of a <c>None</c>-like descriptor, or two
+            ///     StringDType operands carry incompatible NA objects (NumPy's texts).</exception>
+            /// <exception cref="InvalidOperationException">Neither operand is text — a lowering bug (a stage is only made for a
+            ///     node with a text operand).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+                // The guard answers every pair with a text operand: the comparison of two strings (S/S, U/U, T/T, T/U, U/T, any
+                // widths and NA objects), or NumPy's refusal; it returns null only when neither operand is text. An operator has
+                // array_richcompare's constant where the ufunc refuses, null where it compares.
+                => (_isOperator ? NDStringUfuncs.FailedComparison(args[0], args[1], Name == "not_equal") : null)
+                   ?? NDStringUfuncs.BinaryGuard(Name, args[0], args[1])
+                   ?? throw new InvalidOperationException(
+                       $"np.evaluate's '{Name}' stage has no text operand ({args[0].dtype}, {args[1].dtype}): a lowering bug.");
+        }
     }
 
     public sealed partial class MinMaxNode
     {
         /// <inheritdoc/>
         /// <remarks>
-        ///     <para>
         ///     np.maximum / np.minimum with a text operand are stages running NumPy's own ufunc
         ///     (<see cref="NDExprMinMaxStage"/>): two StringDType operands compare (their NA rules included); every other pair
         ///     is NumPy's no-loop refusal (U, S, StringDType beside U, text beside a number), raised when the call runs.
-        ///     </para>
-        ///     <para>
-        ///     <c>Clip</c>'s two halves (<c>Min(Max(x, lo), hi)</c>, both flagged as clip halves) are ONE NumPy statement,
-        ///     <c>np.clip(x, lo, hi)</c>, whose refusal names all three operands: when any of the three is text they lower
-        ///     together into a clip stage (<see cref="NDExprClipStage"/>), not into a maximum stage inside a minimum one. A
-        ///     one-sided clip is np.maximum / np.minimum in NumPy too, and lowers as one.
-        ///     </para>
         /// </remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
-            if (_clipSelection && _isMin && _left is MinMaxNode { _clipSelection: true, _isMin: false } inner)
-            {
-                // NumPy evaluates np.clip's arguments in order: x, lo, hi (the bound tree's child order too).
-                var x = inner._left.LowerText(ctx);
-                var lo = inner._right.LowerText(ctx);
-                var hi = _right.LowerText(ctx);
-                if (x.IsText || lo.IsText || hi.IsText)
-                    return ctx.AddStage(new NDExprClipStage(
-                        ctx.Operand(x, inner._left), ctx.Operand(lo, inner._right), ctx.Operand(hi, _right)));
-
-                var innerNode = ReferenceEquals(x.Node, inner._left) && ReferenceEquals(lo.Node, inner._right)
-                    ? inner
-                    : new MinMaxNode(isMin: false, x.Node, lo.Node, clipSelection: true);
-                return NDExprLowered.Numeric(ReferenceEquals(innerNode, _left) && ReferenceEquals(hi.Node, _right)
-                    ? this
-                    : new MinMaxNode(isMin: true, innerNode, hi.Node, clipSelection: true));
-            }
-
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
             if (l.IsText || r.IsText)
                 return ctx.AddStage(new NDExprMinMaxStage(_isMin, ctx.Operand(l, _left), ctx.Operand(r, _right)));
             return NDExprLowered.Numeric(ReferenceEquals(l.Node, _left) && ReferenceEquals(r.Node, _right)
                 ? this
-                : new MinMaxNode(_isMin, l.Node, r.Node, _clipSelection));
+                : new MinMaxNode(_isMin, l.Node, r.Node));
         }
     }
 
     public sealed partial class WhereNode
     {
         /// <summary>The condition.</summary>
-        internal NDExpr Condition => _cond;
+        public NDExpr Condition => _cond;
 
         /// <summary>The values where the condition holds.</summary>
-        internal NDExpr Then => _a;
+        public NDExpr Then => _a;
 
         /// <summary>The values elsewhere.</summary>
-        internal NDExpr Else => _b;
+        public NDExpr Else => _b;
 
         /// <inheritdoc/>
         /// <remarks>
@@ -1052,7 +1032,7 @@ namespace NumSharp.Backends.Iteration
         ///     and the where stays fused over its bool result.
         ///     </para>
         /// </remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _cond.LowerText(ctx);
             var a = _a.LowerText(ctx);
@@ -1062,7 +1042,7 @@ namespace NumSharp.Backends.Iteration
             var cond = c.IsText ? ctx.Truth(c, NDExprTruthRule.Cast) : c.Node;
             return NDExprLowered.Numeric(ReferenceEquals(cond, _cond) && ReferenceEquals(a.Node, _a) && ReferenceEquals(b.Node, _b)
                 ? this
-                : new WhereNode(cond, a.Node, b.Node));
+                : new WhereNode(cond, a.Node, b.Node, _dtype));
         }
     }
 
@@ -1072,7 +1052,7 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>logical_and / logical_or / logical_xor read every text operand through its bool cast (NumPy's
         ///     <c>logical_ufunc_promoter</c>), for any mix of S, U, StringDType and numbers: each text operand becomes a truth
         ///     stage, and the logical node stays fused over the bool results.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
@@ -1089,7 +1069,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks>A delegate's parameters are numbers, so a text argument is refused in every phase: compute the text
         ///     part first (a stage in the same tree, or the string functions) and pass its numeric result.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             NDExpr[] lowered = null;   // allocated at the first argument the lowering changes
             for (int i = 0; i < _args.Length; i++)
@@ -1107,7 +1087,7 @@ namespace NumSharp.Backends.Iteration
                     lowered[i] = a.Node;
             }
 
-            return NDExprLowered.Numeric(lowered is null ? this : new CallNode(this, lowered));
+            return NDExprLowered.Numeric(lowered is null ? this : new CallNode(this, lowered, _number));
         }
     }
 
@@ -1116,7 +1096,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <exception cref="InvalidOperationException">Always: lowering runs on a BOUND tree, where every array leaf is
         ///     already positional.</exception>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
             => throw new InvalidOperationException("ArrayNode must be bound before the text lowering — a program-build bug.");
     }
 
@@ -1134,8 +1114,7 @@ namespace NumSharp.Backends.Iteration
         ///     <para>
         ///     <c>NanSum</c> / <c>NanProd</c> (<see cref="IsNanFamily"/>) are np.nansum / np.nanprod of their operand: over
         ///     text, NumPy's NaN replacement leaves the array as it is and the call is np.sum / np.prod of it (a reduction
-        ///     stage); over numbers the replacement stays as built, its operand lowered ONCE and shared by the test and the
-        ///     selection (a strings function inside runs one stage, not two).
+        ///     stage); over numbers the replacement stays as built.
         ///     </para>
         ///     <para>
         ///     Every other reduction of a text child is a stage running NumPy's own call (<see cref="NDExprReduceStage"/>):
@@ -1144,8 +1123,13 @@ namespace NumSharp.Backends.Iteration
         ///     call runs.
         ///     </para>
         /// </remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
+            // A start value, mask or mean that is text itself: the function answers for it (NumPy parses an initial="5" and
+            // refuses the others), so the whole call is a stage, over numbers too.
+            if (_args.HasOperands && ArgumentsAreText(ctx))
+                return ReductionStage(ctx, StatementOperand);
+
             if (_child is ComparisonNode { IsTruthTest: true } truthTest)
             {
                 // The truth test's operand is lowered once: its own stages (a strings function, a comparison) are recorded
@@ -1155,40 +1139,72 @@ namespace NumSharp.Backends.Iteration
                 {
                     var rule = _kind is NDExprReduceKind.Any or NDExprReduceKind.All
                         ? NDExprTruthRule.Cast
-                        : _axis is null && !_keepdims ? NDExprTruthRule.Nonzero : NDExprTruthRule.CountNonzeroAxis;
+                        : _args.Axis is null && !_args.Keepdims ? NDExprTruthRule.Nonzero : NDExprTruthRule.CountNonzeroAxis;
                     var truth = ctx.Truth(x, rule);
-                    return NDExprLowered.Numeric(new ReduceNode(_kind, ComparisonNode.TruthTest(truth), _axis, _keepdims, _ddof));
+                    return NDExprLowered.Numeric(With(ComparisonNode.TruthTest(truth), LowerArguments(ctx)));
                 }
 
                 var test = ReferenceEquals(x.Node, truthTest.Left)
                     ? truthTest
                     : ComparisonNode.TruthTest(x.Node);
-                return NDExprLowered.Numeric(ReferenceEquals(test, _child)
-                    ? this
-                    : new ReduceNode(_kind, test, _axis, _keepdims, _ddof));
+                return NDExprLowered.Numeric(With(test, LowerArguments(ctx)));
             }
 
-            if (TryGetNanReplacement(out var nanOperand, out var fill))
+            if (TryGetNanReplacement(out var nanOperand, out _))
             {
-                // Lowered once: the replacement reads the same operand twice (IsNaN's and the selection's), which binding made
-                // into two equal sub-trees; lowering both would record their stages twice.
                 var x = nanOperand.LowerText(ctx);
                 if (x.IsText)
-                    return ctx.AddRootReduction(new NDExprReduceStage(_kind, _axis, _keepdims, _ddof, ctx.Operand(x, nanOperand)));
-                var replaced = ReferenceEquals(x.Node, nanOperand)
-                    ? _child
-                    : new WhereNode(new UnaryNode(UnaryOp.IsNan, x.Node), fill, x.Node);
-                return NDExprLowered.Numeric(ReferenceEquals(replaced, _child)
-                    ? this
-                    : new ReduceNode(_kind, replaced, _axis, _keepdims, _ddof, nanFamily: true));
+                    return ReductionStage(ctx, x, nanOperand);
             }
 
             var c = _child.LowerText(ctx);
-            if (c.IsText)
-                return ctx.AddRootReduction(new NDExprReduceStage(_kind, _axis, _keepdims, _ddof, ctx.Operand(c, _child)));
-            return NDExprLowered.Numeric(ReferenceEquals(c.Node, _child)
-                ? this
-                : new ReduceNode(_kind, c.Node, _axis, _keepdims, _ddof, _nanFamily));
+            return c.IsText
+                ? ReductionStage(ctx, c, _child)
+                : NDExprLowered.Numeric(With(c.Node, LowerArguments(ctx)));
+        }
+
+        /// <summary>Whether one of the arguments' expressions has text for its value.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <returns>True for a text start value, mask or mean.</returns>
+        /// <remarks>Asked of a throw-away lowering, because answering records the stages of a strings function inside an
+        ///     argument, and the real lowering must record each stage once, in evaluation order.</remarks>
+        private bool ArgumentsAreText(NDExprTextLowering ctx)
+        {
+            return IsText(_args.Initial) || IsText(_args.Where) || IsText(_args.Mean);
+
+            bool IsText(NDExpr argument) => argument is not null && argument.LowerText(ctx.Probe()).IsText;
+        }
+
+        /// <summary>Lowers the arguments' expressions into the remainder (none is text, see <see cref="ArgumentsAreText"/>), in
+        ///     BindArrays' order, after the reduced expression.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <returns>The arguments over the lowered expressions.</returns>
+        private NDExprReduceArguments LowerArguments(NDExprTextLowering ctx)
+            => _args.HasOperands
+                ? _args.WithOperands(_args.Initial?.LowerText(ctx).Node, _args.Where?.LowerText(ctx).Node, _args.Mean?.LowerText(ctx).Node)
+                : _args;
+
+        /// <summary><see cref="ReductionStage(NDExprTextLowering, in NDExprLowered, NDExpr)"/> of an operand not lowered
+        ///     yet.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <param name="operand">The operand of the function.</param>
+        /// <returns>What reads the stage's result.</returns>
+        private NDExprLowered ReductionStage(NDExprTextLowering ctx, NDExpr operand)
+            => ReductionStage(ctx, operand.LowerText(ctx), operand);
+
+        /// <summary>The whole reduction as one stage running NumPy's function: over text, or with a text argument.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <param name="lowered">The function's operand, lowered.</param>
+        /// <param name="operand">The same operand before lowering.</param>
+        /// <returns>What reads the stage's result.</returns>
+        private NDExprLowered ReductionStage(NDExprTextLowering ctx, in NDExprLowered lowered, NDExpr operand)
+        {
+            // Text has the dtypes the stage knows; a numeric operand beside a text argument the function's own rule.
+            NPTypeCode? numeric = lowered.IsText
+                ? null
+                : ResolveReduceResultType(_kind, lowered.Node.ResolveNumPyTypes(ctx.RemainderTypes.ToArray(), out _), _args.Dtype);
+            return ctx.AddStage(new NDExprReduceStage(_kind, _args, numeric, ctx.Operand(lowered, operand),
+                ctx.OptionalOperand(_args.Initial), ctx.OptionalOperand(_args.Where), ctx.OptionalOperand(_args.Mean)));
         }
     }
 
@@ -1198,25 +1214,25 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>A weighted average with text values or weights is NumPy's own <c>np.average(values, axis, weights,
         ///     keepdims=...)</c> (<see cref="NDExprAverageStage"/>): its dtype resolution refuses text beside the float weights
         ///     (NumPy's DTypePromotionError) or the sum refuses the text, raised when the call runs.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var v = _values.LowerText(ctx);
             var w = _weights.LowerText(ctx);
             if (v.IsText || w.IsText)
-                return ctx.AddRootReduction(new NDExprAverageStage(_axis, _keepdims, ctx.Operand(v, _values), ctx.Operand(w, _weights)));
+                return ctx.AddStage(new NDExprAverageStage(_axis, _keepdims, ctx.Operand(v, _values), ctx.Operand(w, _weights)));
             return NDExprLowered.Numeric(ReferenceEquals(v.Node, _values) && ReferenceEquals(w.Node, _weights)
                 ? this
                 : new WeightedAverageNode(v.Node, w.Node, _axis, _keepdims));
         }
     }
 
-    internal sealed partial class StringsNode
+    public sealed partial class StringsNode
     {
         /// <inheritdoc/>
         /// <remarks>Always a stage: the engine's numpy.strings function over the operands, in NumPy's argument order (an
         ///     omitted <c>start</c> / <c>end</c> is NumPy's default). Every operand lowers first, so a stage inside one (a
         ///     comparison, another strings function) runs before this one, as NumPy evaluates the arguments first.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var a = _a.LowerText(ctx);
             var x = ctx.Operand(a, _a);
@@ -1228,6 +1244,52 @@ namespace NumSharp.Backends.Iteration
             var start = ctx.OptionalOperand(_start);
             var end = ctx.OptionalOperand(_end);
             return ctx.AddStage(new NDExprStringsStage(_fn, new[] { x, subOperand, start, end }));
+        }
+
+        /// <summary>
+        ///     E2: a numpy.strings function (<see cref="StringsNode"/>) through the engine's own implementation: the checks,
+        ///     the NA rules and the errors of <c>np.strings.{name}</c>.
+        /// </summary>
+        private sealed class NDExprStringsStage : NDExprTextStage
+        {
+            /// <summary>The function.</summary>
+            private readonly NDExprStringsFunction Function;
+
+            /// <summary>Creates a strings stage.</summary>
+            /// <param name="fn">The function.</param>
+            /// <param name="operands">Its operands: <c>x</c>, or <c>a, sub, start, end</c> for a search.</param>
+            public NDExprStringsStage(NDExprStringsFunction fn, NDExprStageOperand[] operands)
+                : base(StringsNode.NumPyNameOf(fn), StringsNode.ResultTypeOf(fn), operands)
+            {
+                Function = fn;
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">No loop for the operand classes (a non-text <c>x</c> / <c>a</c>, an <c>S</c> array with a
+            ///     <c>str</c> substring, <c>isdecimal</c> / <c>isnumeric</c> over <c>S</c>), or two <c>StringDType</c> operands
+            ///     with different NA objects.</exception>
+            /// <exception cref="TypeError">A <c>start</c> / <c>end</c> that cannot reach int64 by a same_kind cast.</exception>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+            /// <exception cref="ValueError">A <c>StringDType</c> NA the function's rule refuses, or <c>index</c> / <c>rindex</c>
+            ///     without a match.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+            {
+                int predicate = StringsNode.PredicateKindOf(Function);
+                if (predicate >= 0)
+                    return NDStringMethods.Predicate(predicate, args[0], null, null, null);
+                return Function switch
+                {
+                    NDExprStringsFunction.StrLen => NDStringMethods.StrLen(args[0], null, null, null),
+                    NDExprStringsFunction.Find => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.RFind => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.Count => NDStringMethods.FindLike(Name, TextMethodOp.Count, args[0], args[1], args[2], args[3]),
+                    // index / rindex are find / rfind whose ufunc name makes a missing match raise (np.strings.index's own call).
+                    NDExprStringsFunction.Index => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.RIndex => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.StartsWith => NDStringMethods.FindLike(Name, TextMethodOp.StartsWith, args[0], args[1], args[2], args[3]),
+                    _ => NDStringMethods.FindLike(Name, TextMethodOp.EndsWith, args[0], args[1], args[2], args[3]),
+                };
+            }
         }
     }
 }

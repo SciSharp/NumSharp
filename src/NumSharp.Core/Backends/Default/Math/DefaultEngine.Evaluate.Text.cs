@@ -95,7 +95,7 @@ namespace NumSharp.Backends
                     handedOut = results[rootStage];
                     if (@out is not null || !options.HasExplicitOrder)
                         return handedOut;
-                    var laidOut = RelayoutResult(handedOut, options.Order);
+                    var laidOut = RelayoutResult(handedOut, AnyOrderOfStage(options, plan.Stages[rootStage], inputs, results).Order);
                     if (!ReferenceEquals(laidOut, handedOut))
                         results[rootStage] = null;   // RelayoutResult released the stage's array
                     return handedOut = laidOut;
@@ -108,9 +108,10 @@ namespace NumSharp.Backends
                     bool owned = plan.TextRoot.Kind == NDExprStageOperandKind.StageResult;
                     var natural = owned ? results[plan.TextRoot.Index] : inputs[plan.TextRoot.Index];
                     var reduction = plan.RootReductionStage >= 0 ? plan.Stages[plan.RootReductionStage] : null;
+                    var finish = owned ? AnyOrderOfStage(options, plan.Stages[plan.TextRoot.Index], inputs, results) : options;
                     if (owned)
                         results[plan.TextRoot.Index] = null;   // FinishResult owns it now (hands it out or releases it)
-                    return handedOut = FinishResult(natural, owned, @out, options, inputs, ReductionOutRule(reduction));
+                    return handedOut = FinishResult(natural, owned, @out, finish, inputs, ReductionOutRule(reduction));
                 }
 
                 if (plan.RootReductionStage >= 0)
@@ -130,8 +131,10 @@ namespace NumSharp.Backends
                     return handedOut = results[rootStage];
 
                 var remainderInputs = plan.RemainderInputs(inputs, results);
-                var remainder = plan.Remainder.GetProgram(remainderInputs);
-                return EvaluateCore(remainder, remainderInputs, @out, options);
+                var remainder = plan.Remainder.GetProgram(remainderInputs, out var read);
+                if (rootStage >= 0)   // the remainder is that stage's result and nothing more: its statement is the last
+                    return EvaluateCore(remainder, read, @out, AnyOrderOfStage(options, plan.Stages[rootStage], inputs, results));
+                return EvaluateCore(remainder, read, @out, ResolveAnyOrder(remainder, read, @out, options));
             }
             finally
             {
@@ -164,8 +167,9 @@ namespace NumSharp.Backends
 #pragma warning disable NDW012 // not a leak: FinishResult takes the natural result (owned: true) and returns it or releases it on every path
             var natural = EvaluateCore(program, inputs, null, options.ForNaturalResult());
 #pragma warning restore NDW012
-            var rule = program.Reduce is { } reduce ? new ReductionOut(ReduceUfuncName(reduce.Kind), reduce.Axis is null, reduce.Keepdims)
-                : program.Average is { } average ? new ReductionOut("add", average.Axis is null, average.Keepdims)
+            var rule = program.Bound is ReduceNode reduce
+                ? new ReductionOut(ReduceUfuncName(reduce.Kind), reduce.Arguments.Axis is null, reduce.Arguments.Keepdims)
+                : program.Bound is WeightedAverageNode average ? new ReductionOut("add", average.Axis is null, average.Keepdims)
                 : default;
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of inputs), named by an error only
             return FinishResult(natural, owned: true, @out, options, program.IteratorOperands(inputs), rule);
@@ -191,7 +195,7 @@ namespace NumSharp.Backends
         /// <returns>The rule.</returns>
         private static ReductionOut ReductionOutRule(NDExprTextStage stage) => stage switch
         {
-            NDExprReduceStage r => new ReductionOut(r.ReduceUfunc, r.Axis is null, r.Keepdims),
+            NDExprReduceStage r => new ReductionOut(r.ReduceUfunc, r.Arguments.Axis is null, r.Arguments.Keepdims),
             NDExprAverageStage a => new ReductionOut("add", a.Axis is null, a.Keepdims),
             _ => default,
         };
@@ -219,7 +223,8 @@ namespace NumSharp.Backends
         ///     <c>where=</c> or would stretch <paramref name="out"/>; a reduction's <paramref name="out"/> of the wrong
         ///     rank; a non-bool <c>where=</c>.</exception>
         /// <exception cref="ValueError">A text result that does not parse into a numeric <paramref name="out"/> /
-        ///     <c>dtype=</c> (NumPy's parse, possible only under <c>casting='unsafe'</c> or an explicit dtype).</exception>
+        ///     <c>dtype=</c> (NumPy's parse, possible only under <c>casting='unsafe'</c> or an explicit dtype); an
+        ///     <paramref name="out"/> of another shape than np.argmax's result.</exception>
         private NDArray FinishResult(NDArray natural, bool owned, NDArray @out, in NDEvaluateOptions options, NDArray[] operands,
                                      ReductionOut reduction)
         {
@@ -258,10 +263,15 @@ namespace NumSharp.Backends
                     if (reduction.Ufunc is not null)
                     {
                         // A flat reduction's out has the result's exact rank (0, or the input's under keepdims, one element:
-                        // the rule the numeric reductions apply); an axis reduction's extents are checked by the copy, as the
-                        // numeric axis route checks them.
-                        if (reduction.Flat)
-                            ValidateFlatReduceOut(@out, current.ndim, reduction.Keepdims, reduction.Ufunc);
+                        // the rule the numeric reductions apply); an axis reduction's extents are checked by the copy. The
+                        // flat result stands in for the child here (0-d, or its rank of 1s under keepdims): the rank check
+                        // and its text are NumPy's, an out of the right rank and another size is refused by the reduction
+                        // checks against the 1s rather than the child's extents. np.argmax is no ufunc's reduction: it asks for
+                        // its result's exact shape, along an axis too, and in its own words.
+                        if (reduction.Ufunc is "argmax" or "argmin")
+                            ValidateArgOutShape(@out, current.Shape.dimensions, reduction.Ufunc);
+                        else if (reduction.Flat)
+                            ValidateFlatReduceOut(@out, current.Shape.dimensions, reduction.Keepdims, reduction.Ufunc);
                     }
                     else
                     {
@@ -319,6 +329,31 @@ namespace NumSharp.Backends
             if (o == 'C' || o == 'F')
                 return o;
             return result.Shape.IsFContiguous && !result.Shape.IsContiguous ? 'F' : 'C';
+        }
+
+        /// <summary>
+        ///     The keywords of a call whose last statement is a stage, with <c>order='A'</c> replaced by the order it comes to:
+        ///     column-major when the arrays the stage reads all are, else row-major (<see cref="ResolveAnyOrder"/>).
+        /// </summary>
+        /// <param name="options">The call's keywords.</param>
+        /// <param name="stage">The stage.</param>
+        /// <param name="inputs">The call's inputs.</param>
+        /// <param name="results">The stage results of the call.</param>
+        /// <returns>The keywords. An operand that was computed for the stage alone is not asked any more, and has no say.</returns>
+        private static NDEvaluateOptions AnyOrderOfStage(in NDEvaluateOptions options, NDExprTextStage stage, NDArray[] inputs, NDArray[] results)
+        {
+            if (options.Order is not ('A' or 'a'))
+                return options;
+            bool isColumnMajor = options.Where?.Shape.IsFContiguous != false;
+            foreach (var operand in stage.Operands)
+            {
+                if (operand.Kind == NDExprStageOperandKind.Input)
+                    isColumnMajor &= inputs[operand.Index].Shape.IsFContiguous;
+                else if (operand.Kind == NDExprStageOperandKind.StageResult)
+                    isColumnMajor &= results[operand.Index].Shape.IsFContiguous;
+            }
+
+            return options.WithOrder(isColumnMajor ? 'F' : 'C');
         }
 
         /// <summary>
@@ -422,19 +457,19 @@ namespace NumSharp.Backends
 
             if (operand.Inputs.Length == 0)
             {
-                // A constant-only sub-tree reads no array, and a program needs one to bind: it is evaluated over a 0-d dummy it
-                // never reads (a 0-d result), and marked as a Python scalar when NumPy would see one.
-                using var dummy = NDArray.Scalar(false);
-                var one = new[] { dummy };
-                var constant = EvaluateCore(operand.Tree.GetProgram(one), one, null);
+                // A constant-only sub-tree reads no array: its 0-d value is marked as a Python scalar when NumPy would see one.
+                var constant = EvaluateCore(operand.Tree.GetProgram(Array.Empty<NDArray>(), out var none), none, null);
                 owned1 = operand.WeakConstant ? NDArray.MarkAsCSharpLiteral(constant) : constant;
                 return owned1;
             }
 
-            var ops = new NDArray[operand.Inputs.Length];
-            for (int i = 0; i < ops.Length; i++)
-                ops[i] = plan.RemainderInput(operand.Inputs[i], inputs, results);
-            var childProgram = operand.Tree.GetProgram(ops);
+            var given = new NDArray[operand.Inputs.Length];
+            for (int i = 0; i < given.Length; i++)
+                given[i] = plan.RemainderInput(operand.Inputs[i], inputs, results);
+            var childProgram = operand.Tree.GetProgram(given, out var ops);
+            // A reduction, or statements of its own, whose operands need not fit together: evaluated as np.evaluate would.
+            if (childProgram.IsReduction || childProgram.StatementPlan is not null)
+                return owned1 = EvaluateCore(childProgram, ops, null, NDEvaluateOptions.OfHandle);
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of ops), which the caller holds
             var view = MaterializeChildNumPyLayout(childProgram, ops, childProgram.IteratorOperands(ops), out var buffer);
 #pragma warning restore NDW012

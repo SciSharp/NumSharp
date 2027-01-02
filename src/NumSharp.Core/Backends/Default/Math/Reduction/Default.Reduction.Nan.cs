@@ -131,9 +131,8 @@ namespace NumSharp.Backends
         /// <remarks>
         ///     <para>Since parity QA-15 (2026-11-05) every inexact input runs NumPy's two statements
         ///     (<see cref="NanReplacedReduceNumPy"/>): a complex element with a NaN in either part is replaced by <c>1</c>
-        ///     (it used to reach np.prod unreplaced), and the product is np.prod's over the replaced copy — so a lone complex
-        ///     element still inherits np.prod's skipped <c>(1+0j) * x</c>, pinned by
-        ///     <c>OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement</c>.</para>
+        ///     (it used to reach np.prod unreplaced), and the product is np.prod's over the replaced copy, a lone complex
+        ///     element's <c>(1+0j) * x</c> included.</para>
         ///     <para><see cref="NDAnchoredAttribute"/>: the kernels read <paramref name="a"/>'s raw address and
         ///     <c>np.nanprod(a)</c> reaches them through this method, which opens no scope; the weaver roots
         ///     <paramref name="a"/> until it returns (lifetime gap LT30, as <see cref="NanSum"/>).</para>
@@ -262,10 +261,8 @@ namespace NumSharp.Backends
         ///     <see cref="NanMeanNumPy"/>'s sum: a dense input (one memory run flat, C/F along an axis) already IS that copy,
         ///     so np.evaluate streams <c>Sum(Where(IsNaN(x), 0, x))</c> (np.sum's exact schedule, no buffer); any other input
         ///     materializes the K-order copy (<see cref="Shape.KeepOrder"/>), fills it with NumPy's
-        ///     <c>np.copyto(a, val, where=isnan(a))</c> and reduces it: np.sum's engine for nansum; np.evaluate's sequential
-        ///     <c>Prod</c> over the dense copy for a float32 / float64 nanprod (np.prod's own float engine is not NumPy's
-        ///     multiply order), np.prod for float16 / complex. float16, complex nanprod (np.evaluate's float16 sums and
-        ///     complex products are not NumPy's schedules) and hosts without dynamic code always take the copy.</para>
+        ///     <c>np.copyto(a, val, where=isnan(a))</c> and reduces it with np.sum / np.prod. float16 and complex nanprod,
+        ///     which have no streamed schedule, and hosts without dynamic code always take the copy.</para>
         /// </remarks>
         private NDArray NanReplacedReduceNumPy(NDArray a, int? axis_, bool keepdims, bool prod)
         {
@@ -287,9 +284,8 @@ namespace NumSharp.Backends
                 // The input is the copy NumPy walks: replace and reduce in one streamed pass.
                 var ae = NDExpr.Arr(a);
                 var replaced = NDExpr.Where(NDExpr.IsNaN(ae), NDExpr.Const(prod ? 1 : 0), ae);
-                // Along an axis the reduction runs without keepdims and AsNumPyAxisResult lays the result out (and
-                // re-inserts the axis) as np.sum / np.prod allocate it: np.evaluate's keepdims result is a view of a C-order
-                // buffer, where NumPy's owns its data in the input's axis order.
+                // Along an axis the reduction runs without keepdims and AsNumPyAxisResult re-inserts the axis where np.sum /
+                // np.prod place it.
                 NDExpr reduce = prod
                     ? (flat ? (keepdims ? NDExpr.Prod(replaced, keepdims: true) : NDExpr.Prod(replaced)) : NDExpr.Prod(replaced, axis.Value))
                     : (flat ? (keepdims ? NDExpr.Sum(replaced, keepdims: true) : NDExpr.Sum(replaced)) : NDExpr.Sum(replaced, axis.Value));
@@ -307,23 +303,10 @@ namespace NumSharp.Backends
                     UnmanagedStorage.Copyto(arr0, a, NPY_CASTING.NPY_SAME_KIND_CASTING);
                     using (var mask = IsNan(a))
                         UnmanagedStorage.CopytoPythonScalar(arr0, prod ? 1 : 0, PyScalarKind.Int, NPY_CASTING.NPY_UNSAFE_CASTING, mask);
-                    // np.sum's engine is NumPy's add.reduce on every layout. np.prod's float32 / float64 engine is not
-                    // NumPy's sequential multiply order, so the dense copy streams np.evaluate's exact Prod instead
-                    // (float16 and complex take np.prod, whose HALF / complex loops are NumPy's since QA-10 / QA-16).
-                    if (!prod)
-                        tot = ReduceAdd(arr0, axis, keepdims, null, null);
-                    else if (!eager)
-                    {
-                        tot = Evaluate(flat
-                            ? (keepdims ? NDExpr.Prod(NDExpr.Arr(arr0), keepdims: true) : NDExpr.Prod(NDExpr.Arr(arr0)))
-                            : NDExpr.Prod(NDExpr.Arr(arr0), axis.Value));
-                        // np.prod(copy, axis) lays its result out in the COPY's axis order (a permuted input's K-order copy
-                        // is permuted too), which np.evaluate's C-order result is not.
-                        if (!flat)
-                            tot = AsNumPyAxisResult(tot, arr0.Shape, axis.Value, keepdims);
-                    }
-                    else
-                        tot = ReduceProduct(arr0, axis, keepdims: keepdims);
+                    // Both engines run NumPy's order on every layout: add.reduce's pairwise sums, multiply.reduce's chain.
+                    tot = prod
+                        ? ReduceProduct(arr0, axis, keepdims: keepdims)
+                        : ReduceAdd(arr0, axis, keepdims, null, null);
                 }
                 finally
                 {
@@ -338,8 +321,8 @@ namespace NumSharp.Backends
         ///     An axis reduction's result as np.sum / np.prod allocate it (<see cref="AllocateReductionResult"/>,
         ///     <c>npyiter_new_temp_array</c>): the reduced input's remaining axes in its memory order, an owning array, and
         ///     with <paramref name="keepdims"/> the reduced axis re-inserted in place (<see cref="UnmanagedStorage.ExpandDimension"/>,
-        ///     which keeps the order). np.evaluate's axis reductions return a C-order result, and a view of it for keepdims,
-        ///     which the array-object oracle tells apart (flags, strides, OWNDATA) even though the values are the same.
+        ///     which keeps the order). The array-object oracle tells another layout apart (flags, strides, OWNDATA) even though
+        ///     the values are the same.
         /// </summary>
         /// <param name="tot">np.evaluate's fresh axis result, WITHOUT keepdims; owned by the caller and released here when
         ///     it has to be laid out again.</param>

@@ -149,6 +149,10 @@ namespace NumSharp.Tests.Fuzz
             // every width incl. float16 exhaustively — no transcendental-libm reason to drift, so a
             // ≤2-ULP change is a regression, not algorithm noise. Held strict.
             "spacing",
+            // sign is a comparison, and for complex128 z / npy_hypot(z) part by part: the hypot is modelled bit for bit
+            // (NDHypotMath), so there is no transcendental step to drift. The complex excuse (6b) used to hide QB-01, a sign
+            // divided by np.abs's magnitude.
+            "sign",
             // np.clip with Python-int bounds selects one of {element, converted bound} per element (a
             // min/max — no arithmetic), so a 1-ULP difference is a wrong BOUND conversion, never noise.
             // Held strict: its one operand (the bounds ride as params) made it look like a unary op.
@@ -392,10 +396,8 @@ namespace NumSharp.Tests.Fuzz
             if (c.Valueclass == "nanvarstd")
                 return null;
             // mean_loops.jsonl (np.mean as NumPy's _mean, plan api-parameter-parity X9: every layout, dtype and dtype= loop,
-            // empty and 0-d inputs, special values, order-sensitive sizes, np.setbufsize fills) is held to ZERO excuses too;
-            // the cells that inherit np.sum's X6 residual (a cast-loop row longer than the buffer) are carved by the
-            // generator, pinned. Its finding-5 and finding-10 carves (a reversed view along an axis, a broadcast operand
-            // reduced flat) left on 2026-10-27, when np.sum's routes over those operands became NumPy's reduction iterator.
+            // empty and 0-d inputs, special values, order-sensitive sizes, np.setbufsize fills) is held to ZERO excuses too,
+            // and its generator carves nothing.
             if (c.Valueclass == "meanloops")
                 return null;
             // nanmean.jsonl (np.nanmean as NumPy's nanmean, plan api-parameter-parity A7: every layout, dtype, NaN pattern
@@ -1041,60 +1043,17 @@ namespace NumSharp.Tests.Fuzz
             // so any regression of the malformed-IL crash now fails the fuzz gate.
 
             // (E) np.evaluate — the fused tree's divergence policy is the per-node policy of the ops
-            //     it contains (params.expr names them). Three bounded branches, nothing else:
-            //     (E1) a root float Sum/Prod/Mean folds through 4 accumulators (and f16/f32 through
-            //          f64) where NumPy's add.reduce is pairwise — an ORDER-of-summation drift only,
-            //          bounded to 16 ULP over these ≤36-element pools. Phase 2 of
-            //          docs/plans/ndexpr-evaluate.md replaces the fold with NumPy's pairwise schedule
-            //          and DELETES this branch (it is a pending fix, not an accepted difference).
-            //          Phase 2 M1 landed the FLAT float32/float64 Sum/Prod/Mean and the FLAT complex
-            //          Sum/Mean bit-for-bit (DefaultEngine materializes the child and reduces it with
-            //          the same pairwise / sequential kernel np.sum · np.prod use), so those are gone
-            //          from the excuse. What still folds — each a later M2/M-Half milestone — is: ANY
-            //          axis reduction; Half at any axis; and complex Prod (a complex-multiply chain,
-            //          npy_cmul FMA-contracted on NumPy's win-amd64 build but not on .NET's — the
-            //          documented multiply gap #12, which an order fix cannot close).
+            //     it contains (params.expr names them). Two bounded branches, nothing else:
             //     (E2) a transcendental / libm node (the same set the unary tier excuses in (5)
             //          below, minus the bit-exact float32 ports) within 2 ULP.
             //     (E3) expm1's band (Sun's s_expm1 vs the UCRT's polynomial) — the (S1) bound.
+            //     (E1), the summation-order drift of a root float Sum / Prod / Mean, is GONE since 2026-12-22: a reduction
+            //     is streamed in NumPy's own schedule or is the engine's np.sum / np.prod / np.mean over the evaluated tree
+            //     (DefaultEngine.Evaluate.Reduce.cs), so every kind, dtype, axis and layout is held to NumPy's bits.
             if (c.Op == "evaluate" && kind == DivergenceKind.Value && diffs.Count > 0
                 && c.Params != null && c.Params.TryGetValue("expr", out var evExpr))
             {
                 var evOps = EvaluateExprOps(evExpr.GetString());
-                bool isReduceKind = c.Params.TryGetValue("reduce", out var evRed)
-                    && evRed.ValueKind == System.Text.Json.JsonValueKind.Object
-                    && evRed.GetProperty("kind").GetString() is "sum" or "prod" or "mean";
-                string reduceKind = isReduceKind ? evRed.GetProperty("kind").GetString() : null;
-                // Cases M1 (flat) + M2 (axis) closed — no longer excused: the engine materializes the
-                // child and reduces it with NumPy's OWN schedule (pairwise add.reduce / sequential
-                // multiply.reduce), so float32/float64/complex Sum·Mean and float32/float64 Prod are
-                // BIT-EXACT. FLAT is exact on any layout (the materialized child is contiguous); AXIS
-                // is exact on a C-contiguous child and — since the plan's lever-4 follow-up — on a
-                // STRICTLY F-contiguous multi-D input too: the F-aware stream (TryStreamAxisReduce)
-                // walks the F child in memory order, which is the schedule NumPy's reduce iterator runs
-                // over the F-contiguous child np.sum(a*b, axis) materializes (80/80 bit-exact against a
-                // NumPy 2.4.2 .npy oracle; 61 of them diverged on the old fold). The strict-F exception
-                // this predicate used to carry (IsStrictFContiguousMultiD) is therefore gone, so a
-                // regression on that corner now turns the gate red. Half (no f16 pairwise kernel) and
-                // complex Prod (a complex-multiply chain, npy_cmul FMA-contracted on NumPy's win-amd64
-                // build but not on .NET's — the multiply gap #12) are never diverted and stay excused.
-                bool matDtypeSumMean = (reduceKind == "sum" || reduceKind == "mean")
-                    && (tc == NPTypeCode.Single || tc == NPTypeCode.Double || tc == NPTypeCode.Complex);
-                bool matDtypeProd = reduceKind == "prod"
-                    && (tc == NPTypeCode.Single || tc == NPTypeCode.Double);
-                bool matExactReduce = isReduceKind && (matDtypeSumMean || matDtypeProd);
-                bool floatReduce = isReduceKind
-                    && (tc == NPTypeCode.Half || tc == NPTypeCode.Single || tc == NPTypeCode.Double || tc == NPTypeCode.Complex)
-                    && !matExactReduce;
-                // complex: a Prod is a chain of complex multiplies, each FMA-contracted on NumPy's
-                // side (npy_cmul under MSVC) and not on .NET's — bound at the element's magnitude
-                // like the multiply excuse, wider for the chain.
-                if (floatReduce && diffs.All(d => tc == NPTypeCode.Complex
-                        ? WithinComplexElementMagnitudeUlp(expected, actual, d.Index, 64)
-                        : BitDiff.WithinUlp(expected, actual, d.Index, tc, 16)))
-                    return "evaluate: fused float reduction 4-accumulator fold vs NumPy pairwise/sequential, ≤16 ULP (complex ≤64 ULP of magnitude) "
-                         + "[PENDING ndexpr-evaluate.md Phase 2 — Half, complex-Prod & the strict-F-contiguous axis corner still fold; flat f32/f64 + complex sum/mean (M1) and C-contiguous axis sum/mean/prod (M2) landed]";
-
                 bool libm = evOps.Overlaps(EvaluateLibmOps)
                     && !(tc == NPTypeCode.Single && evOps.IsSubsetOf(NumPyPortedFloat32KernelsAsEvaluateOps))
                     && !(tc == NPTypeCode.Double && evOps.Count == 1 && evOps.Contains("tanh"));

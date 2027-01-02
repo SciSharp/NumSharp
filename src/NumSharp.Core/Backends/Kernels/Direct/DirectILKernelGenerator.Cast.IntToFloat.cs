@@ -107,6 +107,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int8 → float64 (exact): pmovsxbd from memory, cvtdq2pd.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSByteToDoubleContig(void* s, void* d, long n)
         {
             sbyte* src = (sbyte*)s; double* dst = (double*)d;
@@ -121,6 +122,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>uint8 → float64 (exact): pmovzxbd from memory, cvtdq2pd.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastByteToDoubleContig(void* s, void* d, long n)
         {
             byte* src = (byte*)s; double* dst = (double*)d;
@@ -135,6 +137,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int16 → float64 (exact): pmovsxwd from memory, cvtdq2pd.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt16ToDoubleContig(void* s, void* d, long n)
         {
             short* src = (short*)s; double* dst = (double*)d;
@@ -149,6 +152,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>uint16 / char → float64 (exact): pmovzxwd from memory, cvtdq2pd.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt16ToDoubleContig(void* s, void* d, long n)
         {
             ushort* src = (ushort*)s; double* dst = (double*)d;
@@ -163,6 +167,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int32 → float64 (exact): cvtdq2pd of a 128-bit load.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt32ToDoubleContig(void* s, void* d, long n)
         {
             int* src = (int*)s; double* dst = (double*)d;
@@ -190,6 +195,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>uint32 → float64 (exact): the bias trick.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt32ToDoubleContig(void* s, void* d, long n)
         {
             uint* src = (uint*)s; double* dst = (double*)d;
@@ -245,6 +251,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int64 → float64 (one RNE rounding, like the scalar cvtsi2sd).</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt64ToDoubleContig(void* s, void* d, long n)
         {
             long* src = (long*)s; double* dst = (double*)d;
@@ -259,6 +266,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>uint64 → float64 (one RNE rounding, like <c>Converts.ToDouble(ulong)</c>).</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt64ToDoubleContig(void* s, void* d, long n)
         {
             ulong* src = (ulong*)s; double* dst = (double*)d;
@@ -275,6 +283,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int8 → float32 (exact): pmovsxbd ymm from memory, cvtdq2ps.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSByteToSingleContig(void* s, void* d, long n)
         {
             sbyte* src = (sbyte*)s; float* dst = (float*)d;
@@ -286,6 +295,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>uint8 → float32 (exact): pmovzxbd ymm from memory, cvtdq2ps.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastByteToSingleContig(void* s, void* d, long n)
         {
             byte* src = (byte*)s; float* dst = (float*)d;
@@ -297,6 +307,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int16 → float32 (exact): pmovsxwd ymm from memory, cvtdq2ps.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt16ToSingleContig(void* s, void* d, long n)
         {
             short* src = (short*)s; float* dst = (float*)d;
@@ -308,6 +319,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>uint16 / char → float32 (exact): pmovzxwd ymm from memory, cvtdq2ps.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt16ToSingleContig(void* s, void* d, long n)
         {
             ushort* src = (ushort*)s; float* dst = (float*)d;
@@ -319,6 +331,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>int32 → float32: cvtdq2ps, round-to-nearest-even like the scalar cvtsi2ss.</summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt32ToSingleContig(void* s, void* d, long n)
         {
             int* src = (int*)s; float* dst = (float*)d;
@@ -333,6 +346,7 @@ namespace NumSharp.Backends.Kernels
         ///     scalar path's conv.r.un + conv.r4.
         /// </summary>
         /// <param name="s">Source elements.</param><param name="d">Destination elements.</param><param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt32ToSingleContig(void* s, void* d, long n)
         {
             uint* src = (uint*)s; float* dst = (float*)d;

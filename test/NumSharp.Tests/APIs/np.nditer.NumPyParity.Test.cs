@@ -280,6 +280,37 @@ namespace NumSharp.Tests.APIs
         // ------------------------------------------------------------------ orders and layouts
 
         /// <summary>
+        ///     Operands that run in opposite directions along an axis are walked in memory order all the same, row by row:
+        ///     <c>np.nditer([b[:, ::-1], b])</c> yields (2, 0), (1, 1), (0, 2), (5, 3), ... in chunks of a row. The axes were left in
+        ///     the order in which they are merged, and the walk went down the columns.
+        /// </summary>
+        /// <remarks>Every operand reversed is another case: the iterator turns the axis, and the walk begins at the lowest address.
+        ///     Random sets of operands: the oracle's <c>iter.jsonl</c>, <c>nditer_sets</c>.</remarks>
+        [TestMethod]
+        public void OperandsInOppositeDirections_AreWalkedRowByRow()
+        {
+            NDArray b = np.arange(6.0).reshape(2, 3), f = b.copy('F'), x = np.arange(24.0).reshape(2, 3, 4);
+            static string Chunks(NDArray first, NDArray second)
+            {
+                using var it = np.nditer(new[] { first, second }, flags: new[] { "external_loop" });
+                var seen = new List<string>();
+                do
+                    seen.Add(string.Join(" ", it[0].ToArray<double>().Zip(it[1].ToArray<double>(), (p, q) => $"{p}{q}")));
+                while (it.iternext());
+                return string.Join(" | ", seen);
+            }
+
+            Chunks(b[":, ::-1"], b).Should().Be("20 11 02 | 53 44 35");
+            Chunks(b["::-1"], b).Should().Be("30 41 52 | 03 14 25");
+            Chunks(b, b["::-1"]).Should().Be("03 14 25 | 30 41 52");
+            Chunks(f["::-1"], f).Should().Be("30 03 | 41 14 | 52 25", "column-major arrays are walked column by column");
+            Chunks(f[":, ::-1"], f).Should().Be("20 53 | 11 44 | 02 35");
+            Chunks(b["::-1, ::-1"], b["::-1, ::-1"]).Should().Be("00 11 22 33 44 55", "both reversed: one run");
+            foreach (var (slices, chunks) in new[] { (":, ::-1", 6), ("..., ::-1", 6), ("::-1", 2) })
+                Chunks(x[slices], x).Split(" | ").Should().HaveCount(chunks, "x[{0}] beside x", slices);
+        }
+
+        /// <summary>
         ///     <c>order='A'</c> is a FORCED order: Fortran when every operand is F-contiguous (an F array walks
         ///     <c>0 3 1 4 2 5</c>), C otherwise — a transposed 3-D view walks its logical C order under 'A', not its memory
         ///     order.

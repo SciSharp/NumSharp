@@ -282,7 +282,7 @@ namespace NumSharp.IO
 
         /// <summary>The error NumPy's reader raises for a failed read or an unmatched separator.</summary>
         /// <returns>The exception.</returns>
-        internal static ValueError Unmatched()
+        private static ValueError Unmatched()
             => new ValueError("string or file could not be read to its end due to unmatched data");
     }
 }

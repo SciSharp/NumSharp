@@ -157,10 +157,10 @@ namespace NumSharp.Backends.Kernels
         private static PolyCalcAffine Fixed(long v) => new PolyCalcAffine(0, v);
 
         /// <summary>The scratch slot holding the block's converted points, NumPy's <c>x = np.array(x) + 0.0</c>.</summary>
-        internal const int XSlot = 0;
+        private const int XSlot = 0;
 
         /// <summary>The scratch slot holding chebvander's <c>x2 = 2 * x</c> for the block.</summary>
-        internal const int X2Slot = 1;
+        private const int X2Slot = 1;
 
         /// <summary>NumPy's <c>x</c> (scratch slot <see cref="XSlot"/>).</summary>
         private static PolyCalcExpr X => new PolyCalcLoad(XSlot, scratch: true);
@@ -320,7 +320,7 @@ namespace NumSharp.Backends.Kernels
     ///     or the one default NaN). float16 already imposes the priority in its lane kind; complex128 keeps the house
     ///     simd_cmul's NaN choice (NaN payloads are tokenized by the oracle for every complex product).
     /// </summary>
-    internal static class PolyVanderOps
+    file static class PolyVanderOps
     {
         /// <summary>The float64 quiet-NaN bit (x86 quiets a signalling NaN operand by setting it).</summary>
         private const ulong DoubleQuiet = 0x0008000000000000UL;
@@ -354,7 +354,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand lanes (NumPy's first input).</param><param name="b">Right operand lanes.</param>
         /// <returns>The products.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<T> Mul128<T>(Vector128<T> a, Vector128<T> b) where T : unmanaged
+        private static Vector128<T> Mul128<T>(Vector128<T> a, Vector128<T> b) where T : unmanaged
         {
             var r = a * b;
             // A product with no NaN lane had no NaN operand (a NaN operand always yields a NaN product), so the plain
@@ -370,7 +370,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand lanes (NumPy's first input).</param><param name="b">Right operand lanes.</param>
         /// <returns>The products.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector256<T> Mul256<T>(Vector256<T> a, Vector256<T> b) where T : unmanaged
+        private static Vector256<T> Mul256<T>(Vector256<T> a, Vector256<T> b) where T : unmanaged
         {
             var r = a * b;
             // A product with no NaN lane had no NaN operand (a NaN operand always yields a NaN product), so the plain
@@ -386,7 +386,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand lanes (NumPy's first input).</param><param name="b">Right operand lanes.</param>
         /// <returns>The products.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector512<T> Mul512<T>(Vector512<T> a, Vector512<T> b) where T : unmanaged
+        private static Vector512<T> Mul512<T>(Vector512<T> a, Vector512<T> b) where T : unmanaged
         {
             var r = a * b;
             // A product with no NaN lane had no NaN operand (a NaN operand always yields a NaN product), so the plain
@@ -401,7 +401,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
         /// <returns>The product.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static double Mul(double a, double b)
+        private static double Mul(double a, double b)
         {
             if (double.IsNaN(b)) return BitConverter.UInt64BitsToDouble(BitConverter.DoubleToUInt64Bits(b) | DoubleQuiet);
             if (double.IsNaN(a)) return BitConverter.UInt64BitsToDouble(BitConverter.DoubleToUInt64Bits(a) | DoubleQuiet);
@@ -412,7 +412,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
         /// <returns>The product.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static float Mul(float a, float b)
+        private static float Mul(float a, float b)
         {
             if (float.IsNaN(b)) return BitConverter.UInt32BitsToSingle(BitConverter.SingleToUInt32Bits(b) | SingleQuiet);
             if (float.IsNaN(a)) return BitConverter.UInt32BitsToSingle(BitConverter.SingleToUInt32Bits(a) | SingleQuiet);
@@ -453,7 +453,7 @@ namespace NumSharp.Backends.Kernels
         /// <remarks>Weakly ordered: the stage that issues these ends with <see cref="Sse.StoreFence"/>, so the result is
         ///     globally visible before the kernel returns (the issuing thread always sees its own stores).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static unsafe void StoreNonTemporal256<T>(Vector256<T> value, byte* address) where T : unmanaged
+        private static unsafe void StoreNonTemporal256<T>(Vector256<T> value, byte* address) where T : unmanaged
             => Avx.StoreAlignedNonTemporal(address, value.AsByte());
 
         /// <summary>
@@ -464,7 +464,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="address">The destination. MUST be 16-byte aligned (a misaligned address faults).</param>
         /// <remarks>Weakly ordered, like <see cref="StoreNonTemporal256{T}"/>.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static unsafe void StoreNonTemporalHalf8(Vector256<float> lanes, byte* address)
+        private static unsafe void StoreNonTemporalHalf8(Vector256<float> lanes, byte* address)
             => Sse2.StoreAlignedNonTemporal(address, DirectILKernelGenerator.HalfNarrow8V(lanes).AsByte());
 
         /// <summary>

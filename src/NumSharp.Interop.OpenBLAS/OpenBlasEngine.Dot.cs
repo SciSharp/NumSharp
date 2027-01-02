@@ -60,12 +60,16 @@ namespace NumSharp.Interop.OpenBLAS
         ///     <c>PyArray_NewCopy(ap, NPY_ANYORDER)</c> — Fortran order only when the source is
         ///     F-contiguous (and not C-contiguous), C order otherwise.
         /// </summary>
+        /// <param name="array">The operand.</param>
+        /// <returns>The copy, or <paramref name="array"/> itself when it already lies in Fortran order.</returns>
         private static NDArray CopyAnyOrder(NDArray array)
             => array.Shape.IsFContiguous && !array.Shape.IsContiguous
                 ? np.asfortranarray(array)
                 : np.ascontiguousarray(array.Shape.IsContiguous ? array.copy() : array);
 
         /// <summary><c>PyArray_Copy(ap)</c> — always a fresh C-order copy.</summary>
+        /// <param name="array">The operand.</param>
+        /// <returns>The copy.</returns>
         private static NDArray CopyCOrder(NDArray array)
             => array.Shape.IsContiguous ? array.copy() : np.ascontiguousarray(array);
 
@@ -80,8 +84,42 @@ namespace NumSharp.Interop.OpenBLAS
         ///     nearly every input, but pick different routes when an operand is not blasable (e.g.
         ///     a strided matrix times a vector — gemv-on-a-copy here, the portable loop there).
         /// </summary>
+        /// <typeparam name="T">The element type, both operands' own.</typeparam>
+        /// <typeparam name="TOps">Its BLAS functions.</typeparam>
+        /// <param name="left">The left operand, 0-d to 2-d.</param>
+        /// <param name="right">The right operand, 0-d to 2-d.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
         /// <returns>False when this input is outside the ported surface; the caller then falls back.</returns>
+        /// <remarks>An operand BLAS cannot read in place is copied, at most once: the copies live until the native call has
+        ///     read them, and are released then (<see cref="Release"/>).</remarks>
         internal static bool TryDot2D<T, TOps>(NDArray left, NDArray right, out NDArray result)
+            where T : unmanaged, INumberBase<T>
+            where TOps : struct, IBlasType<T>
+        {
+            NDArray leftCopy = null, rightCopy = null;
+            try
+            {
+                return CblasMatrixProduct<T, TOps>(left, right, ref leftCopy, ref rightCopy, out result);
+            }
+            finally
+            {
+                Release(leftCopy, left);
+                Release(rightCopy, right);
+            }
+        }
+
+        /// <summary>The body of <see cref="TryDot2D{T, TOps}"/>: <c>cblas_matrixproduct</c>, statement for statement.</summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TOps">Its BLAS functions.</typeparam>
+        /// <param name="left">The left operand.</param>
+        /// <param name="right">The right operand.</param>
+        /// <param name="leftCopy">Receives what BLAS reads in <paramref name="left"/>'s place, when it is copied; the caller
+        ///     releases it.</param>
+        /// <param name="rightCopy">The same for <paramref name="right"/>.</param>
+        /// <param name="result">The product, or null when it declines.</param>
+        /// <returns>False when this input is outside the ported surface.</returns>
+        private static bool CblasMatrixProduct<T, TOps>(NDArray left, NDArray right, ref NDArray leftCopy, ref NDArray rightCopy,
+            out NDArray result)
             where T : unmanaged, INumberBase<T>
             where TOps : struct, IBlasType<T>
         {
@@ -90,8 +128,8 @@ namespace NumSharp.Interop.OpenBLAS
             var typeCode = InfoOf<T>.NPTypeCode;
 
             NDArray ap1 = left, ap2 = right;
-            if (BadStrides(ap1)) ap1 = CopyAnyOrder(ap1);
-            if (BadStrides(ap2)) ap2 = CopyAnyOrder(ap2);
+            if (BadStrides(ap1)) ap1 = leftCopy = CopyAnyOrder(ap1);
+            if (BadStrides(ap2)) ap2 = rightCopy = CopyAnyOrder(ap2);
 
             NDArray oap1 = ap1, oap2 = ap2;
             var ap1shape = SelectMatrixShape(ap1);
@@ -246,7 +284,7 @@ namespace NumSharp.Interop.OpenBLAS
             {
                 // Matrix vector multiplication -- Level 2 BLAS. lda must be MAX(M,1).
                 if (!IsOneSegment(ap1))
-                    ap1 = CopyCOrder(ap1);
+                    ap1 = leftCopy = CopyCOrder(ap1);   // a copy made above is one segment: this is the operand's only one
 
                 CBlasOrder order;
                 long lda;
@@ -273,7 +311,7 @@ namespace NumSharp.Interop.OpenBLAS
             {
                 // Vector matrix multiplication -- Level 2 BLAS.
                 if (!IsOneSegment(ap2))
-                    ap2 = CopyCOrder(ap2);
+                    ap2 = rightCopy = CopyCOrder(ap2);
 
                 CBlasOrder order;
                 long lda;
@@ -299,9 +337,9 @@ namespace NumSharp.Interop.OpenBLAS
             {
                 // Matrix matrix multiplication -- Level 3 BLAS. L x M multiplied by M x N.
                 if (!ap2.Shape.IsContiguous && !ap2.Shape.IsFContiguous)
-                    ap2 = CopyCOrder(ap2);
+                    ap2 = rightCopy = CopyCOrder(ap2);
                 if (!ap1.Shape.IsContiguous && !ap1.Shape.IsFContiguous)
-                    ap1 = CopyCOrder(ap1);
+                    ap1 = leftCopy = CopyCOrder(ap1);
 
                 const CBlasOrder order = CBlasOrder.RowMajor;
                 var trans1 = CBlasTranspose.NoTrans;

@@ -198,6 +198,59 @@ namespace NumSharp.Tests.Matrixlib
             a.ToString(false).Should().Be("[[1 0]\n [0 1]]");
         }
 
+        /// <summary>
+        ///     A shift with a matrix on either side is a matrix. C# lets only NDArray declare <c>array &lt;&lt; matrix</c>, which finds the
+        ///     matrix at run time; a number on the right is still a number to it.
+        /// </summary>
+        /// <remarks>NumPy 2.5.4 for q = [[1, 1], [0, 2]] and m = [[1, 2], [3, 4]].</remarks>
+        [TestMethod]
+        public void Shifts_WithAMatrixOnEitherSide()
+        {
+            NDMatrix m = np.matrix(new[,] { { 1, 2 }, { 3, 4 } });
+            NDArray q = np.array(new[,] { { 1, 1 }, { 0, 2 } }), row = np.array(new[] { 1, 2 }), hidden = m;
+            foreach (var (what, result, expected) in new (string, NDArray, int[])[]
+                     {
+                         ("q << m", q << m, new[] { 2, 4, 0, 32 }), ("q >> m", q >> m, new[] { 0, 0, 0, 0 }), ("m << q", m << q, new[] { 2, 4, 3, 16 }), ("row << m", row << m, new[] { 2, 8, 8, 32 }),
+                         ("m << m", m << m, new[] { 2, 8, 24, 64 }), ("m >> q", m >> q, new[] { 0, 1, 3, 1 }), ("q << a matrix in an NDArray variable", q << hidden, new[] { 2, 4, 0, 32 }), ("m << 2", m << 2, new[] { 4, 8, 12, 16 }),
+                     })
+            {
+                IsMatrix(result).Should().BeTrue(what);
+                result.shape.Should().Equal(new long[] { 2, 2 }, what);
+                result.ToArray<int>().Should().Equal(expected, what);
+            }
+
+            IsMatrix(q << 2).Should().BeFalse("a number is no matrix");
+            IsMatrix(q >> 1).Should().BeFalse();
+            IsMatrix(q << q).Should().BeFalse();
+            ((Action)(() => _ = np.ones(new Shape(2, 2, 2), np.int32) << m)).Should().Throw<ValueError>().WithMessage("shape too large to be a matrix.");
+            ((Action)(() => _ = np.array(new[] { 1.5 }) << m)).Should().Throw<TypeError>().WithMessage("ufunc 'left_shift' not supported for the input types*");
+            ((Action)(() => _ = np.arange(3) >> m)).Should().Throw<IncorrectShapeException>().WithMessage("operands could not be broadcast together with shapes (3,) (2,2) ");
+        }
+
+        /// <summary>
+        ///     <c>np.array_repr</c>, <c>np.array_str</c> and <c>np.array2string</c> name the class and indent by its name, as
+        ///     <c>repr(m)</c> does; a chararray prints its elements without their trailing blanks.
+        /// </summary>
+        /// <remarks>NumPy 2.5.4's texts.</remarks>
+        [TestMethod]
+        public void PrintingFunctions_KeepTheClass()
+        {
+            NDMatrix m = np.matrix(new[,] { { 1.0, 2.5 }, { 3.0, 4.0 } });
+            NDArray hidden = m;
+            np.array_repr(m).Should().Be("matrix([[1. , 2.5],\n        [3. , 4. ]])").And.Be(m.ToString(true));
+            np.array_repr(hidden).Should().Be(np.array_repr(m), "the object decides");
+            np.array_repr(np.matrix(new[,] { { 1.25, 2.5 } }), precision: 1).Should().Be("matrix([[1.2, 2.5]])");
+            np.array_repr(np.matrix(new[,] { { 1, 2 }, { 3, 4 } })).Should().Be("matrix([[1, 2],\n        [3, 4]], dtype=int32)");
+            np.array_repr(np.matrix(np.zeros(new Shape(0, 2)))).Should().Be("matrix([], shape=(0, 2), dtype=float64)");
+            np.array_str(m).Should().Be("[[1.  2.5]\n [3.  4. ]]").And.Be(np.array2string(m));
+
+            var c = np.@char.array(new[] { "ab ", "cd" });
+            np.array_repr(c).Should().Be("chararray(['ab', 'cd'], dtype='<U3')").And.Be(c.ToString(true));
+            np.array_str(c).Should().Be("['ab' 'cd']");
+            np.array2string(c, separator: ", ", prefix: "chararray(").Should().Be("['ab', 'cd']");
+            np.array_repr(np.asarray(c)).Should().Be("array(['ab ', 'cd'], dtype='<U3')");
+        }
+
         /// <summary>TestProperties.test_make_bool_matrix_from_str: a literal of bools is a bool column.</summary>
         [TestMethod]
         public void Literal_OfBools()

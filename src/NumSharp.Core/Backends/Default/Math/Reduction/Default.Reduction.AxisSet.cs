@@ -38,7 +38,7 @@ namespace NumSharp.Backends
         /// <param name="flags">The reduced-axis flags it gave (<see cref="ReductionArguments.AxisFlags(int, NDAxis?)"/>).</param>
         /// <returns>True for a tuple with no flagged axis over a rank of 1 or more; false for an integer, None, or a 0-d
         ///     input's empty tuple (which is None: every axis of a 0-d input).</returns>
-        internal static bool IsNoAxisSet(NDAxis? axis, bool[] flags)
+        private static bool IsNoAxisSet(NDAxis? axis, bool[] flags)
             => axis is { IsTuple: true } && flags.Length > 0 && Array.IndexOf(flags, true) < 0;
 
         /// <summary>
@@ -55,7 +55,7 @@ namespace NumSharp.Backends
         ///     dimensions is the one set None does not stand for (<see cref="IsNoAxisSet"/>): a caller that computes text
         ///     answers it first, and a refusal (the only other text answer) does not read the axes.
         /// </remarks>
-        internal static int? TextAxis(NDAxis? axis, bool[] flags)
+        private static int? TextAxis(NDAxis? axis, bool[] flags)
         {
             if (axis is not { IsTuple: true })
                 return ReductionArguments.IntegerAxis(axis);
@@ -91,7 +91,7 @@ namespace NumSharp.Backends
         /// <remarks>Scoped by <c>[NDScoped]</c>: the lane view and the lane mask are this call's own and released; the result
         ///     is yielded (the reductions make a fresh result or write into the caller's out, never return the lane).</remarks>
         [NDScoped]
-        internal static NDArray VStringReduceOverNoAxis(NDArray arr, bool[] flags, bool keepdims, NDArray @out, object initial,
+        private static NDArray VStringReduceOverNoAxis(NDArray arr, bool[] flags, bool keepdims, NDArray @out, object initial,
             NDArray @where, string ufunc, Func<NDArray, NDArray, NDArray> reduceLane)
         {
             // NumPy's order: the loop resolution on (out, input), then the iterator's shape checks over the input's shape.

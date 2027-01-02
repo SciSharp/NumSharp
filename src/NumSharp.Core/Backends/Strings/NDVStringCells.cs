@@ -116,7 +116,7 @@ namespace NumSharp.Backends.Strings
         ///     The comparison ufuncs, in the order of <see cref="VStringPairAux.Ufunc"/> — what NumPy's errors name
         ///     (<c>'less' not supported for null values …</c>).
         /// </summary>
-        internal static readonly string[] ComparisonNames =
+        private static readonly string[] ComparisonNames =
         {
             "equal", "not_equal", "less", "less_equal", "greater", "greater_equal",
         };
@@ -544,11 +544,11 @@ namespace NumSharp.Backends.Strings
         /// <summary>The distinct texts, both operands together, from which <see cref="PrefetchesTexts"/> asks for the
         ///     prefetching kernel: below it the first lines of the texts fit in L2 (16,384 lines of 64 bytes are 1 MiB, half
         ///     the 2 MiB L2 of the host measured) and a prefetch only adds instructions.</summary>
-        internal const long TextPrefetchMinTexts = 16_384;
+        private const long TextPrefetchMinTexts = 16_384;
 
         /// <summary>The average arena bytes per cell from which <see cref="PrefetchesTexts"/> asks for the prefetching kernel:
         ///     shorter texts share cache lines, which the hardware prefetchers already stream.</summary>
-        internal const long TextPrefetchMinTextBytes = 128;
+        private const long TextPrefetchMinTextBytes = 128;
 
         /// <summary>
         ///     Whether an ordering over two <c>StringDType</c> operands should take the prefetching kernel: texts that live
@@ -768,7 +768,7 @@ namespace NumSharp.Backends.Strings
         ///     and a size difference does not order.
         /// </remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static byte ComparePairSlow(byte* a, byte* b, VStringPairAux* aux, TextCompareOp op)
+        private static byte ComparePairSlow(byte* a, byte* b, VStringPairAux* aux, TextCompareOp op)
         {
             int na = Load(a, aux->ArenaA, out byte* ba, out long sa);
             int nb = Load(b, aux->ArenaB, out byte* bb, out long sb);

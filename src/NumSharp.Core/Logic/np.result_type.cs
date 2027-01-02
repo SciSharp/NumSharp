@@ -111,9 +111,11 @@ namespace NumSharp
 
         /// <summary>
         /// Returns the type that results from applying the NumPy type promotion rules
-        /// to the arguments. Every array — 0-d included — is a full (strong) participant, as in NumPy 2.x.
+        /// to the arguments. Every array — 0-d included — is a full (strong) participant, as in NumPy 2.x; a C# number, which
+        /// C# converts to an array for this overload, is not: it is a Python number and takes the arrays' dtype.
         /// </summary>
-        /// <param name="arrays">One or more NDArray objects; a null one is NumPy's <c>None</c>, the float64 descriptor.</param>
+        /// <param name="arrays">One or more NDArray objects or C# numbers; a null one is NumPy's <c>None</c>, the float64
+        /// descriptor.</param>
         /// <returns>
         /// The result descriptor — its CLASS included: an array of a C-type class contributes that class
         /// (<c>np.result_type(np.zeros(3, np.longdouble))</c> is <c>longdouble</c>), and NumPy's promotion can name one
@@ -122,7 +124,10 @@ namespace NumSharp
         /// </returns>
         /// <exception cref="ValueError">No array is given: NumPy's "at least one array or dtype is required".</exception>
         /// <exception cref="DTypePromotionError">No common dtype exists.</exception>
-        public static DType result_type(params NDArray[] arrays) => ResultTypeOf(arrays);
+        public static DType result_type(params NDArray[] arrays)
+            => arrays is not null && Array.Exists(arrays, a => a is { WasPythonLiteral: true })
+                ? DTypePromotion.ResultType(Array.ConvertAll(arrays, a => a?.Nep50Operand))
+                : ResultTypeOf(arrays);
 
         /// <summary>
         ///     The computation behind <see cref="result_type(NDArray[])"/>: NumPy's promotion over the arrays' descriptors
@@ -184,17 +189,19 @@ namespace NumSharp
         /// Returns the type that results from applying the NumPy type promotion rules
         /// to the two arrays. Convenience overload to avoid params array allocation.
         /// </summary>
-        /// <param name="arr1">First array; null is NumPy's <c>None</c>, the float64 descriptor.</param>
-        /// <param name="arr2">Second array; null is NumPy's <c>None</c>, the float64 descriptor.</param>
+        /// <param name="arr1">First array; null is NumPy's <c>None</c>, the float64 descriptor. A C# number is a Python number:
+        /// <c>np.result_type(int8_array, 300)</c> is int8.</param>
+        /// <param name="arr2">Second array, likewise.</param>
         /// <returns>The result descriptor, its class included (see <see cref="result_type(NDArray[])"/>).</returns>
         /// <exception cref="DTypePromotionError">No common dtype exists.</exception>
         public static DType result_type(NDArray arr1, NDArray arr2)
         {
             // NumPy's array_result_type converts a non-array operand with PyArray_DescrConverter, whose None is the default
             // float64 descriptor (np.result_type(a, None) promotes a.dtype with float64): the descriptor promotion below
-            // classifies a null operand so (DTypePromotion.ClassifyOperand), so only two arrays take the fast path.
-            if (arr1 is null || arr2 is null)
-                return DTypePromotion.ResultType(arr1, arr2);
+            // classifies a null operand so (DTypePromotion.ClassifyOperand), so only two arrays take the fast path. This
+            // overload is also the one C# picks for (array, number): the number arrives as a marked 0-d array.
+            if (arr1 is null || arr2 is null || arr1.WasPythonLiteral || arr2.WasPythonLiteral)
+                return DTypePromotion.ResultType(arr1?.Nep50Operand, arr2?.Nep50Operand);
             var m1 = arr1.dtype.Meta;
             var m2 = arr2.dtype.Meta;
             // Two arrays of non-parametric classes: NumPy's result is the common class's default descriptor (its

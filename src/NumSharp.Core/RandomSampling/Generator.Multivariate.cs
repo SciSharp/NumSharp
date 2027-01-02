@@ -798,7 +798,7 @@ namespace NumSharp
         ///     Items below which the count method always keeps NumPy's dense work array: up to this size the array is
         ///     at most 8 MiB, and filling it costs less than a hash-map entry per swap would.
         /// </summary>
-        internal const long SparseCountChoicesMinTotal = 1L << 20;
+        private const long SparseCountChoicesMinTotal = 1L << 20;
 
         /// <summary>
         ///     The count method represents its work array sparsely only when its swaps reach at most
@@ -806,7 +806,7 @@ namespace NumSharp
         ///     memory and about 10x in time; at this ratio the sparse array is smaller than the dense one and does less
         ///     work than filling it.
         /// </summary>
-        internal const long SparseCountChoicesDensity = 64;
+        private const long SparseCountChoicesDensity = 64;
 
         /// <summary>
         ///     Test hook: forces the count method's work-array representation on the calling thread

@@ -143,8 +143,10 @@ lifts it.
 `np.array_repr` (`array([0, 1, 2], dtype=…)`). It covers decimal-point float alignment, the maxprec/unique/fixed float
 modes, the exp-format cutoffs (per dtype, native-precision ratio), nan/inf fields, complex, summarization at `threshold`
 (with `…` and edgeitems), line wrapping at `linewidth`, the 0-d `str`/`repr` asymmetry (`5.0` / `5.`), and the repr
-dtype/shape suffixes. The shortest digits come from Ryu in the value's own precision (`FloatDigits.Shortest`; .NET's
-`"R"`, kept for reference as `ShortestR`, differs on the .NET 10 runtime for 2^-25 and 2^-958), but every rounding goes
+dtype/shape suffixes. The class is read at run time, by the functions too (the formatter's entries are `[SubclassAware]`):
+`np.array_repr(m)` is `matrix(...)`, and a chararray prints stripped text. The shortest digits come from Ryu in the value's own
+precision (`FloatDigits.Shortest`; .NET's `"R"`, kept for reference as `ShortestR`, differs on the .NET 10 runtime for 2^-25 and
+2^-958), but every rounding goes
 through `ToString("F"|"E"+precision)` (which rounds the true binary value half to even), never through the shortest
 string. NumSharp's `Char` dtype renders as strings (no NumPy equivalent). API: `array2string`, `array_repr`, `array_str`,
 `format_float_positional`, `format_float_scientific`, `get_printoptions`, `printoptions` (an IDisposable context),

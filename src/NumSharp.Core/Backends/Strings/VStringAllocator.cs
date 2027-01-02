@@ -527,7 +527,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="s">The cell.</param>
         /// <returns>True when freeing the cell frees heap memory.</returns>
-        internal static bool OwnsHeapString(byte* s) => (s[15] & NPY_STRING_OUTSIDE_ARENA) != 0 && !IsShort(s) && VStringSize(s) > 0;
+        private static bool OwnsHeapString(byte* s) => (s[15] & NPY_STRING_OUTSIDE_ARENA) != 0 && !IsShort(s) && VStringSize(s) > 0;
 
         /// <summary>
         ///     The arena bytes a duplicate of this cell appends to a destination arena whose cells hold no arena strings (so no
@@ -1135,7 +1135,7 @@ namespace NumSharp.Backends.Strings
         ///     string; an arena cell keeps its allocation and gets size 0, so a later write can reuse the arena space.
         /// </summary>
         /// <param name="s">The cell (its old text must already be freed when it was a heap string).</param>
-        internal static void pack_empty(byte* s)
+        private static void pack_empty(byte* s)
         {
             if ((s[15] & NPY_STRING_OUTSIDE_ARENA) != 0)
                 s[15] = NPY_STRING_INITIALIZED | NPY_STRING_OUTSIDE_ARENA; // This also sets short string size to 0.

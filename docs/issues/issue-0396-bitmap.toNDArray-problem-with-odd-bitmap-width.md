@@ -24,17 +24,14 @@ Copied data are 155268 bytes.
 Reshaped into 277 * 277 * floor(684/227) = 154587 bytes
 This will cause an IncorrectShapeException
 
-
-
 ## Comments
 
-### Comment 1 by @Nucs (2020-02-06T15:44:37Z)
+### [Comment 1](https://github.com/SciSharp/NumSharp/issues/396#issuecomment-582966703) by @Nucs (2020-02-06T15:44:37Z)
 
 You shouldn't work hard, we provide extensions to Bitmap, see [this wiki article](https://github.com/SciSharp/NumSharp/wiki/Bitmap-Extensions).
 
-### Comment 2 by @herrvonregen (2020-02-06T16:44:23Z)
+### [Comment 2](https://github.com/SciSharp/NumSharp/issues/396#issuecomment-582996067) by @herrvonregen (2020-02-06T16:44:23Z)
 
 Yes, I know but the implementation has the described behavior.
 Try it with the picture provided below.
 ![00001](https://user-images.githubusercontent.com/33056845/73958447-39697500-4908-11ea-8628-33dce6582f17.jpg)
-

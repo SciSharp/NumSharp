@@ -31,7 +31,7 @@ namespace NumSharp.IO
         ///     before it (<c>.bashrc</c> has none); both <c>'/'</c> and <c>'\\'</c> separate directories, as on Windows.</summary>
         /// <param name="path">The path.</param>
         /// <returns>The extension with its dot, or the empty string.</returns>
-        internal static string SplitExt(string path)
+        private static string SplitExt(string path)
         {
             int sep = Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\'));
             int dot = path.LastIndexOf('.');

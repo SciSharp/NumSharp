@@ -262,7 +262,7 @@ namespace NumSharp
     ///     The lock is a re-entrant monitor, so a caller that already holds an allocator for a whole walk nests safely. The
     ///     allocators come from the context (NumSharp keeps them on the cells' buffers, NumPy on the descriptors).
     /// </remarks>
-    internal static class VStringCastLoop
+    file static class VStringCastLoop
     {
         /// <summary>Builds the loop of <paramref name="impl"/> for <paramref name="context"/>.</summary>
         /// <param name="impl">The <c>StringDType</c> cast (its flags are the loop's).</param>

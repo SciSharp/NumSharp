@@ -39,8 +39,49 @@ namespace NumSharp
         ///     a bool stores like its cast anyway). <see cref="Half"/> and <c>char</c> are NumPy scalars in the boundary
         ///     map and carry <see cref="WasNumPyScalar"/> instead; <c>decimal</c> (no NumPy analog) carries neither.
         ///     </para>
+        ///     <para>
+        ///     TO A UFUNC WITHOUT AN ARRAY the C# type of a number counts. <c>int</c>, <c>long</c>, <c>double</c> and
+        ///     <see cref="System.Numerics.Complex"/> are Python's own numbers (<see cref="IsPythonsOwn"/>), an <c>int</c> an int64;
+        ///     a number of another type was written in it on purpose and is the NumPy scalar of that type: <c>2.5f</c> is
+        ///     <c>np.float32(2.5)</c>, <c>(short)3</c> <c>np.int16(3)</c>. So <c>np.square(100000)</c> is 10000000000,
+        ///     <c>np.add(2.5f, 1)</c> float32 and <c>np.add((sbyte)3, 1000)</c> NumPy's OverflowError. A function that promotes
+        ///     with <c>np.result_type</c> reads every number as Python's: <c>np.where(c, 2.5f, 1)</c> is float64.
+        ///     </para>
         /// </remarks>
         internal bool WasPythonLiteral { get; private set; }
+
+        /// <summary>Whether this is a C# number or bool that an argument of a function was written as, and no array: the operand of
+        ///     which NEP 50 asks for the C# type (<see cref="IsPythonsOwn"/>) when the operand beside it is one too.</summary>
+        /// <remarks>False for a <c>decimal</c>, which carries no mark: it has the dtype it has either way.</remarks>
+        internal bool WasNumber => WasPythonLiteral || WasPythonBool || WasNumPyScalar;
+
+        /// <summary>Whether a C# number of a type is Python's own <c>int</c>, <c>float</c> or <c>complex</c>, and so weak beside a
+        ///     number of any other type, which is the NumPy scalar of its type.</summary>
+        /// <param name="type">The number's dtype.</param>
+        /// <returns>True for <c>int</c>, <c>long</c>, <c>double</c> and <see cref="System.Numerics.Complex"/>.</returns>
+        internal static bool IsPythonsOwn(NPTypeCode type) => type is NPTypeCode.Int32 or NPTypeCode.Int64 or NPTypeCode.Double or NPTypeCode.Complex;
+
+        /// <summary>Which operands of a two-operand ufunc are weak (NEP 50): they are packed into the dtype the other one decides.</summary>
+        /// <param name="x1">The first operand.</param>
+        /// <param name="x2">The second operand.</param>
+        /// <returns>For each whether it is a C# number beside an array, or one of Python's own beside any other number.</returns>
+        /// <remarks>Both are weak for two of Python's numbers: none decides, and they meet at Python's default dtype.</remarks>
+        internal static (bool First, bool Second) WeakOperands(NDArray x1, NDArray x2)
+            => (x1.WasPythonLiteral && (!x2.WasNumber || IsPythonsOwn(x1.typecode)), x2.WasPythonLiteral && (!x1.WasNumber || IsPythonsOwn(x2.typecode)));
+
+        /// <summary>The loop of a one-operand ufunc that keeps an integer's dtype, for a C# <c>int</c> given as the operand itself:
+        ///     Python's int is an int64, so <c>np.negative(int.MinValue)</c> is 2147483648.</summary>
+        /// <param name="x">The operand.</param>
+        /// <returns>int64 for such an int, else null: the operand's own dtype.</returns>
+        /// <remarks>A ufunc with a float result computes an <c>int</c> and a <c>long</c> at float64 alike and does not ask.</remarks>
+        internal static DType LoopOfInt(NDArray x) => x is { WasPythonLiteral: true, typecode: NPTypeCode.Int32 } ? np.int64 : null;
+
+        /// <summary>A C# <c>int</c> given as an operand itself, as the int64 it is to Python; any other operand as it is.</summary>
+        /// <param name="x">The operand.</param>
+        /// <returns><paramref name="x"/>, or a new 0-d array, a literal like the one it stands for.</returns>
+        /// <remarks>For a function that is more than one ufunc loop; <see cref="LoopOfInt"/> costs nothing.</remarks>
+        internal static NDArray AsPythonInt(NDArray x)
+            => x is { WasPythonLiteral: true, typecode: NPTypeCode.Int32 } ? PythonLiteral((long)(int)x.Storage.GetAtIndex(0)) : x;
 
         /// <summary>
         ///     True for the 0-d array that a C# <see cref="Half"/> or <c>char</c> value becomes through an implicit
@@ -205,7 +246,7 @@ namespace NumSharp
         ///     the C# value arrives typed or boxed. The <c>object</c> overloads used to convert through <c>np.asanyarray</c>,
         ///     which is NumPy's <c>np.asanyarray(0.1)</c>: a strong 0-d float64 array, compared in float64.
         /// </remarks>
-        internal static NDArray OperatorOperand(object value)
+        private static NDArray OperatorOperand(object value)
             // None keeps np.asanyarray's refusal (NoneWithoutDtype), the error these operators always raised for it: the
             // array object's own asanyarray body, which the facade calls (no up-call from this layer to np).
             => value is null ? asanyarray(value, null, 'K') : FromPythonOperand(value);
@@ -228,7 +269,7 @@ namespace NumSharp
         ///     ravel, a copy or an operation result is unmarked anyway. A bool, a string, a <see cref="Half"/> /
         ///     <c>char</c> and a <c>decimal</c> already hold the dtype NumPy's array of them has.
         /// </remarks>
-        internal static NDArray PythonScalarAsArray(NDArray a)
+        private static NDArray PythonScalarAsArray(NDArray a)
         {
             if (!a.WasPythonLiteral)
                 return a;
@@ -290,7 +331,7 @@ namespace NumSharp
         /// <param name="value">The value.</param>
         /// <returns>A new 0-d array of <typeparamref name="T"/>'s dtype holding <paramref name="value"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static NDArray NumPyScalarLiteral<T>(T value) where T : unmanaged
+        private static NDArray NumPyScalarLiteral<T>(T value) where T : unmanaged
         {
             // Writeable like every literal's array (see PythonBoolLiteral).
             var nd = WritableScalar(value);
@@ -509,7 +550,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="function">The NumPy function, as the message names it (<c>"np.full"</c>).</param>
         /// <returns>The exception to throw.</returns>
-        internal static NotSupportedException NoneWithoutDtype(string function)
+        private static NotSupportedException NoneWithoutDtype(string function)
             => new NotSupportedException(
                 $"{function} with None and no dtype builds an object array in NumPy, a dtype NumSharp does not have. Pass a " +
                 "dtype: a float or complex dtype stores NaN, bool stores False, a text dtype stores 'None'.");

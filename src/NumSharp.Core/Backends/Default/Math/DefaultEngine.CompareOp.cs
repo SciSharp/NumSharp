@@ -47,16 +47,16 @@ namespace NumSharp.Backends
         /// <exception cref="InvalidOperationException">The relabelled result is not a bool array (a kernel-dtype contract
         /// break; never expected).</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal unsafe NDArray<bool> ExecuteComparisonOp(NDArray lhs, NDArray rhs, ComparisonOp op, bool kOrderResolved = false)
+        private unsafe NDArray<bool> ExecuteComparisonOp(NDArray lhs, NDArray rhs, ComparisonOp op, bool kOrderResolved = false)
         {
             // Two strings of one class compare their text (the guard runs NDStringComparison and returns its result; an
             // empty result compares nothing); any other pair with a string operand has no comparison loop (NumPy's
             // class-named UFuncTypeError).
             if (Strings.NDStringUfuncs.BinaryGuard(UfuncName(op), lhs, rhs) is { } textResult)
             {
-                // A 0-d comparison is NumPy's np.True_ / np.False_ scalar (PyArray_Return); the typed wrapper keeps its own
-                // reference while the seam returns the same object.
-                var typed = textResult.AsGeneric<bool>();
+                // A 0-d comparison is NumPy's np.True_ / np.False_ scalar (PyArray_Return); the seam returns the same object.
+                // The comparison's own array is handed over, so the result alone holds the buffer.
+                var typed = textResult.IntoGeneric<bool>();
                 typed.PyArray_Return();
                 return typed;
             }
@@ -90,7 +90,7 @@ namespace NumSharp.Backends
                     {
                         var adopted = NDArray.AdoptLayout(ExecuteComparisonOp(lt ?? lhs, rt ?? rhs, op, kOrderResolved: true), kLayout);
                         // The relabel returns the comparison's own NDArray<bool>; the copy fallback a fresh untyped array.
-                        return adopted as NDArray<bool> ?? adopted.AsGeneric<bool>()
+                        return adopted as NDArray<bool> ?? adopted.IntoGeneric<bool>()
                                ?? throw new InvalidOperationException("comparison result is not a bool array");
                     }
                     finally
@@ -181,10 +181,10 @@ namespace NumSharp.Backends
                     "Please report this as a bug.");
             }
 
-            // NumPy-aligned layout preservation: comparisons preserve F-contig.
+            // NumPy lays the comparison of two F arrays out F (any other set was given its order before the routes ran).
             // copy('F') returns an NDArray; wrap its storage in place as NDArray<bool> via
             // AsGeneric (the copy is a fresh bool array we own — no need for MakeGeneric's alias).
-            if (ShouldProduceFContigOutput(lhs, rhs, result.Shape))
+            if (AreAllOperandsStrictFContig(lhs, rhs, result.Shape))
             {
                 var fResult = result.copy('F');
                 result.Dispose();   // C-contig kernel output now dead (mechanism-3 leak)
@@ -357,6 +357,14 @@ namespace NumSharp.Backends
         /// <summary>
         /// Continue comparison scalar dispatch with typed LHS value.
         /// </summary>
+        /// <typeparam name="TLhs">The left operand's element type.</typeparam>
+        /// <param name="func">The pair's comparison, a <c>Func&lt;TLhs, TRhs, bool&gt;</c>.</param>
+        /// <param name="lhsVal">The left operand's value.</param>
+        /// <param name="rhs">The right operand (0-d).</param>
+        /// <param name="rhsType">Its dtype, which picks the delegate's second type.</param>
+        /// <returns>A new writeable 0-d bool array, the buffer's only holder.</returns>
+        /// <exception cref="NotSupportedException"><paramref name="rhsType"/> has no comparison (never for an array NumSharp can
+        ///     hold and compare).</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private NDArray<bool> InvokeComparisonScalarLhs<TLhs>(
             Delegate func, TLhs lhsVal, NDArray rhs, NPTypeCode rhsType)
@@ -364,21 +372,21 @@ namespace NumSharp.Backends
             // Dispatch based on rhs type
             return rhsType switch
             {
-                NPTypeCode.Boolean => NewScalar(((Func<TLhs, bool, bool>)func)(lhsVal, rhs.GetBoolean(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.SByte => NewScalar(((Func<TLhs, sbyte, bool>)func)(lhsVal, rhs.GetSByte(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Byte => NewScalar(((Func<TLhs, byte, bool>)func)(lhsVal, rhs.GetByte(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Int16 => NewScalar(((Func<TLhs, short, bool>)func)(lhsVal, rhs.GetInt16(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.UInt16 => NewScalar(((Func<TLhs, ushort, bool>)func)(lhsVal, rhs.GetUInt16(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Int32 => NewScalar(((Func<TLhs, int, bool>)func)(lhsVal, rhs.GetInt32(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.UInt32 => NewScalar(((Func<TLhs, uint, bool>)func)(lhsVal, rhs.GetUInt32(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Int64 => NewScalar(((Func<TLhs, long, bool>)func)(lhsVal, rhs.GetInt64(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.UInt64 => NewScalar(((Func<TLhs, ulong, bool>)func)(lhsVal, rhs.GetUInt64(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Char => NewScalar(((Func<TLhs, char, bool>)func)(lhsVal, rhs.GetChar(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Half => NewScalar(((Func<TLhs, Half, bool>)func)(lhsVal, rhs.GetHalf(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Single => NewScalar(((Func<TLhs, float, bool>)func)(lhsVal, rhs.GetSingle(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Double => NewScalar(((Func<TLhs, double, bool>)func)(lhsVal, rhs.GetDouble(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Decimal => NewScalar(((Func<TLhs, decimal, bool>)func)(lhsVal, rhs.GetDecimal(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Complex => NewScalar(((Func<TLhs, System.Numerics.Complex, bool>)func)(lhsVal, rhs.GetComplex(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
+                NPTypeCode.Boolean => NewTypedScalar(((Func<TLhs, bool, bool>)func)(lhsVal, rhs.GetBoolean(Array.Empty<long>()))),
+                NPTypeCode.SByte => NewTypedScalar(((Func<TLhs, sbyte, bool>)func)(lhsVal, rhs.GetSByte(Array.Empty<long>()))),
+                NPTypeCode.Byte => NewTypedScalar(((Func<TLhs, byte, bool>)func)(lhsVal, rhs.GetByte(Array.Empty<long>()))),
+                NPTypeCode.Int16 => NewTypedScalar(((Func<TLhs, short, bool>)func)(lhsVal, rhs.GetInt16(Array.Empty<long>()))),
+                NPTypeCode.UInt16 => NewTypedScalar(((Func<TLhs, ushort, bool>)func)(lhsVal, rhs.GetUInt16(Array.Empty<long>()))),
+                NPTypeCode.Int32 => NewTypedScalar(((Func<TLhs, int, bool>)func)(lhsVal, rhs.GetInt32(Array.Empty<long>()))),
+                NPTypeCode.UInt32 => NewTypedScalar(((Func<TLhs, uint, bool>)func)(lhsVal, rhs.GetUInt32(Array.Empty<long>()))),
+                NPTypeCode.Int64 => NewTypedScalar(((Func<TLhs, long, bool>)func)(lhsVal, rhs.GetInt64(Array.Empty<long>()))),
+                NPTypeCode.UInt64 => NewTypedScalar(((Func<TLhs, ulong, bool>)func)(lhsVal, rhs.GetUInt64(Array.Empty<long>()))),
+                NPTypeCode.Char => NewTypedScalar(((Func<TLhs, char, bool>)func)(lhsVal, rhs.GetChar(Array.Empty<long>()))),
+                NPTypeCode.Half => NewTypedScalar(((Func<TLhs, Half, bool>)func)(lhsVal, rhs.GetHalf(Array.Empty<long>()))),
+                NPTypeCode.Single => NewTypedScalar(((Func<TLhs, float, bool>)func)(lhsVal, rhs.GetSingle(Array.Empty<long>()))),
+                NPTypeCode.Double => NewTypedScalar(((Func<TLhs, double, bool>)func)(lhsVal, rhs.GetDouble(Array.Empty<long>()))),
+                NPTypeCode.Decimal => NewTypedScalar(((Func<TLhs, decimal, bool>)func)(lhsVal, rhs.GetDecimal(Array.Empty<long>()))),
+                NPTypeCode.Complex => NewTypedScalar(((Func<TLhs, System.Numerics.Complex, bool>)func)(lhsVal, rhs.GetComplex(Array.Empty<long>()))),
                 _ => throw new NotSupportedException($"RHS type {rhsType} not supported")
             };
         }
@@ -433,8 +441,11 @@ namespace NumSharp.Backends
         // NumPy raises the no-loop TypeError for any non-bool dtype= (probed
         // 2.4.2: equal(a, b, dtype=f64/i32) raises; dtype=bool is a no-op).
 
+        /// <inheritdoc/>
         public override NDArray Compare(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Equal, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -444,8 +455,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.Equal, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray NotEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.NotEqual, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "not_equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "not_equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -455,8 +469,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.NotEqual, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray Less(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Less, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "less", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "less", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -466,8 +483,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.Less, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray LessEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.LessEqual, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "less_equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "less_equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -477,8 +497,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.LessEqual, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray Greater(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Greater, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "greater", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "greater", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -488,8 +511,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.Greater, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray GreaterEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.GreaterEqual, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "greater_equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "greater_equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -559,8 +585,8 @@ namespace NumSharp.Backends
                 if (cleanShape.dimensions[i] > int.MaxValue) return null;
 
             // Mirror binary-op F-preservation: F-allocate when every non-scalar
-            // operand is strict-F; else default to C and let the post-kernel
-            // looser-F copy step rectify.
+            // operand is strict-F, C otherwise (a set with another layout in NumPy
+            // arrives transposed into it, see ExecuteComparisonOp).
             bool allStrictFContig = AreAllOperandsStrictFContig(lhs, rhs, cleanShape);
             Shape resultShape = allStrictFContig
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
@@ -647,21 +673,6 @@ namespace NumSharp.Backends
             catch (NotSupportedException)
             {
                 return null;
-            }
-
-            if (!allStrictFContig && ShouldProduceFContigOutput(lhs, rhs, result.Shape))
-            {
-                var fResult = result.copy('F');
-                result.Dispose();   // C-contig kernel output now dead (mechanism-3 leak)
-                var fGeneric = fResult.AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison expected a Boolean result.");
-                // AsGeneric wraps fResult's storage in a NEW NDArray<bool> (fResult is a base NDArray,
-                // so `this as NDArray<bool>` misses the zero-alloc branch) — orphaning fResult itself,
-                // whose ARC reference on the shared buffer then leaks to the finalizer. Drop it: the
-                // returned wrapper holds the surviving reference, so the caller's Dispose frees the
-                // buffer to the pool. This is the residual copy('F')-path drop the scope gate flagged.
-                if (!ReferenceEquals(fGeneric, fResult))
-                    fResult.Dispose();
-                return fGeneric;
             }
 
             return result;

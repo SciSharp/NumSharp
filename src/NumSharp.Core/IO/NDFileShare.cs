@@ -39,7 +39,7 @@ namespace NumSharp.IO
     internal static class NDFileShare
     {
         /// <summary>Python's <c>open()</c> share mode on Windows: other handles may read and write the file.</summary>
-        internal const FileShare Python = FileShare.ReadWrite;
+        private const FileShare Python = FileShare.ReadWrite;
 
         /// <summary>
         ///     Opens an existing file for reading, shared as Python shares it (<c>open(path, 'rb')</c>).
@@ -134,7 +134,7 @@ namespace NumSharp.IO
         /// <param name="e">.NET's exception from the open.</param>
         /// <param name="path">The path as the caller gave it (CPython's <c>filename</c> is never resolved).</param>
         /// <returns>The Python error, its <see cref="Exception.InnerException"/> <paramref name="e"/>; or null.</returns>
-        internal static Exception OpenError(Exception e, string path)
+        private static Exception OpenError(Exception e, string path)
         {
             switch (e)
             {

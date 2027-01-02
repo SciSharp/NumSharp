@@ -248,7 +248,7 @@ namespace NumSharp.Backends.Strings
         ///     set).</returns>
         /// <remarks>The scan does not stop at the capacity: CPython builds the whole string before setitem cuts it, so an
         ///     error past the cut still raises.</remarks>
-        internal static long TranslatePoints(uint* s, long n, uint* dst, long cap, TranslateState* st)
+        private static long TranslatePoints(uint* s, long n, uint* dst, long cap, TranslateState* st)
         {
             int* dense = st->Dense;
             uint dl = (uint)st->DenseLength;

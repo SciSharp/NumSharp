@@ -179,7 +179,7 @@ namespace NumSharp.Backends.Strings
         internal readonly Op[] Ops;
 
         /// <summary>The number of conversion specs (steps of kind <see cref="OpKind.Spec"/>).</summary>
-        internal readonly int SpecCount;
+        private readonly int SpecCount;
 
         /// <summary>The number of units the format was compiled from.</summary>
         internal readonly int UnitCount;

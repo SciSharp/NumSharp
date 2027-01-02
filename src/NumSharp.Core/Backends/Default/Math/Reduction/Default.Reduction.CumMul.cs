@@ -147,14 +147,11 @@ namespace NumSharp.Backends
             }
 
             if (axis_ == null)
-            {
-                var r = cumprod_elementwise(arr, typeCode);
-                if (!r.Shape.IsScalar && r.Shape.size == 1 && r.ndim == 1)
-                    r.Storage.Reshape(Shape.Scalar);
-                return r;
-            }
+                // Flattening a singleton matrix still gives a vector of length one.
+                return cumprod_elementwise(arr, typeCode);
 
             var axis = axisChecked;
+            var retTypeCode = typeCode ?? arr.GetTypeCode.GetAccumulatingType();
 
             if (shape[axis] == 1)
             {
@@ -165,10 +162,11 @@ namespace NumSharp.Backends
                 // as the accumulate's iterator allocates it (AccumulateOutputLayout), not as astype's K copy: an F input's
                 // extent-1 axis lands outermost (np.cumprod(np.asfortranarray(np.ones((1, 3, 2))), axis=0).strides ==
                 // (48, 8, 24) in NumPy 2.4.2, where the K copy has (8, 8, 24)).
-                return LengthOneAxisScan(arr, typeCode ?? arr.GetTypeCode.GetAccumulatingType());
+                return LengthOneAxisScan(arr, retTypeCode);
             }
 
-            var retTypeCode = typeCode ?? arr.GetTypeCode.GetAccumulatingType();
+            if (retTypeCode == NPTypeCode.Half)
+                return ScanHalf(arr, axis, multiply: true);
 
             // NumPy's accumulate output layout (PyUFunc_Accumulate's KEEPORDER outer iterator: the input's own memory
             // order, parity QA-36). The axis routes below write C, so when that order is not C they run over the input
@@ -302,8 +300,9 @@ namespace NumSharp.Backends
             if (typeof(T) == typeof(Complex))
             {
                 Complex* c = (Complex*)p;
-                Complex running = Complex.One;
-                for (long i = 0; i < size; i++)
+                if (size == 0) return;
+                Complex running = c[0];
+                for (long i = 1; i < size; i++)
                 {
                     running = ILKernelGenerator.PolyLoopScalarComplexMultiply(running, c[i]);
                     c[i] = running;

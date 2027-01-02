@@ -2,7 +2,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using NumSharp.Backends.Iteration;
 
@@ -81,7 +83,7 @@ namespace NumSharp.Backends.Kernels
 
         // The COMPILED per-chunk pairwise-sum kernels, one per dtype — memoized like _pwFolds so the
         // ~0.2 ms DynamicMethod JIT stays off the per-call path. See TryEmitPairwiseSumKernel's remarks.
-        internal static readonly ConcurrentDictionary<NPTypeCode, NDInnerLoopFunc> _pwKernels = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, NDInnerLoopFunc> _pwKernels = new();
 
         // Typed delegates over the cached _pwFolds DynamicMethods (built once on first request, see
         // TryGetPairwiseFold). Published with Volatile so a racing reader sees a fully-built delegate.
@@ -95,7 +97,7 @@ namespace NumSharp.Backends.Kernels
         /// split rule (<c>n2 = n/2; n2 -= n2 % 8</c>) reproduces <c>np.add.reduce</c> bit for bit. Used by the
         /// streaming (no-temp) fused reductions of <c>np.evaluate</c> (DefaultEngine.Evaluate.Stream.cs).
         /// </summary>
-        /// <returns>The typed fold, or null when the host has no SIMD pairwise kernel (the caller keeps its fallback).</returns>
+        /// <returns>The typed fold, or null if the kernel cannot be emitted.</returns>
         internal static PairwiseFoldDouble TryGetPairwiseFoldDouble()
             => TryGetPairwiseFold(NPTypeCode.Double, ref s_pwFoldDouble);
 
@@ -119,7 +121,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Build (once) and publish a typed delegate over the cached pairwise fold for <paramref name="tc"/>.
         /// Emitting the per-chunk kernel first is what populates <see cref="_pwFolds"/> (the kernel <c>call</c>s the
-        /// fold), so a host without SIMD / dynamic codegen yields null here exactly where
+        /// fold), so a host without dynamic codegen yields null here exactly where
         /// <see cref="TryEmitPairwiseSumKernel"/> does. Two racing threads may each bind a delegate to the same
         /// immutable DynamicMethod; either one is correct, the last write wins.
         /// </summary>
@@ -134,7 +136,7 @@ namespace NumSharp.Backends.Kernels
                 return existing;
 
             // The kernel emission is what creates (and roots) the fold DynamicMethod — a null kernel means no
-            // SIMD pairwise path on this host, so there is no fold to hand out either.
+            // pairwise path on this host, so there is no fold to hand out either.
             if (TryEmitPairwiseSumKernel(tc) == null || !_pwFolds.TryGetValue(tc, out var fold))
                 return null;
 
@@ -144,10 +146,9 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// The IL-emitted SIMD pairwise Sum per-chunk kernel for <paramref name="tc"/> (same-type
-        /// accumulation) — bit-for-bit NumPy's <c>pairwise_sum</c>, cached per dtype. Returns null when the
-        /// dtype has no clean SIMD pairwise form (Complex / Single / Double only) or the host has no SIMD /
-        /// dynamic codegen, so the caller keeps the generic scalar fold.
+        /// The IL-emitted pairwise Sum per-chunk kernel for <paramref name="tc"/> (same-type
+        /// accumulation), cached per dtype. The NumPy summation tree applies even without
+        /// hardware acceleration. Returns null for unsupported types or unavailable codegen.
         /// </summary>
         /// <remarks>
         /// The compiled delegate is a PURE function of the dtype: every build input derives from
@@ -170,7 +171,7 @@ namespace NumSharp.Backends.Kernels
                 return cached;
 
             var kernel = EmitPairwiseSumKernelUncached(tc);
-            // Cache only a successful emission: a null (no SIMD / AOT / unsupported dtype) is the cheap
+            // Cache only a successful emission: a null (AOT / unsupported dtype) is the cheap
             // early-return path below, so leaving it uncached costs nothing and never stores a null.
             if (kernel != null)
                 _pwKernels[tc] = kernel;
@@ -189,7 +190,6 @@ namespace NumSharp.Backends.Kernels
         private static unsafe NDInnerLoopFunc EmitPairwiseSumKernelUncached(NPTypeCode tc)
         {
             if (!DirectILKernelGenerator.Enabled) return null;
-            if (DirectILKernelGenerator.VectorBits < 128) return null; // no SIMD host → keep generic fold
 
             // Complex128: NumPy pairwise-sums the interleaved (re,im) stream. A complex is two
             // contiguous doubles, so one Vector128<double> per complex carries (re,im) through
@@ -217,10 +217,9 @@ namespace NumSharp.Backends.Kernels
             // 8-accumulator block). double: V128→2, V256→4, V512→8. float: V128→4,
             // V256→8, V512→16 (capped to 256 so 8 accumulators still map 1:1).
             int simdBits = DirectILKernelGenerator.VectorBits;
-            if (simdBits < 128) return null; // no SIMD on this host → keep generic scalar fold
             int laneCount = (simdBits / 8) / elemSize;
             while (laneCount > 8) { simdBits /= 2; laneCount = (simdBits / 8) / elemSize; }
-            if (laneCount < 2 || (8 % laneCount) != 0) return null;
+            if (simdBits != 0 && (laneCount < 2 || (8 % laneCount) != 0)) return null;
 
             try
             {
@@ -268,13 +267,15 @@ namespace NumSharp.Backends.Kernels
             var il = dm.GetILGenerator();
 
             OpCode ldT = LdindFloat(elemSize);
+            MethodInfo mPartial = AdditionOf(nameof(AddPartialSums), clrType), mElement = AdditionOf(nameof(AddElement), clrType);
 
             // The run kinds, emitted (and rooted in _pwRunFolds) before this method so its call sites bind to them. Their
             // bits equal this method's generic path for the same stride: only the loads differ.
-            var runFolds = new System.Collections.Generic.List<(long Stride, DynamicMethod Fold)>
-            {
-                (1L, GetPairwiseRunFold(tc, PairwiseRunKind.Contiguous, clrType, elemSize, simdBits, laneCount)),
-            };
+            // With no vector width, stride one uses the same scalar eight-way
+            // leaf as other strides. A sequential sum would change rounding.
+            var runFolds = new System.Collections.Generic.List<(long Stride, DynamicMethod Fold)>();
+            if (simdBits != 0)
+                runFolds.Add((1L, GetPairwiseRunFold(tc, PairwiseRunKind.Contiguous, clrType, elemSize, simdBits, laneCount)));
             if (PairwiseRunKindsSupported)
             {
                 runFolds.Add((-1L, GetPairwiseRunFold(tc, PairwiseRunKind.Reversed, clrType, elemSize, simdBits, laneCount)));
@@ -330,7 +331,7 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Bge, bE);
             il.Emit(OpCodes.Ldloc, locRes);
             PtrAtElems(() => il.Emit(OpCodes.Ldloc, locI), applyStride: true); il.Emit(ldT);
-            il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locRes);
+            il.Emit(OpCodes.Call, mElement); il.Emit(OpCodes.Stloc, locRes);
             il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 1L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
             il.Emit(OpCodes.Br, bL); il.MarkLabel(bE);
             il.Emit(OpCodes.Ldloc, locRes); il.Emit(OpCodes.Ret);
@@ -354,21 +355,21 @@ namespace NumSharp.Backends.Kernels
                 int kk = k;
                 il.Emit(OpCodes.Ldloc, r[k]);
                 PtrAtElems(() => { il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, (long)kk); il.Emit(OpCodes.Add); }, applyStride: true);
-                il.Emit(ldT); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, r[k]);
+                il.Emit(ldT); il.Emit(OpCodes.Call, mElement); il.Emit(OpCodes.Stloc, r[k]);
             }
             il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 8L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
             il.Emit(OpCodes.Br, sL); il.MarkLabel(sE);
-            il.Emit(OpCodes.Ldloc, r[0]); il.Emit(OpCodes.Ldloc, r[1]); il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Ldloc, r[2]); il.Emit(OpCodes.Ldloc, r[3]); il.Emit(OpCodes.Add); il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Ldloc, r[4]); il.Emit(OpCodes.Ldloc, r[5]); il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Ldloc, r[6]); il.Emit(OpCodes.Ldloc, r[7]); il.Emit(OpCodes.Add); il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locRes);
+            il.Emit(OpCodes.Ldloc, r[0]); il.Emit(OpCodes.Ldloc, r[1]); il.Emit(OpCodes.Call, mPartial);
+            il.Emit(OpCodes.Ldloc, r[2]); il.Emit(OpCodes.Ldloc, r[3]); il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Call, mPartial);
+            il.Emit(OpCodes.Ldloc, r[4]); il.Emit(OpCodes.Ldloc, r[5]); il.Emit(OpCodes.Call, mPartial);
+            il.Emit(OpCodes.Ldloc, r[6]); il.Emit(OpCodes.Ldloc, r[7]); il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Call, mPartial);
+            il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Stloc, locRes);
             // strided tail: for(; i<n; i++) res += a[i*stride]
             var stL = il.DefineLabel(); var stE = il.DefineLabel();
             il.MarkLabel(stL);
             il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Bge, stE);
             il.Emit(OpCodes.Ldloc, locRes);
-            PtrAtElems(() => il.Emit(OpCodes.Ldloc, locI), applyStride: true); il.Emit(ldT); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locRes);
+            PtrAtElems(() => il.Emit(OpCodes.Ldloc, locI), applyStride: true); il.Emit(ldT); il.Emit(OpCodes.Call, mElement); il.Emit(OpCodes.Stloc, locRes);
             il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 1L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
             il.Emit(OpCodes.Br, stL); il.MarkLabel(stE);
             il.Emit(OpCodes.Ldloc, locRes); il.Emit(OpCodes.Ret);
@@ -382,10 +383,90 @@ namespace NumSharp.Backends.Kernels
             // right = fold(a + n2*stride*elemSize, n-n2, stride)
             PtrAtElems(() => il.Emit(OpCodes.Ldloc, locN2), applyStride: true);
             il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locN2); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Call, dm);
-            il.Emit(OpCodes.Add); il.Emit(OpCodes.Ret);
+            il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Ret);
 
             return dm;
         }
+
+        /// <summary>
+        /// <c>left + right</c> for two partial sums, both in registers: of two NaNs the RIGHT one, as in NumPy.
+        /// </summary>
+        /// <param name="left">The sum of the earlier elements.</param>
+        /// <param name="right">The sum of the later elements.</param>
+        /// <returns>The sum; the NaN it keeps comes out quiet.</returns>
+        /// <remarks>
+        /// <para>x86 keeps the NaN of an addition's first operand. For a plain <c>+</c> between registers RyuJIT chooses which that is: for the
+        /// halves of a run the right one up to .NET 10 and the left one on .NET 11, for the eight accumulators the left one on
+        /// each. The scalar instruction with an upper half (<c>Sse2.AddScalar</c>) takes that half from its first operand, so it is not
+        /// commutative and no JIT exchanges the two. It costs what <c>+</c> costs.</para>
+        /// <para>NumPy's choice, on Windows: the right one in the tree over the eight accumulators, for the two halves of a run and for a
+        /// total beside a later run, whatever the dtype and the stride (3,168 random sums over float16, float32 and float64 with NaNs of
+        /// their own, NumPy 2.5.4); the running sum's beside an element (<see cref="AddElement(double, double)"/>).</para>
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double AddPartialSums(double left, double right) => Sse2.IsSupported
+            ? Sse2.AddScalar(Vector128.CreateScalarUnsafe(right), Vector128.CreateScalarUnsafe(left)).ToScalar()
+            // On other targets a plain add leaves NaN priority to the JIT. Adding the
+            // chosen NaN to itself quiets it while retaining its sign and payload.
+            : double.IsNaN(right) ? right + right : left + right;
+
+        /// <summary><see cref="AddPartialSums(double, double)"/> for float32, and for float16, whose sums are float32.</summary>
+        /// <param name="left">The sum of the earlier elements.</param>
+        /// <param name="right">The sum of the later elements.</param>
+        /// <returns>The sum; of two NaNs the right one, quiet.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float AddPartialSums(float left, float right) => Sse.IsSupported
+            ? Sse.AddScalar(Vector128.CreateScalarUnsafe(right), Vector128.CreateScalarUnsafe(left)).ToScalar()
+            : float.IsNaN(right) ? right + right : left + right;
+
+        /// <summary>
+        /// <c>sum + element</c>, a step of a running sum: of two NaNs the running sum's, as in NumPy.
+        /// </summary>
+        /// <param name="sum">The running sum.</param>
+        /// <param name="element">The next element.</param>
+        /// <returns>The sum; the NaN it keeps comes out quiet.</returns>
+        /// <remarks>Optimized code gets this from the element being the instruction's memory operand, which is its second. A Debug build,
+        /// where the JIT optimizes the emitted methods no more than the others, loads both and chooses: it kept the element's.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static double AddElement(double sum, double element) => Sse2.IsSupported
+            ? Sse2.AddScalar(Vector128.CreateScalarUnsafe(sum), Vector128.CreateScalarUnsafe(element)).ToScalar()
+            : double.IsNaN(sum) ? sum + sum : sum + element;
+
+        /// <summary><see cref="AddElement(double, double)"/> for float32, and for float16, whose sums are float32.</summary>
+        /// <param name="sum">The running sum.</param>
+        /// <param name="element">The next element.</param>
+        /// <returns>The sum; of two NaNs the running sum's, quiet.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float AddElement(float sum, float element) => Sse.IsSupported
+            ? Sse.AddScalar(Vector128.CreateScalarUnsafe(sum), Vector128.CreateScalarUnsafe(element)).ToScalar()
+            : float.IsNaN(sum) ? sum + sum : sum + element;
+
+        /// <summary><see cref="AddElement(double, double)"/> for four running sums at once.</summary>
+        /// <param name="sums">The running sums.</param>
+        /// <param name="elements">The next element of each.</param>
+        /// <returns>The sums; where one is a NaN it stays as it is, a signaling one signaling until a later addition.</returns>
+        /// <remarks>A vector addition has no form that is not commutative, so this one costs two instructions more: for a leaf that is known
+        /// to hold a NaN, not for every sum.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<double> AddElements(Vector256<double> sums, Vector256<double> elements)
+            => Avx.BlendVariable(Avx.Add(sums, elements), sums, Avx.CompareUnordered(sums, sums));
+
+        /// <summary><see cref="AddElements(Vector256{double}, Vector256{double})"/> for eight float32 sums.</summary>
+        /// <param name="sums">The running sums.</param>
+        /// <param name="elements">The next element of each.</param>
+        /// <returns>The sums; where one is a NaN it stays.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> AddElements(Vector256<float> sums, Vector256<float> elements)
+            => Avx.BlendVariable(Avx.Add(sums, elements), sums, Avx.CompareUnordered(sums, sums));
+
+        /// <summary>One of the additions above for a fold's element type.</summary>
+        /// <param name="name"><see cref="AddPartialSums(double, double)"/> or <see cref="AddElement(double, double)"/>, by name.</param>
+        /// <param name="clrType">float or double.</param>
+        /// <returns>The method that the emitted folds call; the JIT inlines it.</returns>
+        /// <exception cref="MissingMethodException">Another type.</exception>
+        private static MethodInfo AdditionOf(string name, Type clrType)
+            => typeof(ILKernelGenerator).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static, new[] { clrType, clrType })
+               ?? throw new MissingMethodException(typeof(ILKernelGenerator).FullName, name);
 
         /// <summary>
         /// Emit the NDInnerLoopFunc kernel. PINNED (outStride==0): fold the whole stripe
@@ -426,7 +507,7 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldarg_2);                       // n = count
             il.Emit(OpCodes.Ldloc, locInS); il.Emit(OpCodes.Ldc_I8, (long)elemSize); il.Emit(OpCodes.Div); // stride = inS/sz
             il.Emit(OpCodes.Call, fold);
-            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Call, AdditionOf(nameof(AddPartialSums), clrType));
             il.Emit(stT);
             il.Emit(OpCodes.Ret);
 
@@ -439,11 +520,11 @@ namespace NumSharp.Backends.Kernels
 
             int laneSlab = DirectILKernelGenerator.GetVectorCount(tc);
             int slabBits = DirectILKernelGenerator.VectorBits;
-            MethodInfo mAddSlab = VectorMethodCache.BinaryX86(slabBits, "Add", clrType)
-                                  ?? VectorMethodCache.Generic(slabBits, "Add", clrType, paramCount: 2);
             il.Emit(OpCodes.Ldc_I8, 0L); il.Emit(OpCodes.Stloc, locI);
-            if (DirectILKernelGenerator.VectorBits >= 128 && laneSlab > 1)
+            if (slabBits >= 128 && laneSlab > 1)
             {
+                MethodInfo mAddSlab = VectorMethodCache.BinaryX86(slabBits, "Add", clrType)
+                                      ?? VectorMethodCache.Generic(slabBits, "Add", clrType, paramCount: 2);
                 // push (base + (i + offElems)*sz)
                 void PushPtr(LocalBuilder bas, int offElems)
                 {
@@ -646,7 +727,6 @@ namespace NumSharp.Backends.Kernels
             // contiguous SLAB streams the interleaved (re,im) doubles at full width (Vector256 on AVX2)
             int slabBits = DirectILKernelGenerator.VectorBits;
             int laneD = DirectILKernelGenerator.GetVectorCount(NPTypeCode.Double);
-            MethodInfo mAddD = VectorMethodCache.BinaryX86(slabBits, "Add", clr) ?? VectorMethodCache.Generic(slabBits, "Add", clr, paramCount: 2);
 
             var locIn = il.DeclareLocal(pV); var locOut = il.DeclareLocal(pV);
             var locInS = il.DeclareLocal(typeof(long)); var locOutS = il.DeclareLocal(typeof(long));
@@ -678,6 +758,7 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldc_I8, 0L); il.Emit(OpCodes.Stloc, k);
             if (slabBits >= 128 && laneD > 1)
             {
+                MethodInfo mAddD = VectorMethodCache.BinaryX86(slabBits, "Add", clr) ?? VectorMethodCache.Generic(slabBits, "Add", clr, paramCount: 2);
                 void PushD(LocalBuilder bas, int off)
                 {
                     il.Emit(OpCodes.Ldloc, bas); il.Emit(OpCodes.Ldloc, k);

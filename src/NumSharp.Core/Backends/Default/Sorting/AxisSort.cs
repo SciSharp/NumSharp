@@ -12,15 +12,11 @@ namespace NumSharp.Backends.Sorting
     /// <summary>
     /// Along-axis sort / argsort, structured exactly like NumPy's <c>_new_sortlike</c> /
     /// <c>_new_argsortlike</c> (item_selection.c): an NDIter <b>IterAllButAxis</b> drive (the
-    /// sort axis is dropped from the iterator via <c>op_axes</c> so it can't coalesce) hands one
+    /// sort axis is dropped from the iterator via <c>op_axes</c> so it can't coalesce) or a direct walk for at most two dimensions or packed rows hands one
     /// 1-D line per call to a high-performance inner sort kernel.
     ///
-    /// Inner kernel = LSD <see cref="RadixSort"/> for every fixed-width numeric dtype (POC: int
-    /// sort 0.7-0.9x NumPy, argsort 2-4x FASTER than NumPy); scalar BCL introsort with the exact
-    /// NumPy comparators for the Half/Complex/Decimal value sorts and the Decimal argsort (the Half
-    /// and Complex argsorts are radix too: their keys fold the values NumPy's comparators call
-    /// equal). Floats partition NaN to the end (NumPy sorts NaN last). Radix is stable, so argsort
-    /// ties resolve in ascending index order (NumPy 'stable').
+    /// Value sorts use counting, radix or a comparison kernel depending on dtype and line contents.
+    /// Argsort uses stable radix indices (comparison indices for Decimal). See AxisSort.Values.cs.
     /// </summary>
     internal static unsafe partial class AxisSort
     {
@@ -104,12 +100,46 @@ namespace NumSharp.Backends.Sorting
 
             if (axis == null)
             {
-                var flat = a.ravel().copy('C');
+                if (!descending && a.typecode == NPTypeCode.Double && a.Shape.IsFContiguous &&
+                    !a.Shape.IsContiguous && a.size is >= 4096 and <= 32768 &&
+                    TryFlatDouble(a, out var sorted)) return sorted;
+                var flat = a.flatten();
                 SortInPlace(flat, 0, kind);
                 return flat;
             }
+            int ax = NormalizeAxis(axis.Value, a.ndim);
+            // A zero stride on the sorted axis makes every line constant.
+            // Even ties with distinct bit representations are impossible.
+            if (a.ndim == 2 && a.typecode != NPTypeCode.Boolean && HasRepeatedLines(a, 1 - ax))
+            {
+                // Contiguous representatives can be read straight from the original view.
+                if (a.Shape.strides[1 - ax] == 1)
+                    return RepeatLine(a, 1 - ax, a, indices: false);
+                using var values = CopyLine(a, 1 - ax);
+                return RepeatLine(a, 1 - ax, values, indices: false);
+            }
+            if (HasRepeatedLines(a, ax))
+            {
+                using var first = CopyLine(a, ax);
+                SortInPlace(first, 0, kind);
+                return RepeatLine(a, ax, first, indices: false);
+            }
+            if (a.ndim == 1 && a.Shape.IsContiguous && a.size is >= 512 and <= int.MaxValue)
+            {
+                if (a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64 &&
+                    Vector.IsHardwareAccelerated && SampleConstant64(a))
+                    return CopyMaybeConstant64(a, kind);
+                if (!descending && a.typecode is NPTypeCode.Int32 or NPTypeCode.UInt32 &&
+                    SortNetwork.PartitionEnabled(a.size) && IsWideVector(a))
+                    return SortWideVector(a);
+                if (!descending && a.size >= LargeFloatMin)
+                {
+                    if (a.typecode == NPTypeCode.Single) return SortLargeFloat<float>(a, kind);
+                    if (a.typecode == NPTypeCode.Double) return SortLargeFloat<double>(a, kind);
+                }
+            }
             var res = a.copy('K');
-            SortInPlace(res, NormalizeAxis(axis.Value, a.ndim), kind);
+            SortInPlace(res, ax, kind);
             return res;
         }
 
@@ -252,15 +282,22 @@ namespace NumSharp.Backends.Sorting
                 return ArgSortText(a, axis, stable);
             if (axis == null)
             {
-                var flat = a.Shape.IsContiguous ? a.reshape(a.size) : a.ravel().copy('C');
+                using var flat = a.ravel();
                 var outFlat = a.TensorEngine.NewArray(NPTypeCode.Int64, Shape.Vector(a.size), false);
                 ArgSortInto(flat, outFlat, 0);
                 return outFlat;
             }
             int ax = NormalizeAxis(axis.Value, a.ndim);
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
+            if (HasRepeatedLines(a, ax))
+            {
+                using var first = CopyLine(a, ax);
+                using var order = a.TensorEngine.NewArray(NPTypeCode.Int64, Shape.Vector(first.size), false);
+                ArgSortInto(first, order, 0);
+                return RepeatLine(a, ax, order, indices: true);
+            }
+            // The input stride is already part of the line context.
             var ret = a.TensorEngine.NewArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgSortInto(src, ret, ax);
+            ArgSortInto(a, ret, ax);
             return ret;
         }
 
@@ -396,36 +433,13 @@ namespace NumSharp.Backends.Sorting
 
         // ============================ in-place line sort ============================
 
-        /// <summary>
-        /// Radix key width (bytes) the line kernel needs for <paramref name="tc"/>, or 0 for the
-        /// scalar BCL path (Half/Complex/Decimal sort their own buffer). 8 for the 8-byte numeric
-        /// dtypes (Int64/UInt64/Double), else 4 (1/2/4-byte ints, Single via its float32 key).
-        /// Drives which scratch buffers <see cref="SortInPlace"/>/<see cref="ArgSortInto"/> allocate:
-        /// the old code allocated BOTH the u32 and u64 double-buffers (plus the histogram) for every
-        /// dtype, so a 10M-element int32 sort allocated 160 MB of u64 buffers it never touched — and
-        /// the CLR zero-fills new arrays, ≈16 ms of pure memset wasted per large sort.
-        /// </summary>
-        private static int KeyWidth(NPTypeCode tc) => tc switch
-        {
-            NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Double => 8,
-            NPTypeCode.Half or NPTypeCode.Complex or NPTypeCode.Decimal => 0,
-            _ => 4,
-        };
-
-        /// <summary>
-        ///     The radix key width (bytes) the ARGSORT line kernel of <paramref name="tc"/> needs, or 0 for the scalar
-        ///     comparison path (decimal only): <see cref="KeyWidth"/>, except float16 (a 16-bit key in the 4-byte core,
-        ///     <see cref="ArgLineF16"/>) and complex128 (8-byte keys, <see cref="ArgLineC128"/>). Their VALUE sorts stay on
-        ///     the comparison sort: a value sort rebuilds the values from their keys, and these keys fold <c>-0.0</c> onto
-        ///     <c>+0.0</c> and every NaN onto its class.
-        /// </summary>
-        /// <param name="tc">The element type.</param>
-        /// <returns>4 or 8 for a radix argsort, 0 for the comparison argsort.</returns>
+        // Argsort needs the permutation even when a value histogram would suffice.
+        // Half fits the 4-byte core and complex uses two 8-byte component keys.
         private static int ArgKeyWidth(NPTypeCode tc) => tc switch
         {
-            NPTypeCode.Half => 4,
-            NPTypeCode.Complex => 8,
-            _ => KeyWidth(tc),
+            NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Double or NPTypeCode.Complex => 8,
+            NPTypeCode.Decimal => 0,
+            _ => 4,
         };
 
         /// <summary>
@@ -435,63 +449,42 @@ namespace NumSharp.Backends.Sorting
         /// <param name="axis">The normalised axis.</param>
         /// <param name="kind">The kind (heapsort bit already cleared): the stable kind keeps the float NaN tail in input order,
         ///     the default kind in the order NumPy's x86-simd-sort leaves it (every NaN's bits kept either way), and the
-        ///     descending flag takes <see cref="SortInPlaceDescending"/>.</param>
+        ///     descending flag retains NumPy's tie order where it is observable.</param>
         /// <exception cref="NotSupportedException">A Half / Complex / Decimal line longer than <see cref="int.MaxValue"/>.</exception>
         private static void SortInPlace(NDArray target, int axis, NPY_SORTKIND kind)
         {
             long N = target.Shape.dimensions[axis];
             if (N <= 1 || target.size == 0) return;
-            if (SortKindArguments.IsDescending(kind))
+            bool reverse = SortKindArguments.IsDescending(kind);
+            if (reverse && !CanReverseValues(target))
             {
-                // NumPy 2.5's reverse sorts: the scalar introsort (default kind) or timsort (stable kind), never SIMD.
+                // Equal values can have different bits. Keep NumPy's original permutation of such ties.
                 SortInPlaceDescending(target, axis, SortKindArguments.IsStable(kind));
                 return;
             }
 
             var tc = target.GetTypeCode;
-            int elsize = tc.SizeOf();
-            long axisStride = (long)target.Shape.strides[axis] * elsize; // byte stride along the sort axis
+            if (N > int.MaxValue && tc is NPTypeCode.Half or NPTypeCode.Complex or NPTypeCode.Decimal)
+                throw new NotSupportedException(
+                    string.Create(CultureInfo.InvariantCulture, $"sort of a {tc} axis longer than int.MaxValue ({N}) is not supported: the scalar ")
+                    + "comparison sort uses managed buffers, which cap at int.MaxValue elements.");
 
-            // A line length is a `long`, so an axis may exceed int.MaxValue. The radix scratch is
-            // therefore UNMANAGED (managed uint[]/ulong[] element counts cap at ~2^31); the histogram
-            // is long* because one byte-bucket can hold up to N counts. The scalar BCL path
-            // (Half/Complex/Decimal) sorts through managed Span/Array and so cannot exceed int range.
-            int w = KeyWidth(tc);
-            var ctx = new LineCtx { n = N, inStride = axisStride, outStride = axisStride, keepNaNBits = SortKindArguments.IsStable(kind) };
-
-            if (w == 0)
-            {
-                if (N > int.MaxValue)
-                    throw new NotSupportedException(
-                        string.Create(CultureInfo.InvariantCulture, $"sort of a {tc} axis longer than int.MaxValue ({N}) is not supported: the scalar ")
-                        + "comparison sort uses managed buffers, which cap at int.MaxValue elements.");
-                NDInnerLoopFunc scalarKern = GetSortKernel(tc);
-                DriveAllButAxis(new[] { target }, new[] { NDIterPerOpFlags.READWRITE }, axis, scalarKern, &ctx);
-                return;
-            }
-
-            // single-pass radix builds ALL byte-histograms at once: nbytes·256 longs (8·256 for the
-            // 8-byte path, 4·256 covers the ≤4-byte paths). BuildHist zeroes it, so a dirty buffer serves.
-            int histLen = (w == 8 ? 8 : 4) * 256;
-            // Pooled scratch (see ArgSortInto): fresh C-allocator columns are first-touch page faults on every call.
-            long keyBytes = N * w, histBytes = (long)histLen * sizeof(long);
-            void* pk = null, pt = null; long* pc = null;
+            int width = target.itemsize;
+            long stride = target.Shape.strides[axis] * (long)width;
+            var ctx = new LineCtx { n = N, inStride = stride, outStride = stride, stable = SortKindArguments.IsStable(kind) };
             try
             {
-                pk = (void*)SizeBucketedBufferPool.Take(keyBytes);
-                pt = (void*)SizeBucketedBufferPool.Take(keyBytes);
-                pc = (long*)SizeBucketedBufferPool.Take(histBytes);
-                if (w == 4) { ctx.k32 = (uint*)pk; ctx.t32 = (uint*)pt; }
-                else { ctx.k64 = (ulong*)pk; ctx.t64 = (ulong*)pt; }
-                ctx.count = pc;
-                NDInnerLoopFunc kern = GetSortKernel(tc);
-                DriveAllButAxis(new[] { target }, new[] { NDIterPerOpFlags.READWRITE }, axis, kern, &ctx);
+                NDInnerLoopFunc kernel = GetSortKernel(tc);
+                if (target.ndim <= 2 || (stride == width && target.Shape.IsDensePermutation()))
+                    SortRows(target, axis, kernel, &ctx, reverse);
+                else
+                    DriveAllButAxis(new[] { target }, new[] { NDIterPerOpFlags.READWRITE }, axis, kernel, &ctx);
             }
             finally
             {
-                if (pk != null) SizeBucketedBufferPool.Return((IntPtr)pk, keyBytes);
-                if (pt != null) SizeBucketedBufferPool.Return((IntPtr)pt, keyBytes);
-                if (pc != null) SizeBucketedBufferPool.Return((IntPtr)pc, histBytes);
+                if (ctx.workspace != null)
+                    SizeBucketedBufferPool.Return((IntPtr)ctx.workspace, ctx.workspaceBytes);
+                GC.KeepAlive(target);
             }
         }
 
@@ -532,8 +525,31 @@ namespace NumSharp.Backends.Sorting
             // Radix scratch is UNMANAGED so a line may exceed int.MaxValue (the index column idx/it
             // and the key column are both element-sized and would otherwise cap at ~2^31). The scalar
             // BCL argsort path (Decimal, w==0) allocates its own managed buffers and so cannot exceed
-            // int range. float16 and complex128 argsort by radix too (ArgKeyWidth), while their value
-            // sorts keep the comparison sort.
+            // int range. float16 and complex128 argsort by radix too (ArgKeyWidth).
+            // Each element on a broadcast axis compares equal. Stable
+            // argsort is the same index vector on every line, including
+            // complex and NaN inputs. No radix workspace is needed.
+            if (ctx.inStride == 0 && dst.Shape.IsContiguous)
+            {
+                long* target = (long*)dst.Address + dst.Shape.offset;
+                long width = dst.Shape.strides[axis];
+                if (width == 1)
+                {
+                    for (long i = 0; i < N; i++) target[i] = i;
+                    long bytes = N * sizeof(long);
+                    for (long row = N; row < dst.size; row += N)
+                        Buffer.MemoryCopy(target, target + row, bytes, bytes);
+                    return;
+                }
+                if (width > 1)
+                {
+                    for (long row = 0; row < dst.size; row += N * width)
+                        for (long i = 0; i < N; i++)
+                            NumPyMinMaxReduce.FillRun(target + row + i * width, 1, i, width);
+                    return;
+                }
+            }
+
             int w = ArgKeyWidth(tc);
 
             if (w == 0)
@@ -657,36 +673,66 @@ namespace NumSharp.Backends.Sorting
             public uint* k32; public uint* t32; public ulong* k64; public ulong* t64;
             public long* idx; public long* it; public long* count;
             public long inStride; public long outStride; public long n;
+            public byte* workspace;
+            public long workspaceBytes;
 
-            /// <summary>The float value sorts' NaN tail order: true keeps the NaNs in input order (NumPy's stable kinds),
-            ///     false in the order NumPy 2.5's x86-simd-sort moves them to the end (its default kind,
+            /// <summary>The stable value sort keeps ties, including NaNs, in input order.
+            ///     The default float32/64 sort uses NumPy 2.5's x86-simd-sort NaN tail order (see
             ///     <see cref="SimdNaNTail32"/>). Every NaN keeps its bits either way.</summary>
-            public bool keepNaNBits;
+            public bool stable;
         }
 
         // ============================ generic line kernels ============================
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SortLine32<T, K>(byte* line, LineCtx* c) where T : unmanaged where K : struct, IKey32<T>
+        private static void SortLine32<T, K>(byte* line, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey32<T>
         {
+            if (TryIntegerLine<T>(line, c)) return;
+            PrepareKeys(sizeof(T) == 4 ? line : null, c, 4);
             K k = default; long n = c->n; long s = c->inStride;
+            if (sizeof(T) == 4 && s == 4 && n >= 4096 && n <= int.MaxValue)
+            {
+                // The uint input is already an ordered key column. Signed
+                // rows need only a sign flip on entry and restoration.
+                uint* values = (uint*)line;
+                if (typeof(T) == typeof(int) && SortNetwork.PartitionEnabled(n))
+                {
+                    VectorKeySort.Sort((int*)line, (int*)c->k32, (int)n);
+                    return;
+                }
+                if (typeof(T) == typeof(int)) FlipSign32(values, values, (int)n);
+                uint* sorted = SortNetwork.SortOrRadix(values, c->k32, n, 4, c->count);
+                if (typeof(T) == typeof(int)) FlipSign32(sorted, values, (int)n);
+                else if (sorted != values) Buffer.MemoryCopy(sorted, values, 4 * n, 4 * n);
+                return;
+            }
             for (long i = 0; i < n; i++) c->k32[i] = k.To(*(T*)(line + i * s));
-            uint* r = RadixSort.SortU32(c->k32, c->t32, n, k.Bytes, c->count);
+            uint* r = SortNetwork.SortOrRadix(c->k32, c->t32, n, k.Bytes, c->count);
             for (long i = 0; i < n; i++) *(T*)(line + i * s) = k.From(r[i]);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SortLine64<T, K>(byte* line, LineCtx* c) where T : unmanaged where K : struct, IKey64<T>
+        private static void SortLine64<T, K>(byte* line, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey64<T>
         {
+            if (c->n is >= 29 and <= 32 && c->inStride == sizeof(long) && SortNetwork.WordEnabled &&
+                SortNetwork.TryPackLongs((ulong*)line, (int)c->n, typeof(T) == typeof(long))) return;
+            if (SortNetwork.Enabled(c->n) && TryNarrowLine<T, K>(line, c)) return;
+            if (TryIntegerLine<T>(line, c)) return;
+            PrepareKeys(line, c, 8);
             K k = default; long n = c->n; long s = c->inStride;
             for (long i = 0; i < n; i++) c->k64[i] = k.To(*(T*)(line + i * s));
-            ulong* r = RadixSort.SortU64(c->k64, c->t64, n, c->count);
+            // Ordered keys retain all 64 bits. If the two leading digits
+            // collide too often, full radix can finish the same permutation.
+            ulong* r = n is >= 4096 and <= 32768 && TryWidePrefix(c->k64, c->t64, (int)n, (int*)c->count)
+                ? c->k64
+                : RadixSort.SortValues64(c->k64, c->t64, n, c->count);
             for (long i = 0; i < n; i++) *(T*)(line + i * s) = k.From(r[i]);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void ArgLine32<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged where K : struct, IKey32<T>
+        private static void ArgLine32<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey32<T>
         {
+            if (TryCountingArg<T>(inLine, outLine, c)) return;
             K k = default; long n = c->n; long si = c->inStride, so = c->outStride;
             for (long i = 0; i < n; i++) { c->k32[i] = k.To(*(T*)(inLine + i * si)); c->idx[i] = i; }
             long* r = RadixSort.ArgSortU32(c->k32, c->t32, c->idx, c->it, n, k.Bytes, c->count);
@@ -694,8 +740,9 @@ namespace NumSharp.Backends.Sorting
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void ArgLine64<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged where K : struct, IKey64<T>
+        private static void ArgLine64<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey64<T>
         {
+            if (TryCountingArg<T>(inLine, outLine, c)) return;
             K k = default; long n = c->n; long si = c->inStride, so = c->outStride;
             for (long i = 0; i < n; i++) { c->k64[i] = k.To(*(T*)(inLine + i * si)); c->idx[i] = i; }
             long* r = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, n, c->count);
@@ -776,19 +823,48 @@ namespace NumSharp.Backends.Sorting
         /// <param name="c">The line context: length, stride and the radix scratch buffers.</param>
         /// <remarks>
         ///     The default kind's tail is the input NaNs in the order NumPy 2.5's x86-simd-sort leaves them
-        ///     (<see cref="SimdNaNTail32"/>); the stable kind (<see cref="LineCtx.keepNaNBits"/>) keeps them in input order,
+        ///     (<see cref="SimdNaNTail32"/>); the stable kind (<see cref="LineCtx.stable"/>) keeps them in input order,
         ///     as NumPy's stable sort (timsort with <c>npy::float_tag::less</c>, where two NaNs compare equal) does. Every
         ///     NaN keeps its bits. The NaN bits wait in the key buffer's unused top slots while the radix sorts the bottom
         ///     ones: the m keys fill slots [0, m) and the n - m NaNs [m, n), so the two never meet. A one-element line never
         ///     reaches here (the driver leaves it untouched, as NumPy does).
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SortLineF32(byte* line, LineCtx* c)
         {
-            long n = c->n; long s = c->inStride; long m = 0, q = 0;
-            bool keep = c->keepNaNBits;
+            if (c->n is 8 or 16 && c->inStride == sizeof(float) &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported && SortNetwork.TrySingleRow((int*)line, (int)c->n))
+                return;
+            if (TryMonotone<float>(line, c, strict: true)) return;
+            if (c->n is >= 4096 and <= int.MaxValue && c->inStride == sizeof(float) &&
+                TryFixedPoint((float*)line, (int)c->n)) return;
+            PrepareKeys(line, c, 4);
+            long n = c->n; long s = c->inStride; long q = 0;
+            if (s == sizeof(float) && n is >= BucketLineMin and < LargeFloatMin &&
+                TryFloatBuckets((float*)line, (float*)c->k32, (float*)line, (int)n)) return;
+            if (s == sizeof(float) && SortNetwork.PartitionEnabled(n) &&
+                VectorKeySort.TrySingle((float*)line, c->k32, (int)n))
+            {
+                long done = FloatValues((int*)line, (int*)c->k32, n);
+                for (long i = done; i < n; ++i) ((float*)line)[i] = FVal32(c->k32[i]);
+                return;
+            }
+            bool shortView = s != sizeof(float) && n is >= 128 and <= 1024;
+            if (shortView && !System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
+                TryNumericDigits((float*)line, s / sizeof(float), (int)n, (int*)c->count, out float centre))
+            {
+                SortByDigits((float*)line, s / sizeof(float), (float*)c->k32, (float*)c->t32, (int)n, centre, (int*)c->count);
+                for (long i = 0; i < n; i++) *(uint*)(line + i * s) = c->k32[i];
+                return;
+            }
+            bool gather = shortView && s is >= int.MinValue / 7 and <= int.MaxValue / 7 &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported;
+            long m = s == sizeof(float) ? FloatKeys((int*)line, (int*)c->k32, n, 0x7F800000)
+                : gather ? GatherSingleKeys(line, s, c->k32, n) : 0;
+            bool keep = c->stable;
             // FKey32(-0.0f): a -0.0 makes the raw key order wrong for the zero run, which the slower routine below fixes.
             bool negativeZero = false;
-            for (long i = 0; i < n; i++)
+            for (long i = m; i < n; i++)
             {
                 float v = *(float*)(line + i * s);
                 if (!float.IsNaN(v))
@@ -808,9 +884,22 @@ namespace NumSharp.Backends.Sorting
             // The default kind's NaN order, read from the untouched line before the write-back; slots [m, n) are free.
             if (!keep && m < n)
                 SimdNaNTail32(line, s, n, n - m, c->k32 + m);
+            // Only ordinary lanes can take the vector partitioner. Scatter
+            // the restored values through the original signed stride.
+            if (gather && m == n)
+            {
+                VectorKeySort.Sort(c->k32, c->t32, (int)n);
+                long done = FloatValues((int*)c->t32, (int*)c->k32, n);
+                for (long i = 0; i < done; i++) *(uint*)(line + i * s) = c->t32[i];
+                for (long i = done; i < n; i++) *(float*)(line + i * s) = FVal32(c->k32[i]);
+                return;
+            }
             // The radix reads and writes slots [0, m) of k32 and t32 only, so the NaN bits above stay put.
-            uint* r = RadixSort.SortU32(c->k32, c->t32, m, 4, c->count);
-            for (long i = 0; i < m; i++) *(float*)(line + i * s) = FVal32(r[i]);
+            uint* r = m is >= 128 and <= 4096 && !SortNetwork.WideEnabled(m) && TryTwoPass(c->k32, c->t32, (int)m, (int*)c->count)
+                ? c->k32
+                : SortNetwork.SortOrRadix(c->k32, c->t32, m, 4, c->count);
+            long restored = s == sizeof(float) ? FloatValues((int*)line, (int*)r, m) : 0;
+            for (long i = restored; i < m; i++) *(float*)(line + i * s) = FVal32(r[i]);
             if (keep)
             {
                 for (long i = 0; i < n - m; i++) *(uint*)(line + (m + i) * s) = c->k32[n - 1 - i];
@@ -827,13 +916,26 @@ namespace NumSharp.Backends.Sorting
         /// <param name="c">The line context: length, stride and the radix scratch buffers.</param>
         /// <remarks>The default kind's tail is the input NaNs in x86-simd-sort's order (<see cref="SimdNaNTail64"/>), the
         ///     stable kind's in input order; see <see cref="SortLineF32"/>.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SortLineF64(byte* line, LineCtx* c)
         {
-            long n = c->n; long s = c->inStride; long m = 0, q = 0;
-            bool keep = c->keepNaNBits;
+            if (TryMonotone<double>(line, c, strict: true)) return;
+            if (c->n is >= 4096 and <= int.MaxValue && c->inStride == sizeof(double) &&
+                TryFixedPoint((double*)line, (int)c->n)) return;
+            if (System.Runtime.Intrinsics.X86.Avx.IsSupported &&
+                (c->n is >= 8 and <= 64 || SortNetwork.WideEnabled(c->n) ||
+                 (c->n is >= 4096 and <= 32768 && c->inStride == sizeof(double) &&
+                  System.Runtime.Intrinsics.X86.Avx2.IsSupported)) &&
+                TryDoubleNetwork(line, c)) return;
+            PrepareKeys(line, c, 8);
+            long n = c->n; long s = c->inStride; long q = 0;
+            if (s == sizeof(double) && n is >= BucketLineMin and < LargeFloatMin &&
+                TryFloatBuckets((double*)line, (double*)c->k64, (double*)line, (int)n)) return;
+            long m = s == sizeof(double) ? FloatKeys((long*)line, (long*)c->k64, n, 0x7FF0000000000000L) : 0;
+            bool keep = c->stable;
             // FKey64(-0.0): a -0.0 makes the raw key order wrong for the zero run, which the slower routine below fixes.
             bool negativeZero = false;
-            for (long i = 0; i < n; i++)
+            for (long i = m; i < n; i++)
             {
                 double v = *(double*)(line + i * s);
                 if (!double.IsNaN(v))
@@ -853,8 +955,13 @@ namespace NumSharp.Backends.Sorting
             // The default kind's NaN order, read from the untouched line before the write-back; slots [m, n) are free.
             if (!keep && m < n)
                 SimdNaNTail64(line, s, n, n - m, c->k64 + m);
-            ulong* r = RadixSort.SortU64(c->k64, c->t64, m, c->count);
-            for (long i = 0; i < m; i++) *(double*)(line + i * s) = FVal64(r[i]);
+            ulong* r = (m is >= 121 and <= 4096 && TryTwoPass(c->k64, c->t64, (int)m, (int*)c->count)) ||
+                       (m is >= 8192 and <= 32768 && System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated &&
+                        TryWidePrefix(c->k64, c->t64, (int)m, (int*)c->count))
+                ? c->k64
+                : RadixSort.SortValues64(c->k64, c->t64, m, c->count);
+            long restored = s == sizeof(double) ? FloatValues((long*)line, (long*)r, m) : 0;
+            for (long i = restored; i < m; i++) *(double*)(line + i * s) = FVal64(r[i]);
             if (keep)
             {
                 for (long i = 0; i < n - m; i++) *(ulong*)(line + (m + i) * s) = c->k64[n - 1 - i];
@@ -883,7 +990,7 @@ namespace NumSharp.Backends.Sorting
         private static void SortLineF32SignedZeros(byte* line, LineCtx* c)
         {
             long n = c->n; long s = c->inStride; long m = 0, top = 0;
-            bool keep = c->keepNaNBits;
+            bool keep = c->stable;
             for (long i = 0; i < n; i++)
             {
                 uint bits = *(uint*)(line + i * s);
@@ -896,7 +1003,13 @@ namespace NumSharp.Backends.Sorting
             long nans = n - m - top;
             if (!keep && nans > 0)
                 SimdNaNTail32(line, s, n, nans, c->k32 + m);
-            uint* r = RadixSort.SortU32(c->k32, c->t32, m, 4, c->count);
+            uint* r = SortNetwork.SortOrRadix(c->k32, c->t32, m, 4, c->count);
+            // The zero run shifts the positive keys right. Move them off the output before that write.
+            if (r == (uint*)line)
+            {
+                Buffer.MemoryCopy(r, c->k32, m * 4, m * 4);
+                r = c->k32;
+            }
             // The nonzero keys of negative values are below +0.0's key 0x80000000 (zeros are absent), positives above it.
             long neg = 0;
             while (neg < m && r[neg] < 0x80000000u) neg++;
@@ -933,7 +1046,7 @@ namespace NumSharp.Backends.Sorting
         private static void SortLineF64SignedZeros(byte* line, LineCtx* c)
         {
             long n = c->n; long s = c->inStride; long m = 0, top = 0;
-            bool keep = c->keepNaNBits;
+            bool keep = c->stable;
             for (long i = 0; i < n; i++)
             {
                 ulong bits = *(ulong*)(line + i * s);
@@ -946,7 +1059,13 @@ namespace NumSharp.Backends.Sorting
             long nans = n - m - top;
             if (!keep && nans > 0)
                 SimdNaNTail64(line, s, n, nans, c->k64 + m);
-            ulong* r = RadixSort.SortU64(c->k64, c->t64, m, c->count);
+            ulong* r = RadixSort.SortValues64(c->k64, c->t64, m, c->count);
+            // The zero run shifts the positive keys right. Move them off the output before that write.
+            if (r == (ulong*)line)
+            {
+                Buffer.MemoryCopy(r, c->k64, m * 8, m * 8);
+                r = c->k64;
+            }
             // The nonzero keys of negative values are below +0.0's key 0x8000000000000000 (zeros are absent).
             long neg = 0;
             while (neg < m && r[neg] < 0x8000000000000000UL) neg++;
@@ -987,10 +1106,12 @@ namespace NumSharp.Backends.Sorting
         /// </remarks>
         private static void ArgLineF32(byte* inLine, byte* outLine, LineCtx* c)
         {
+            if (TryPackedOrder<float>(inLine, outLine, c)) return;
             long n = c->n; long si = c->inStride, so = c->outStride; long m = 0;
             for (long i = 0; i < n; i++) { float v = *(float*)(inLine + i * si); if (!float.IsNaN(v)) { c->k32[m] = FArgKey32(v); c->idx[m] = i; m++; } }
             long* r = RadixSort.ArgSortU32(c->k32, c->t32, c->idx, c->it, m, 4, c->count);
             for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = r[i];
+            if (m == n) return;
             long q = m; for (long i = 0; i < n; i++) if (float.IsNaN(*(float*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
         }
 
@@ -1003,10 +1124,12 @@ namespace NumSharp.Backends.Sorting
         /// <param name="c">The line context: length, strides and the radix scratch buffers.</param>
         private static void ArgLineF64(byte* inLine, byte* outLine, LineCtx* c)
         {
+            if (TryPackedOrder<double>(inLine, outLine, c)) return;
             long n = c->n; long si = c->inStride, so = c->outStride; long m = 0;
             for (long i = 0; i < n; i++) { double v = *(double*)(inLine + i * si); if (!double.IsNaN(v)) { c->k64[m] = FArgKey64(v); c->idx[m] = i; m++; } }
             long* r = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, m, c->count);
             for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = r[i];
+            if (m == n) return;
             long q = m; for (long i = 0; i < n; i++) if (double.IsNaN(*(double*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
         }
 
@@ -1138,12 +1261,12 @@ namespace NumSharp.Backends.Sorting
         /// </summary>
         /// <param name="v">A non-NaN value.</param>
         /// <returns>The monotonic unsigned key.</returns>
-        [MethodImpl(OptimizeAndInline)] private static ulong FArgKey64(double v) => FKey64(v == 0d ? 0d : v);
+        [MethodImpl(OptimizeAndInline)] internal static ulong FArgKey64(double v) => FKey64(v == 0d ? 0d : v);
 
-        [MethodImpl(OptimizeAndInline)] private static uint FKey32(float v) { uint b = BitConverter.SingleToUInt32Bits(v); return b ^ ((uint)((int)b >> 31) | 0x80000000u); }
-        [MethodImpl(OptimizeAndInline)] private static float FVal32(uint k) { uint b = k ^ (((k >> 31) - 1) | 0x80000000u); return BitConverter.UInt32BitsToSingle(b); }
-        [MethodImpl(OptimizeAndInline)] private static ulong FKey64(double v) { ulong b = BitConverter.DoubleToUInt64Bits(v); return b ^ ((ulong)((long)b >> 63) | 0x8000000000000000UL); }
-        [MethodImpl(OptimizeAndInline)] private static double FVal64(ulong k) { ulong b = k ^ (((k >> 63) - 1) | 0x8000000000000000UL); return BitConverter.UInt64BitsToDouble(b); }
+        [MethodImpl(OptimizeAndInline)] internal static uint FKey32(float v) { uint b = BitConverter.SingleToUInt32Bits(v); return b ^ ((uint)((int)b >> 31) | 0x80000000u); }
+        [MethodImpl(OptimizeAndInline)] internal static float FVal32(uint k) { uint b = k ^ (((k >> 31) - 1) | 0x80000000u); return BitConverter.UInt32BitsToSingle(b); }
+        [MethodImpl(OptimizeAndInline)] internal static ulong FKey64(double v) { ulong b = BitConverter.DoubleToUInt64Bits(v); return b ^ ((ulong)((long)b >> 63) | 0x8000000000000000UL); }
+        [MethodImpl(OptimizeAndInline)] internal static double FVal64(ulong k) { ulong b = k ^ (((k >> 63) - 1) | 0x8000000000000000UL); return BitConverter.UInt64BitsToDouble(b); }
 
         // ----- scalar BCL introsort + exact NumPy comparators (Half / Complex / Decimal) -----
         private static void SortLineScalar<T, TCmp>(byte* line, LineCtx* c) where T : unmanaged where TCmp : struct, IComparer<T>
@@ -1151,6 +1274,11 @@ namespace NumSharp.Backends.Sorting
             // c->n is a long, but this scalar (Half/Complex/Decimal) path is only reached after
             // SortInPlace has guarded N <= int.MaxValue (managed Span/Array are int-capped).
             int n = (int)c->n; long s = c->inStride;
+            if (s == sizeof(T))
+            {
+                new Span<T>(line, n).Sort(default(TCmp));
+                return;
+            }
             Span<T> buf = n <= 1024 ? stackalloc T[n] : new T[n];
             for (int i = 0; i < n; i++) buf[i] = *(T*)(line + i * s);
             buf.Sort(default(TCmp));
@@ -1203,21 +1331,24 @@ namespace NumSharp.Backends.Sorting
 
         private static NDInnerLoopFunc GetSortKernel(NPTypeCode tc) => tc switch
         {
-            NPTypeCode.Boolean => static (p, s, c, a) => SortLine32<byte, KBool>((byte*)p[0], (LineCtx*)a),
+            NPTypeCode.Boolean => static (p, s, c, a) =>
+            {
+                if (!TryBooleanSort((byte*)p[0], (LineCtx*)a)) SortLine32<byte, KBool>((byte*)p[0], (LineCtx*)a);
+            },
             NPTypeCode.Byte => static (p, s, c, a) => SortLine32<byte, KU8>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.SByte => static (p, s, c, a) => SortLine32<sbyte, KI8>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.Int16 => static (p, s, c, a) => SortLine32<short, KI16>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.UInt16 => static (p, s, c, a) => SortLine32<ushort, KU16>((byte*)p[0], (LineCtx*)a),
-            NPTypeCode.Char => static (p, s, c, a) => SortLine32<char, KChar>((byte*)p[0], (LineCtx*)a),
+            NPTypeCode.Char => static (p, s, c, a) => SortLine32<ushort, KU16>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.Int32 => static (p, s, c, a) => SortLine32<int, KI32>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.UInt32 => static (p, s, c, a) => SortLine32<uint, KU32>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.Int64 => static (p, s, c, a) => SortLine64<long, KI64>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.UInt64 => static (p, s, c, a) => SortLine64<ulong, KU64>((byte*)p[0], (LineCtx*)a),
             NPTypeCode.Single => static (p, s, c, a) => SortLineF32((byte*)p[0], (LineCtx*)a),
             NPTypeCode.Double => static (p, s, c, a) => SortLineF64((byte*)p[0], (LineCtx*)a),
-            NPTypeCode.Half => static (p, s, c, a) => SortLineScalar<Half, HalfCmp>((byte*)p[0], (LineCtx*)a),
-            NPTypeCode.Complex => static (p, s, c, a) => SortLineScalar<Complex, ComplexCmp>((byte*)p[0], (LineCtx*)a),
-            NPTypeCode.Decimal => static (p, s, c, a) => SortLineScalar<decimal, DecimalCmp>((byte*)p[0], (LineCtx*)a),
+            NPTypeCode.Half => static (p, s, c, a) => SortLineHalf((byte*)p[0], (LineCtx*)a),
+            NPTypeCode.Complex => static (p, s, c, a) => SortLineComplex((byte*)p[0], (LineCtx*)a),
+            NPTypeCode.Decimal => static (p, s, c, a) => SortLineDecimal((byte*)p[0], (LineCtx*)a),
             _ => throw new NotSupportedException($"sort not supported for dtype {tc}"),
         };
 
@@ -1228,7 +1359,7 @@ namespace NumSharp.Backends.Sorting
             NPTypeCode.SByte => static (p, s, c, a) => ArgLine32<sbyte, KI8>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.Int16 => static (p, s, c, a) => ArgLine32<short, KI16>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.UInt16 => static (p, s, c, a) => ArgLine32<ushort, KU16>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
-            NPTypeCode.Char => static (p, s, c, a) => ArgLine32<char, KChar>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
+            NPTypeCode.Char => static (p, s, c, a) => ArgLine32<ushort, KU16>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.Int32 => static (p, s, c, a) => ArgLine32<int, KI32>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.UInt32 => static (p, s, c, a) => ArgLine32<uint, KU32>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.Int64 => static (p, s, c, a) => ArgLine64<long, KI64>((byte*)p[0], (byte*)p[1], (LineCtx*)a),

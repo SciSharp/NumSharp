@@ -13,7 +13,7 @@ namespace NumSharp.Tests.Collections
     ///     retention behavior the type promises, measured with the thread-local allocation counter and
     ///     <see cref="WeakReference" /> probes so a regression (a boxed enumerator, a lost fast path, a slot that
     ///     stops being released) fails deterministically. The comparative numbers against <see cref="List{T}" />
-    ///     and the framework dictionary live in <c>ConcurrentOrderedDictionary.TODO.md § Memory analysis</c>; these tests
+    ///     and the framework dictionary live in <c>docs/stale-docs/ConcurrentOrderedDictionary.TODO.md § Memory analysis</c>; these tests
     ///     pin only the collection's OWN contracts, which hold on any 64-bit runtime and in both Debug and Release.
     /// </summary>
     [TestClass]

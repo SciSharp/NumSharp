@@ -39,7 +39,7 @@ namespace NumSharp
         public static NDArray isin(NDArray element, NDArray test_elements,
             bool assume_unique = false, bool invert = false, string kind = null)
         {
-            return element.TensorEngine.Isin(element, test_elements, assume_unique, invert, kind);
+            return element.TensorEngine.Isin(element, test_elements, assume_unique, invert, kind).MarkExplicitZeroDimArray();
         }
     }
 }

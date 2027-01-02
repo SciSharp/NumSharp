@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Runtime.InteropServices;
 
 // =============================================================================
 // Port of pocketfft's fftblue<T0> — Bluestein's algorithm (chirp-z) for lengths
@@ -10,7 +11,13 @@ using System.Buffers;
 
 namespace NumSharp.Fourier
 {
-    public sealed unsafe class Fftblue
+    /// <summary>
+    ///     pocketfft's Bluestein plan (<c>fftblue&lt;double&gt;</c>) for lengths with a large prime factor: the chirp,
+    ///     its spectrum and the inner length-<c>n2</c> FFTPACK plan, and the scalar transform of one line. The batched
+    ///     engine (<see cref="FftBatch{TS}.BlueFft"/>) runs the same statements on several lines through this plan's
+    ///     <see cref="IFftblueData{TS}"/> view.
+    /// </summary>
+    public sealed unsafe class Fftblue : IFftblueData<double>
     {
         private readonly long n, n2;
         private readonly Cfftp plan;
@@ -18,6 +25,24 @@ namespace NumSharp.Fourier
         private readonly Cmplx[] bkf;  // length n2/2+1
 
         public long Length => n;
+
+        // ---- the batched engine's view of this plan (FftBatch<double>.BlueFft / BlueExecR): the very tables and inner
+        //      plan the scalar statements read (Cmplx and Tw<double> share their layout) ----
+
+        /// <inheritdoc/>
+        long IFftblueData<double>.Length => n;
+
+        /// <inheritdoc/>
+        long IFftblueData<double>.PaddedLength => n2;
+
+        /// <inheritdoc/>
+        ICfftpData<double> IFftblueData<double>.Inner => plan;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<double>> IFftblueData<double>.Chirp => MemoryMarshal.Cast<Cmplx, Tw<double>>(bk);
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<double>> IFftblueData<double>.ChirpSpectrum => MemoryMarshal.Cast<Cmplx, Tw<double>>(bkf);
 
         public Fftblue(long length)
         {

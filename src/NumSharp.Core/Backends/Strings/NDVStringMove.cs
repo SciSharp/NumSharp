@@ -602,7 +602,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="ValueError">A non-text value under <c>coerce=False</c>.</exception>
         /// <exception cref="UnicodeDecodeError"><c>bytes</c> that are not UTF-8.</exception>
         /// <exception cref="UnicodeEncodeError">A text with a lone surrogate.</exception>
-        internal static NDArray StoreScalar(object value, DType descr)
+        private static NDArray StoreScalar(object value, DType descr)
         {
             var one = new NDArray(descr, Shape.Scalar, true);
             try

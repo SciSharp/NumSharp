@@ -108,6 +108,12 @@ namespace NumSharp.Backends.Strings
     ///     parsed double once more into float32 (C cast) or float16 (<c>npy_double_to_half</c>, one rounding from the
     ///     double).
     ///     </para>
+    ///     <para>
+    ///     <b>Decimal.</b> NumSharp's decimal has no NumPy analog. It takes <c>float()</c>'s grammar and error texts, but the
+    ///     value is the text's exact decimal (<see cref="ParseDecimal"/>: what <c>decimal.Parse</c> gives, scale kept,
+    ///     rounded half to even past 28 fraction digits), never a double rounded and then expanded; <c>inf</c>, <c>nan</c>
+    ///     and a magnitude past <see cref="decimal.MaxValue"/> are the float → decimal cast's 0.
+    ///     </para>
     /// </remarks>
     internal static unsafe class NDTextParse
     {
@@ -130,11 +136,18 @@ namespace NumSharp.Backends.Strings
             /// <summary>Unsigned integers and char; <c>int()</c>, canonical <see cref="ulong"/>.</summary>
             Unsigned,
 
-            /// <summary>float16 / float32 / float64 / decimal; <c>float()</c>, canonical <see cref="double"/>.</summary>
+            /// <summary>float16 / float32 / float64; <c>float()</c>, canonical <see cref="double"/>.</summary>
             Float,
 
             /// <summary>complex128; <c>complex()</c>, canonical <see cref="Complex"/>.</summary>
             Complex,
+
+            /// <summary>
+            ///     decimal (NumSharp's own dtype, no NumPy analog): <c>float()</c>'s grammar, but the value read EXACTLY into
+            ///     the canonical <see cref="decimal"/> (<see cref="ParseDecimal"/>), never through a double - a double in
+            ///     between made <c>"0.3"</c> <c>0.2999999999999999888977697537</c>.
+            /// </summary>
+            Decimal,
         }
 
         /// <summary>The parse family of a numeric target dtype.</summary>
@@ -145,20 +158,23 @@ namespace NumSharp.Backends.Strings
         {
             NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.Int32 or NPTypeCode.Int64 => Family.Signed,
             NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.UInt32 or NPTypeCode.UInt64 or NPTypeCode.Char => Family.Unsigned,
-            NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal => Family.Float,
+            NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double => Family.Float,
+            NPTypeCode.Decimal => Family.Decimal,
             NPTypeCode.Complex => Family.Complex,
             _ => throw new NotSupportedException($"{target} is not a parse target."),
         };
 
         /// <summary>The type code of a family's canonical value (what the parse writes before the cast into the target).</summary>
         /// <param name="family">The family.</param>
-        /// <returns><see cref="NPTypeCode.Int64"/>, <see cref="NPTypeCode.UInt64"/>, <see cref="NPTypeCode.Double"/> or
+        /// <returns><see cref="NPTypeCode.Int64"/>, <see cref="NPTypeCode.UInt64"/>, <see cref="NPTypeCode.Double"/>,
+        ///     <see cref="NPTypeCode.Decimal"/> (the decimal family is its own canonical type: no cast follows the parse) or
         ///     <see cref="NPTypeCode.Complex"/>.</returns>
         internal static NPTypeCode CanonicalType(Family family) => family switch
         {
             Family.Signed => NPTypeCode.Int64,
             Family.Unsigned => NPTypeCode.UInt64,
             Family.Float => NPTypeCode.Double,
+            Family.Decimal => NPTypeCode.Decimal,
             _ => NPTypeCode.Complex,
         };
 
@@ -437,6 +453,13 @@ namespace NumSharp.Backends.Strings
                     var status = ParseFloat(ascii, work, out double v);
                     if (status == TextParseStatus.Ok)
                         *(double*)canon = v;
+                    return status;
+                }
+                case Family.Decimal:
+                {
+                    var status = ParseDecimal(ascii, work, out decimal v);
+                    if (status == TextParseStatus.Ok)
+                        *(decimal*)canon = v;
                     return status;
                 }
                 default:
@@ -942,6 +965,244 @@ namespace NumSharp.Backends.Strings
         }
 
         // ---------------------------------------------------------------------------------------------
+        // decimal: float()'s grammar, the exact value
+        // ---------------------------------------------------------------------------------------------
+
+        /// <summary>10^0 … 10^19: every power of ten a <see cref="ulong"/> holds, for <see cref="ExactDecimal"/>'s positive
+        ///     powers.</summary>
+        private static readonly ulong[] UInt64PowersOfTen =
+        {
+            1UL, 10UL, 100UL, 1_000UL, 10_000UL, 100_000UL, 1_000_000UL, 10_000_000UL, 100_000_000UL, 1_000_000_000UL,
+            10_000_000_000UL, 100_000_000_000UL, 1_000_000_000_000UL, 10_000_000_000_000UL, 100_000_000_000_000UL,
+            1_000_000_000_000_000UL, 10_000_000_000_000_000UL, 100_000_000_000_000_000UL, 1_000_000_000_000_000_000UL,
+            10_000_000_000_000_000_000UL,
+        };
+
+        /// <summary>
+        ///     Text → decimal: CPython's <c>float(str)</c> grammar exactly as <see cref="ParseFloat"/> validates it (the
+        ///     underscores over the whole text, the surrounding whitespace, then one strtod run - or one of the words
+        ///     <c>inf</c> / <c>infinity</c> / <c>nan</c> - that must reach the end), with the run's VALUE read straight into a
+        ///     <see cref="decimal"/>: the one <see cref="decimal.Parse(ReadOnlySpan{char}, NumberStyles, IFormatProvider)"/>
+        ///     gives the validated text, digits, scale and sign of zero included (<c>"1.50"</c> is 1.50, <c>"-0.0"</c> keeps its
+        ///     sign bit and scale).
+        /// </summary>
+        /// <param name="s">The text (after the Unicode rewrite, or raw <c>S</c> bytes).</param>
+        /// <param name="work">Room for the underscore-free copy (at least <c>s.Length</c> bytes).</param>
+        /// <param name="value">Receives the value.</param>
+        /// <returns><see cref="TextParseStatus.Ok"/>, or <see cref="TextParseStatus.InvalidFloat"/> - the refusal and its
+        ///     text are float()'s, because NumPy has no decimal and the grammar is float()'s.</returns>
+        /// <remarks>
+        ///     What a decimal cannot hold keeps NumSharp's float → decimal answer, 0: the words <c>inf</c> / <c>nan</c> and a
+        ///     magnitude past <see cref="decimal.MaxValue"/> after rounding (the cast's rule, which the file readers do not
+        ///     share: <c>loadtxt</c> refuses such a field). Beyond 28 fraction digits the value rounds half to even, as
+        ///     decimal.Parse rounds.
+        /// </remarks>
+        private static TextParseStatus ParseDecimal(ReadOnlySpan<byte> s, Span<byte> work, out decimal value)
+        {
+            value = 0m;
+            switch (StripUnderscores(s, work, out int stripped))
+            {
+                case UnderscoreResult.Invalid:
+                    return TextParseStatus.InvalidFloat;
+                case UnderscoreResult.Stripped:
+                    s = work.Slice(0, stripped);
+                    break;
+            }
+
+            // float_from_string_inner's frame, exactly as ParseFloat runs it: surrounding whitespace, then one run that must
+            // reach the end.
+            int a = 0, last = s.Length;
+            while (a < last && PyUnicode.IsAsciiSpace(s[a]))
+                a++;
+            if (a == last)
+                return TextParseStatus.InvalidFloat;
+            while (a < last - 1 && PyUnicode.IsAsciiSpace(s[last - 1]))
+                last--;
+
+            int end = StrtodEnd(s, a);
+            if (end == a)
+            {
+                // No digits: float() reads inf / infinity / nan here. A decimal holds none of them, so a valid word gets the
+                // float → decimal cast's answer for a non-finite value (0); anything else is float()'s refusal.
+                end = InfNanPrefix(s, a, out _);
+                return end == last ? TextParseStatus.Ok : TextParseStatus.InvalidFloat;
+            }
+            if (end != last)
+                return TextParseStatus.InvalidFloat;
+
+            value = ExactDecimal(s, a, end);
+            return TextParseStatus.Ok;
+        }
+
+        /// <summary>
+        ///     The exact decimal of a run <see cref="StrtodEnd"/> validated
+        ///     (<c>[sign](digits[.digits]|.digits)[(e|E)[sign]digits]</c>): bit for bit what
+        ///     <see cref="decimal.Parse(ReadOnlySpan{char}, NumberStyles, IFormatProvider)"/> returns, with 0 for a value past
+        ///     <see cref="decimal.MaxValue"/>.
+        /// </summary>
+        /// <param name="s">The text.</param>
+        /// <param name="i">The run's first byte (a sign, a digit or the point).</param>
+        /// <param name="end">The run's end, from <see cref="StrtodEnd"/>.</param>
+        /// <returns>The value.</returns>
+        /// <remarks>
+        ///     Every text that needs no rounding is built in ONE pass: the significant digits accumulate in a
+        ///     <see cref="ulong"/> (up to 19, the common texts) and then a <see cref="UInt128"/> (up to 29), and the decimal is
+        ///     constructed from the mantissa and the scale (fraction digits minus the exponent) when the mantissa fits 96 bits
+        ///     and the scale is 0 to 28 - after exact multiplies when a positive power of ten raises it
+        ///     (<see cref="WideDecimal"/>). Leading zeros are not significant; trailing fraction zeros stay in the scale, as
+        ///     decimal.Parse keeps them. Only a run that must round - 30 or more significant digits, a scale past 28, a
+        ///     29-digit value past 2^96 - 1 - or that overflows, or has an exponent past 100,000, goes to
+        ///     <see cref="SlowDecimal"/>.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static decimal ExactDecimal(ReadOnlySpan<byte> s, int i, int end)
+        {
+            int p = i;
+            bool negative = false;
+            byte c = s[p];
+            if (c == '-')
+            {
+                negative = true;
+                p++;
+            }
+            else if (c == '+')
+                p++;
+
+            // The mantissa: a ulong for the first 19 significant digits (always fits; the common texts never leave it), then
+            // a UInt128 for digits 20 to 29 - decimal's 96 bits hold every 28-digit integer and some 29-digit ones.
+            ulong w = 0;
+            UInt128 wide = 0;
+            int significant = 0, fraction = 0;
+            bool inFraction = false;
+            for (; p < end; p++)
+            {
+                c = s[p];
+                if (c == '.')
+                {
+                    inFraction = true;
+                    continue;
+                }
+                uint digit = (uint)(c - '0');
+                if (digit > 9)
+                    break;                           // the exponent's 'e' / 'E'
+                if (inFraction)
+                    fraction++;
+                if (w == 0 && digit == 0)
+                    continue;                        // a leading zero is not significant (a fraction one still counts in the scale)
+                if (++significant <= 19)
+                    w = w * 10 + digit;
+                else if (significant <= 29)
+                    wide = (significant == 20 ? w : wide) * 10 + digit;
+                else
+                    return SlowDecimal(s, i, end);   // 30+ significant digits always round: decimal.Parse's case
+            }
+
+            long exponent = 0;
+            if (p < end)
+            {
+                // StrtodEnd kept the exponent only with a digit: [eE][sign]digits up to the end.
+                p++;
+                bool negativeExponent = false;
+                c = s[p];
+                if (c == '-')
+                {
+                    negativeExponent = true;
+                    p++;
+                }
+                else if (c == '+')
+                    p++;
+                for (; p < end; p++)
+                {
+                    exponent = exponent * 10 + (s[p] - '0');
+                    if (exponent > 100_000)
+                        return SlowDecimal(s, i, end);   // only overflow or a rounding to zero: the general parser's case
+                }
+                if (negativeExponent)
+                    exponent = -exponent;
+            }
+
+            long scale = fraction - exponent;
+            if (significant > 19)
+                return WideDecimal(wide, scale, negative, s, i, end);
+            if (scale >= 0)
+            {
+                // The common text: the ulong mantissa and its scale ARE the decimal, unless the scale is past decimal's 28
+                // fraction digits (decimal.Parse rounds those).
+                return scale <= 28
+                    ? new decimal((int)(uint)w, (int)(uint)(w >> 32), 0, negative, (byte)scale)
+                    : SlowDecimal(s, i, end);
+            }
+            // A positive power of ten: one table multiply while the integer stays within 64 bits, the 96-bit path past it.
+            if (scale >= -19 && w <= ulong.MaxValue / UInt64PowersOfTen[-scale])
+            {
+                ulong v = w * UInt64PowersOfTen[-scale];
+                return new decimal((int)(uint)v, (int)(uint)(v >> 32), 0, negative, 0);
+            }
+            return WideDecimal(w, scale, negative, s, i, end);
+        }
+
+        /// <summary>2^96 - 1: the largest mantissa a <see cref="decimal"/> holds.</summary>
+        private static readonly UInt128 Decimal96Max = (UInt128.One << 96) - 1;
+
+        /// <summary>
+        ///     <see cref="ExactDecimal"/>'s 96-bit case - 20 to 29 significant digits, or a positive power that leaves 64
+        ///     bits: exact while the mantissa stays within decimal's 96 bits and the scale within 0 to 28, so no rounding
+        ///     happens; anything else (a 29-digit value past 2^96 - 1, a scale past 28, an overflowing power) is
+        ///     <see cref="SlowDecimal"/>'s.
+        /// </summary>
+        /// <param name="mantissa">The significant digits as an integer.</param>
+        /// <param name="scale">The fraction digits minus the exponent (negative for a positive power of ten).</param>
+        /// <param name="negative">The sign.</param>
+        /// <param name="s">The text, for the general case.</param>
+        /// <param name="i">The run's first byte.</param>
+        /// <param name="end">The run's end.</param>
+        /// <returns>The value.</returns>
+        private static decimal WideDecimal(UInt128 mantissa, long scale, bool negative, ReadOnlySpan<byte> s, int i, int end)
+        {
+            if (scale < 0)
+            {
+                // One multiply per decade; past 28 decades any nonzero mantissa has left 96 bits (10^29 > 2^96 - 1), and a
+                // zero one is the general parser's business too.
+                if (scale < -28)
+                    return SlowDecimal(s, i, end);
+                for (long k = scale; k < 0; k++)
+                {
+                    mantissa *= 10;
+                    if (mantissa > Decimal96Max)
+                        return SlowDecimal(s, i, end);
+                }
+                scale = 0;
+            }
+            else if (scale > 28)
+                return SlowDecimal(s, i, end);
+            if (mantissa > Decimal96Max)
+                return SlowDecimal(s, i, end);       // a 29-digit value past 2^96 - 1: decimal.Parse rounds it or overflows
+            return new decimal((int)(uint)mantissa, (int)(uint)(mantissa >> 32), (int)(uint)(mantissa >> 64), negative, (byte)scale);
+        }
+
+        /// <summary>
+        ///     <see cref="ExactDecimal"/>'s general case: .NET's decimal parser over the validated run, which rounds to the
+        ///     decimal's 28-29 significant digits half to even; a run it cannot hold (past <see cref="decimal.MaxValue"/>)
+        ///     is the cast's out-of-range 0.
+        /// </summary>
+        /// <param name="s">The text.</param>
+        /// <param name="i">The run's first byte.</param>
+        /// <param name="end">The run's end.</param>
+        /// <returns>The value, or 0 when it overflows.</returns>
+        [SkipLocalsInit]
+        private static decimal SlowDecimal(ReadOnlySpan<byte> s, int i, int end)
+        {
+            int n = end - i;
+            // The run is pure ASCII (StrtodEnd takes only digits, signs, the point and e / E), so widening is a copy; a short
+            // run stays on the stack, and every char is written before the parser reads it.
+            Span<char> chars = n <= 256 ? stackalloc char[256] : new char[n];
+            for (int k = 0; k < n; k++)
+                chars[k] = (char)s[i + k];
+            // TryParse's false on a validated run can only mean the value overflows.
+            return decimal.TryParse(chars.Slice(0, n), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal v) ? v : 0m;
+        }
+
+        // ---------------------------------------------------------------------------------------------
         // complex()
         // ---------------------------------------------------------------------------------------------
 
@@ -1174,7 +1435,8 @@ namespace NumSharp.Backends.Strings
         /// <param name="utf8">The element's text (valid UTF-8: every StringDType write encoded it strictly).</param>
         /// <param name="target">The numeric target dtype (not bool: a StringDType → bool cast is a truth test).</param>
         /// <param name="canon">Receives the canonical value of <paramref name="target"/>'s family (16 bytes of room):
-        ///     <see cref="long"/>, <see cref="ulong"/>, <see cref="double"/> or <see cref="Complex"/>.</param>
+        ///     <see cref="long"/>, <see cref="ulong"/>, <see cref="double"/>, <see cref="decimal"/> or
+        ///     <see cref="Complex"/>.</param>
         /// <exception cref="ValueError">The text is not a number of the target's kind (<c>invalid literal for int() with base
         ///     10: 'x'</c>, <c>could not convert string to float: 'x'</c>, <c>complex() arg is a malformed string</c>, quoting the
         ///     Python <c>str</c>), or an integer literal has more than 4300 digits.</exception>
@@ -1244,6 +1506,16 @@ namespace NumSharp.Backends.Strings
                     if (status == TextParseStatus.Ok)
                     {
                         *(double*)canon = v;
+                        return;
+                    }
+                    break;
+                }
+                case Family.Decimal:
+                {
+                    status = ParseDecimal(text, rest, out decimal v);
+                    if (status == TextParseStatus.Ok)
+                    {
+                        *(decimal*)canon = v;
                         return;
                     }
                     break;

@@ -133,7 +133,7 @@ namespace NumSharp.Backends.Kernels
         /// SIMD helper for axis Var/Std reduction.
         /// Uses two-pass algorithm: first compute mean, then sum of squared differences.
         /// </summary>
-        internal static unsafe void AxisVarStdSimdHelper<TInput>(
+        private static unsafe void AxisVarStdSimdHelper<TInput>(
             TInput* input, double* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,
@@ -787,7 +787,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Helper for axis Var/Std with decimal input.
         /// </summary>
-        internal static unsafe void AxisVarStdDecimalHelper(
+        private static unsafe void AxisVarStdDecimalHelper(
             decimal* input, double* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,
@@ -852,7 +852,7 @@ namespace NumSharp.Backends.Kernels
         ///   variance = E[|z - mean(z)|²] = (sum((Re - muR)² + (Im - muI)²)) / (N - ddof)
         /// where mean is Complex, but the variance itself is a real (double).
         /// </summary>
-        internal static unsafe void AxisVarStdComplexHelper(
+        private static unsafe void AxisVarStdComplexHelper(
             System.Numerics.Complex* input, double* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,
@@ -922,7 +922,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// General helper for axis Var/Std with runtime type dispatch.
         /// </summary>
-        internal static unsafe void AxisVarStdGeneralHelper(
+        private static unsafe void AxisVarStdGeneralHelper(
             void* input, double* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,

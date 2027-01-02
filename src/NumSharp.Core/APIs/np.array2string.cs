@@ -57,7 +57,8 @@ namespace NumSharp
         ///     with the dtype appended when it is not implied by the values. Each option given here overrides the
         ///     current print options for this one call only.
         /// </summary>
-        /// <param name="arr">The array to represent (NumPy's keyword <c>arr</c>).</param>
+        /// <param name="arr">The array to represent (NumPy's keyword <c>arr</c>). A matrix or a chararray names its class:
+        ///     <c>matrix([[1., 2.]])</c>.</param>
         /// <param name="max_line_width">The line width at which the text wraps; <c>null</c> keeps the current
         ///     <c>linewidth</c> print option (75 by default).</param>
         /// <param name="precision">Floating point precision; <c>null</c> keeps the current <c>precision</c> print option

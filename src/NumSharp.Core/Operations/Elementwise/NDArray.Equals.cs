@@ -1,4 +1,5 @@
 using System;
+using NumSharp.Backends.Kernels;
 using NumSharp.Generic;
 
 namespace NumSharp
@@ -43,32 +44,29 @@ namespace NumSharp
         ///     (text against numbers, two string classes that do not compare) the answer is False everywhere instead of an
         ///     error, as NumPy's operator gives it.
         /// </summary>
-        /// <param name="lhs">The left operand; null compares as C# null (see remarks).</param>
-        /// <param name="rhs">The right operand; null compares as C# null.</param>
+        /// <param name="lhs">The left operand; null is Python's <c>None</c>, which no element equals.</param>
+        /// <param name="rhs">The right operand; null is Python's <c>None</c>.</param>
         /// <returns>
-        ///     The bool comparison in the broadcast shape; a 0-d bool for a null operand; an empty bool array of
-        ///     <paramref name="lhs"/>'s shape when <paramref name="lhs"/> is uninitialized (has no shape at all).
+        ///     The bool comparison in the broadcast shape: beside null, False for every element of the other operand. Two nulls
+        ///     are a 0-d True; an uninitialized <paramref name="lhs"/> (no shape at all) gives an empty bool array of its shape.
         /// </returns>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ValueError text).</exception>
         /// <remarks>
         ///     <para>Footgun: <c>if (a == b)</c> does not compile into an equality test — the result is an array. Use
-        ///     <see cref="array_equal(NDArray, bool)"/> (or <c>np.all(a == b)</c>) for one bool, and <see cref="object.ReferenceEquals"/>
-        ///     for identity.</para>
-        ///     <para>The null answers are C#'s protocol, not NumPy's (Python's <c>None</c> becomes an object array there):
-        ///     two nulls are a 0-d True, one null a 0-d False. They and the uninitialized-array answer stay here; the
+        ///     <see cref="array_equal(NDArray, bool)"/> (or <c>np.all(a == b)</c>) for one bool, <c>a is null</c> to ask whether
+        ///     there is an array, and <see cref="object.ReferenceEquals"/> for identity. <c>(bool)(a == null)</c> compiles, and
+        ///     raises for an array of several elements, as Python's <c>bool(a == None)</c> does.</para>
+        ///     <para>The null answers (<see cref="CompareWithNone"/>) and the uninitialized-array answer stay here; the
         ///     comparison itself is <see cref="Backends.DefaultEngine.RichCompareEquality"/>, the engine's (the np-layer
         ///     dtype plan, P1c).</para>
         ///     <para>Not scoped: the engine returns a bool-typed result that <c>AsGeneric</c> passes through, so this hot path
-        ///     mints no temporary to reclaim. On the rare null and uninitialized answers MakeGeneric aliases a fresh untyped
-        ///     array, which is left to the finalizer, as before.</para>
+        ///     mints no temporary to reclaim. On the rare uninitialized answer MakeGeneric aliases a fresh untyped array, which
+        ///     is left to the finalizer, as before.</para>
         /// </remarks>
         public static NDArray<bool> operator ==(NDArray lhs, NDArray rhs)
         {
-            if (lhs is null && rhs is null)
-                return Scalar<bool>(true).MakeGeneric<bool>();
-
             if (lhs is null || rhs is null)
-                return Scalar<bool>(false).MakeGeneric<bool>();
+                return CompareWithNone(ComparisonOp.Equal, lhs, rhs);
 
             // An uninitialized array (no shape at all) compares to an empty result. A zero-size array goes to the ufunc,
             // which broadcasts it with the other operand as NumPy does: (0,3) against (2,1,3) is (2,0,3), and (0,) against
@@ -81,22 +79,22 @@ namespace NumSharp
             return Backends.DefaultEngine.RichCompareEquality(lhs, rhs, notEqual: false);
         }
 
-        /// <summary>
-        /// Element-wise equal comparison with scalar (==).
-        /// </summary>
+        /// <summary><c>a == b</c> of an array and a C# value.</summary>
+        /// <param name="lhs">The array; null is Python's <c>None</c>.</param>
+        /// <param name="rhs">The value: a number is Python's, which takes the array's dtype (NEP 50); null is <c>None</c>.</param>
+        /// <returns>The bool result: False for every element beside null, 0-d True for two nulls.</returns>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+        /// <exception cref="System.NotSupportedException"><paramref name="rhs"/> has no NumSharp array form.</exception>
         // Scope: OperatorOperand(rhs) mints a temp for a scalar/array-like operand, and the
-        // null/empty early returns strand an untyped Scalar/empty wrapper under MakeGeneric —
+        // empty early return strands an untyped empty wrapper under MakeGeneric —
         // [NDScoped] reclaims both while yielding the typed result (an NDArray-input passthrough
         // is never tracked, rule R2). The NDArray×NDArray operator above owns no temp (the engine
         // returns a bool-typed result AsGeneric passes through) and stays unscoped on that hot path.
         [NDScoped]
         public static NDArray<bool> operator ==(NDArray lhs, object rhs)
         {
-            if (rhs is null)
-                return Scalar<bool>(ReferenceEquals(lhs, null)).MakeGeneric<bool>();
-
-            if (lhs is null)
-                return Scalar<bool>(false).MakeGeneric<bool>();
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Equal, lhs, ComparisonOperand(rhs));
 
             // An uninitialized array (no shape at all) compares to an empty result. A zero-size array goes to the ufunc,
             // which broadcasts it with the other operand as NumPy does: (0,3) against (2,1,3) is (2,0,3), and (0,) against
@@ -107,20 +105,15 @@ namespace NumSharp
             return lhs == OperatorOperand(rhs);
         }
 
-        /// <summary>
-        /// Element-wise equal comparison with scalar on left (==).
-        /// </summary>
+        /// <summary><c>a == b</c> of a C# value and an array.</summary>
+        /// <param name="lhs">The value: a number is Python's, null is <c>None</c>.</param>
+        /// <param name="rhs">The array; null is Python's <c>None</c>.</param>
+        /// <returns>The bool result: False for every element beside null, 0-d True for two nulls.</returns>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+        /// <exception cref="System.NotSupportedException"><paramref name="lhs"/> has no NumSharp array form, a
+        ///     <see cref="NDMaskedArray"/> among them (<c>np.ma.equal</c> compares one).</exception>
         [NDScoped]
-        public static NDArray<bool> operator ==(object lhs, NDArray rhs)
-        {
-            if (lhs is null)
-                return Scalar<bool>(ReferenceEquals(rhs, null)).MakeGeneric<bool>();
-
-            if (rhs is null)
-                return Scalar<bool>(false).MakeGeneric<bool>();
-
-            return OperatorOperand(lhs) == rhs;
-        }
+        public static NDArray<bool> operator ==(object lhs, NDArray rhs) => ComparisonOperand(lhs) == rhs;
 
         /// <summary>
         ///     This array <c>==</c> <paramref name="np2"/> elementwise, through the <c>==</c> operator (NumPy's

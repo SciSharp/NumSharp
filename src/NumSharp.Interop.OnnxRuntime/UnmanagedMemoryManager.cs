@@ -183,8 +183,7 @@ namespace NumSharp.Interop.OnnxRuntime
     ///     unreachable. Other aliases of the buffer that hold no counted reference (a bare <c>IArraySlice</c> or
     ///     <c>UnmanagedStorage</c> obtained from the array) may still be reachable and in use, so the finalizer must not
     ///     claim the eager free that <see cref="IArraySlice.Release"/> performs at zero. <see cref="IArraySlice.Abandon"/>
-    ///     drops the count without freeing; the memory block's own finalizer frees the buffer once nothing can reach it —
-    ///     the rule NumSharp's own <c>~NDArray</c> follows.</para>
+    ///     drops the count without freeing; the memory block's own finalizer frees the buffer once nothing can reach it.</para>
     ///     <para><b>Why <see cref="Unpin"/> can abandon too.</b> Disposing the pin is not always done by a live caller. ORT's
     ///     <c>OrtValue.Dispose()</c> disposes the pin the value holds, and an OrtValue can itself be disposed BY A FINALIZER:
     ///     the memory block of an owning import view (<c>value.AsNDArray(ownsValue: true)</c>) runs its lease when the block

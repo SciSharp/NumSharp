@@ -9,7 +9,8 @@ namespace NumSharp.Tests.Backends.Kernels;
 ///
 /// <para>
 /// These bind per-type <c>Vector{128,256,512}.{Floor|Ceiling|Round|Truncate}</c> BCL methods that
-/// exist only for float/double on a capable runtime (Floor/Ceiling .NET 7+, Round/Truncate .NET 9+),
+/// exist only for float/double on a capable runtime (Floor/Ceiling .NET 7+, Round/Truncate .NET 9+; before that the
+/// hardware's own Avx / Sse41 rounding is bound),
 /// and only at widths the runtime provides (a runtime can ship Vector256.Round before Vector512.Round).
 /// The engine probes that capability at runtime (<c>DirectILKernelGenerator.RoundingVectorSimdAvailable</c>)
 /// and falls back to scalar otherwise, so the SAME result must come out on every (.NET version, CPU)
@@ -19,7 +20,7 @@ namespace NumSharp.Tests.Backends.Kernels;
 ///
 /// <para>
 /// Because the test project multi-targets net8.0 and net10.0, CI runs this class TWICE: on net8.0 it
-/// exercises the scalar-fallback branch for Round/Truncate, on net10.0 the SIMD branch — both must
+/// exercises the hardware intrinsic for Round/Truncate (a scalar loop on a host without it), on net10.0 the library's — both must
 /// produce identical, NumPy-2.4.2-correct values. Within a single run, the "large" (SIMD body) and
 /// "small" (scalar tail) variants exercise both code paths on the same runtime.
 /// </para>
@@ -161,7 +162,7 @@ public class SimdRoundingMultiVersionTests
     }
 
     // ----------------------------------------------------------------------------------
-    // Fused np.evaluate: float/double float-rounding (SIMD on .NET 9+, scalar on net8.0)
+    // Fused np.evaluate: float/double float-rounding
     // ----------------------------------------------------------------------------------
 
     [TestMethod]

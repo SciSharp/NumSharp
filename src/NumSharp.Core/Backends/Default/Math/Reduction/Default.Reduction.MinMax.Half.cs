@@ -57,13 +57,13 @@ namespace NumSharp.Backends
         /// Lanes per SLAB block: the running winners (8 KB of float16) stay in L1 while every slab's block streams past them,
         /// so the output is read and written once per block instead of once per slab.
         /// </summary>
-        internal const long SlabBlock = 4096;
+        private const long SlabBlock = 4096;
 
         /// <summary>
         /// The shortest non-reduced run the SLAB mode takes on a contiguous slab; below it a slab step is mostly call and
         /// loop overhead, and the ROW mode's per-output fold is cheaper.
         /// </summary>
-        internal const long SlabMinRun = 16;
+        private const long SlabMinRun = 16;
 
         /// <summary>
         /// The FLAT reduction: one fold over NumPy's K visiting order, starting at the operand's logical element 0.
@@ -385,7 +385,7 @@ namespace NumSharp.Backends
         /// <returns>The reduced array.</returns>
         /// <exception cref="AxisError"><paramref name="axis"/> is out of bounds.</exception>
         /// <exception cref="NotSupportedException"><paramref name="arr"/> is not float16 — a caller bug.</exception>
-        internal unsafe NDArray HalfMinMaxReduce(NDArray arr, int? axis, bool keepdims, bool isMax, bool nanIgnore)
+        private unsafe NDArray HalfMinMaxReduce(NDArray arr, int? axis, bool keepdims, bool isMax, bool nanIgnore)
         {
             if (arr.GetTypeCode != NPTypeCode.Half)
                 throw new NotSupportedException($"HalfMinMaxReduce serves float16, got {arr.GetTypeCode} — caller bug.");

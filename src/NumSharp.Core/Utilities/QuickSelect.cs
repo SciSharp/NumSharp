@@ -20,13 +20,14 @@ namespace NumSharp.Utilities
     ///     <b>Three selects, by what NumPy runs.</b> Several kth are NumPy's <c>introselect_</c> on every host, and
     ///     <c>PartitionAtMany</c> / <c>PartitionAtManyNaN</c> / <c>PartitionAtManyComplex</c> run its statement-for-statement
     ///     port (<c>QuickSelect.Introselect.cs</c>), so equal values land where NumPy puts them (QB43). A single kth is
-    ///     x86-simd-sort's in NumPy; <c>SelectSingleKth</c> keeps the select NumSharp always ran for it
+    ///     x86-simd-sort's in NumPy. <c>SelectSingleKth</c> uses vector permutations and the block select
     ///     (<c>QuickSelect.SingleKth.cs</c>), after the edge selection (<c>QuickSelect.EdgeSelect.cs</c>).
     ///     <c>PartitionAtManyTieBlind</c> is that select over a kth list, for the quantile kernels' rows whose result bits
     ///     cannot show the arrangement.
     ///
     ///     <b>64-bit line lengths.</b> <c>n</c>, every element position (lo/hi/left/right/mid/pivot),
-    ///     the kth targets and the pivot stack are <see cref="long"/>, so a single line may exceed
+    ///     the kth targets and the pivot stack use <see cref="long"/>. Only the SIMD path narrows positions after checking
+    ///     that the line fits an int. The general path still supports lengths above
     ///     <see cref="int.MaxValue"/> (the caller supplies unmanaged scratch, which is not bound by the
     ///     ~2^31 managed-array element cap). Block-local counters (numL/numR/startL/startR, the
     ///     0..BlockSize offset scan), the pivot-stack DEPTH (npiv), depthLimit and nKs stay

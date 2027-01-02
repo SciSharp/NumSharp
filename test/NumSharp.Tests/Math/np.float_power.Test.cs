@@ -42,8 +42,9 @@ namespace NumSharp.Tests.Math
             Assert.AreEqual(0.5, r.GetDouble(0));
             Assert.AreEqual(0.0625, r.GetDouble(1));
 
-            // Sanity: np.power on the same integer operands DOES raise (the behaviour float_power avoids).
-            Assert.ThrowsException<ArgumentException>(
+            // Sanity: np.power on the same integer operands DOES raise (the behaviour float_power avoids), NumPy's ValueError
+            // since 2026-12-22.
+            Assert.ThrowsException<ValueError>(
                 () => np.power(np.array(new[] { 2, 4 }), np.array(new[] { -1, -2 })));
         }
 

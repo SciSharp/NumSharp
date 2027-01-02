@@ -142,6 +142,17 @@ namespace NumSharp.Tests.Polynomial
         //  NumPy's values and errors
         // ---------------------------------------------------------------------------------------------
 
+        // The same NumPy 2.5.4 calls as Pins on linux-x64 with one Haswell thread. Rank and rcond agree on both hosts.
+        private static readonly Dictionary<string, (string C3, string CList, string CW, string Res, string S)> LinuxHaswell = new()
+        {
+            ["poly"] = ("abc51304dfa9e0bc090000000000004004000000000008c0020000000000f03f", "69767dedc9cfd83f00000000000000000ba0f6c869bee7bfc044fb02212fd33f", "fce6564c3e06e33cd2ffffffffffff3feaffffffffff07c0e4ffffffffffef3f", "072544b96beef639", "033120599a42fe3f6f5a30938521e43fd64969794ff9c43f8828d471a384973f"),
+            ["cheb"] = ("070000000000f8bf0600000000000640050000000000f8bf040000000000d03f", "38cb13de6161c33f000000000000000059d5f1c35912d0bfab4ebc82892aab3f", "e6fffffffffff7bfefffffffffff0540f6fffffffffff7bff1ffffffffffcf3f", "a2fb3936b268043a", "dbe539ca795efd3f9abfa97b5773e83f318bd48d9e8acb3fbad0c50683c2983f"),
+            ["leg"] = ("080000000000f0bfd7cccccccccc044005000000000000c0a19999999999d93f", "780936893349cc3f0000000000000000aeaa4a1ab502d7bfe61af15c2c25b73f", "0bffffffffffefbf6fcccccccccc044003000000000000c0eb9999999999d93f", "0f1e54559a9df839", "4721ade03db0fd3f19804c272bfee63f7425a84e9da6c93fca3e9e1a6f9b983f"),
+            ["lag"] = ("020000000000004007000000000020c0090000000000284009000000000018c0", "a1e643d2c5cab43f0000000000000000203a2346f544e33f6c33a3c0df19d7bf", "feffffffffffff3ffbffffffffff1fc0f9ffffffffff2740f1ffffffffff17c0", "b2ce1564cc91053a", "b44d96d3f3d6fa3fdd4065b8f22cf03f8f8dd2123ce6d93f1de5d93e84528f3f"),
+            ["herm"] = ("0e0000000000f8bf0a0000000000fc3f090000000000e8bf050000000000c03f", "3c67617d9f9ecc3f0000000000000000f9472704d876b7bfb4e3002a8c92943f", "f4fffffffffff7bff1fffffffffffb3ff3ffffffffffe7bfefffffffffffbf3f", "d63fa7867bf1043a", "24705c9ab957fc3f61a51a4ced44ec3f2f7f32ffc43ad23f908aae6e698b973f"),
+            ["herme"] = ("eeffffffffff07c0f5ffffffffff1340f1ffffffffff07c0000000000000f03f", "13cf0a488fffc63f00000000000000006ebd47adb80bcdbf395d65e227f1ba3f", "f7ffffffffff07c0feffffffffff134002000000000008c0010000000000f03f", "b047089da66c043a", "b55853449564f93f7c4bbc0fba58f23f519986c15214da3f4d775f8a89b3933f"),
+        };
+
         /// <summary>
         ///     Every basis' fits are NumPy's float64 bytes — degree 3, the degree list [0, 2, 3] (re-expanded with zeros),
         ///     weights that zero half the points — and full=True's residuals, rank, singular values and rcond (the default
@@ -155,8 +166,12 @@ namespace NumSharp.Tests.Polynomial
             NDArray y = x * (x - 1) * (x - 2);
             NDArray w = np.zeros_like(x);
             w["1::2"] = 1.0;
-            foreach (var (p, c3, cl, cw, res, rank, s, rc) in Pins)
+            bool linuxHaswell = OpenBlasTestHost.IsLinuxHaswell;
+            foreach (var pin in Pins)
             {
+                var (p, c3, cl, cw, res, rank, s, rc) = pin;
+                if (linuxHaswell)
+                    (c3, cl, cw, res, s) = LinuxHaswell[p];
                 var f = Fits[p];
                 Assert.AreEqual(c3, Hex(f(x, y, 3, null, false, null)), $"{p}fit(x, y, 3)");
                 Assert.AreEqual(cl, Hex(f(x, y, new object[] { 0, 2, 3 }, null, false, null)), $"{p}fit(x, y, [0, 2, 3])");

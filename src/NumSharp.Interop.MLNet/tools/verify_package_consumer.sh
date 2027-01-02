@@ -97,9 +97,13 @@ NUPKG="$FEED/NumSharp.Interop.MLNet.$VERSION.nupkg"
 echo "ok"
 
 step "2. package shape: lib per TFM, no native asset, the dependency groups"
-# Unpacked with `tar` (bsdtar reads zip on Windows; standard elsewhere), `unzip` as the fallback.
+# Git Bash can shadow Windows' ZIP-capable bsdtar with GNU tar and may lack unzip.
+ARCHIVER=tar
+if command -v cygpath > /dev/null 2>&1; then
+    ARCHIVER="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+fi
 X="$WORK/x"; mkdir -p "$X"
-( cd "$X" && { tar -xf "$NUPKG" 2> /dev/null || unzip -q "$NUPKG"; } ) || fail "cannot unpack $NUPKG"
+( cd "$X" && { "$ARCHIVER" -xf "$NUPKG" 2> /dev/null || unzip -q "$NUPKG"; } ) || fail "cannot unpack $NUPKG"
 for tfm in net8.0 net10.0; do
     for f in NumSharp.Interop.MLNet.dll NumSharp.Interop.MLNet.xml; do
         [ -f "$X/lib/$tfm/$f" ] || fail "lib/$tfm/$f is not in the package"

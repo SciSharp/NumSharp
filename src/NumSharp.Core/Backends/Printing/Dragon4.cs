@@ -58,7 +58,7 @@ namespace NumSharp.Backends.Printing
     {
         private static readonly CultureInfo CI = CultureInfo.InvariantCulture;
 
-        internal static TrimMode ParseTrim(char trim) => trim switch
+        private static TrimMode ParseTrim(char trim) => trim switch
         {
             'k' => TrimMode.Keep,
             '.' => TrimMode.Zeros,
@@ -402,7 +402,7 @@ namespace NumSharp.Backends.Printing
         ///     Number of fractional digits in the positional representation of the value's shortest
         ///     round-trip form. Used by <c>FloatingFormat.fillFormat</c> column sizing.
         /// </summary>
-        internal static int ShortestFractionLength(object v, FloatKind kind)
+        private static int ShortestFractionLength(object v, FloatKind kind)
         {
             var (digits, decExp, _) = ExtractShortest(v, kind);
             if (digits == "0")

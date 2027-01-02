@@ -2639,17 +2639,17 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Disposing a memory map of a FORTRAN-ordered <c>.npy</c> does not release the mapping: NumPy's
-        ///     <c>del a; gc.collect()</c> closes it, but NumSharp leaves the file mapped after <c>Dispose</c> AND after a full
-        ///     collection with finalizers, so Windows keeps refusing to delete or overwrite it. A C-ordered map is released by
-        ///     its <c>Dispose</c> at once. <c>NpyFormat.OpenMemmap</c> (behind <c>np.load(path, mmap_mode)</c>) returns a
-        ///     Fortran file as a transposed view of an internal mapped array (<c>reshape(shape[::-1]).T</c>), and the mapping
-        ///     goes with that internal array, which nothing disposes. The suite never saw it: <c>MappedFileCleanup</c> swallows
-        ///     the failed delete of its temp folder. Found by KokoroSharp's voice loader (2026-11-09, a test that loads a
-        ///     Fortran-ordered voice and then deletes its folder). Observable on Windows only (Unix unlinks a mapped file).
+        ///     Regression pin (fixed 2026-12-23, <c>2877af12</c>): disposing a memory map of a FORTRAN-ordered <c>.npy</c> releases the
+        ///     mapping, as NumPy's <c>del a; gc.collect()</c> does and as it always did for a C-ordered one. The file stayed mapped
+        ///     after <c>Dispose</c> AND after a full collection with finalizers, so Windows refused to delete or overwrite it:
+        ///     <c>NpyFormat.OpenMemmap</c> (behind <c>np.load(path, mmap_mode)</c>) returns a Fortran file as a transposed view of an
+        ///     internal mapped array (<c>reshape(shape[::-1]).T</c>), and nothing gave the internal array's reference back. The suite
+        ///     never saw it: <c>MappedFileCleanup</c> swallows the failed delete of its temp folder. Found by KokoroSharp's voice loader
+        ///     (2026-11-09, a test that loads a Fortran-ordered voice and then deletes its folder). Observable on Windows only (Unix
+        ///     unlinks a mapped file). The other functions that kept such a reference: <c>CallerReferenceTests</c>.
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when the file is still in use.</exception>
         [TestMethod]
-        [OpenBugs]
         public void Mmap_FortranOrder_DisposeReleasesTheFile()
         {
             if (!OperatingSystem.IsWindows())

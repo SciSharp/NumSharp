@@ -15,7 +15,7 @@ namespace NumSharp.Tests.Math
     public class CumsumRowScanTests
     {
         private static readonly string[] Dtypes =
-            { "float64", "float32", "int64", "int32", "int16", "int8", "uint64", "uint32", "uint16", "uint8" };
+            { "float64", "float32", "float16", "int64", "int32", "int16", "int8", "uint64", "uint32", "uint16", "uint8" };
 
         /// <summary>
         ///     The test values: a ramp with a NaN, ±inf and two -0.0 for the floats; for the integers values in [60, 180)

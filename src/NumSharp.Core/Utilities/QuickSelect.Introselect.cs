@@ -651,7 +651,6 @@ namespace NumSharp.Utilities
             where TLess : struct, INpyLess<T>
             where TCol : struct, ILineColumn<T, TCol>
         {
-            TLess less = default;
             byte* offL = stackalloc byte[BlockSize];
             byte* offR = stackalloc byte[BlockSize];
             // The first unscanned positions on each side.
@@ -665,22 +664,13 @@ namespace NumSharp.Utilities
                 {
                     startL = 0;
                     baseL = lo;
-                    // Data-independent write: every offset is stored, the count advances only for a stop.
-                    for (int i = 0; i < BlockSize; i++)
-                    {
-                        offL[numL] = (byte)i;
-                        numL += less.Lt(v + lo + i, pivot) ? 0 : 1;
-                    }
+                    numL = OrderedStops<T, TLess>(v + lo, pivot, offL, right: false);
                 }
                 if (numR == 0)
                 {
                     startR = 0;
                     baseR = hi;
-                    for (int i = 0; i < BlockSize; i++)
-                    {
-                        offR[numR] = (byte)i;
-                        numR += less.Lt(pivot, v + hi - i) ? 0 : 1;
-                    }
+                    numR = OrderedStops<T, TLess>(v + hi, pivot, offR, right: true);
                 }
                 int num = Math.Min(numL, numR);
                 for (int i = 0; i < num; i++)

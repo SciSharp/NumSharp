@@ -32,10 +32,9 @@ namespace NumSharp
         ///     into a class test (<c>this is NDGeneric</c>).
         ///     </para>
         ///     <para>
-        ///     <b>Accepted difference from NumPy:</b> a 0-d array built any other way than the two explicit spellings
-        ///     (<c>np.zeros(())</c>, <c>x.reshape(())</c>, <c>np.squeeze(x)</c>, a copy of an explicit 0-d array) answers
-        ///     true, where NumPy's object is an ndarray. Only <c>np.array</c> / <c>np.asarray</c> of a scalar argument mark
-        ///     their result (see <see cref="IsExplicitZeroDimArray"/> for why the kernels' own 0-d allocations cannot).
+        ///     <b>Accepted difference from NumPy:</b> an unmarked 0-d array (<c>np.zeros(())</c>,
+        ///     <c>x.reshape(())</c>, a copy of an explicit 0-d array) answers true, where NumPy's object is an ndarray.
+        ///     See <see cref="IsExplicitZeroDimArray"/> for why the kernels' own 0-d allocations cannot carry the mark.
         ///     </para>
         ///     <para>
         ///     A scalar is not necessarily read-only: NumPy's return points (<see cref="PyArray_Return"/>) clear WRITEABLE,
@@ -248,7 +247,7 @@ namespace NumSharp
         ///     </para>
         /// </remarks>
         [NDAnchored]
-        internal unsafe NDArray ItemScalar(Slice[] slices)
+        private unsafe NDArray ItemScalar(Slice[] slices)
         {
             if (Storage.TypeCode == NPTypeCode.String)
                 return PyArray_Scalar(Storage.GetView(slices));

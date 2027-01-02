@@ -106,7 +106,7 @@ namespace NumSharp.Backends.Kernels
         /// SIMD helper for NaN-aware axis reduction operations.
         /// Reduces along a specific axis, writing results to output array.
         /// </summary>
-        internal static unsafe void NanAxisReductionSimdHelper<T>(
+        private static unsafe void NanAxisReductionSimdHelper<T>(
             T* input, T* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,
@@ -937,7 +937,7 @@ namespace NumSharp.Backends.Kernels
         /// Helper for NaN-aware statistics axis reduction (NanMean, NanVar, NanStd).
         /// Two-pass algorithm: first compute mean (with count), then variance if needed.
         /// </summary>
-        internal static unsafe void NanStatAxisReductionHelper<T>(
+        private static unsafe void NanStatAxisReductionHelper<T>(
             T* input, T* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,

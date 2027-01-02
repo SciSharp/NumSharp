@@ -202,7 +202,7 @@ namespace NumSharp.Tests.Collections
         ///     SHARED the old generation's index and key arrays. The next in-place append then wrote a new index word and
         ///     key slot into those shared arrays, so a reader still holding the OLD generation resolved the new key
         ///     through the shared index and returned its own, never-written <c>values[slot]</c> — <c>default</c> for a
-        ///     present key. That is exactly the rule ConcurrentOrderedDictionary.COMPACT.md §4.7 forbids ("a non-atomic
+        ///     present key. That is exactly the rule docs/stale-docs/ConcurrentOrderedDictionary.COMPACT.md §4.7 forbids ("a non-atomic
         ///     replace copies the whole generation"), which the compact sibling follows. <b>Fix:</b> a wide-value replace
         ///     copies the whole generation (index + keys + values), so no array is shared across generations.
         /// </summary>

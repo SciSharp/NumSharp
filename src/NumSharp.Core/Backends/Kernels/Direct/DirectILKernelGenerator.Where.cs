@@ -516,6 +516,9 @@ namespace NumSharp.Backends.Kernels
                 case 16:
                     il.Emit(OpCodes.Call, VectorMethodCache.Load(128, typeof(byte)));
                     break;
+                case 32:
+                    il.Emit(OpCodes.Call, VectorMethodCache.Load(256, typeof(byte)));
+                    break;
                 default:
                     throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"SIMD={simdBits} elementSize={elementSize} -> byteCount={byteCount} not supported"));
             }
@@ -553,9 +556,8 @@ namespace NumSharp.Backends.Kernels
         /// <returns>
         /// True for 1-byte lanes at any accelerated width (only the portable <c>Vector{N}</c> load +
         /// <c>GreaterThan</c> is emitted). For 2/4/8-byte lanes, true only when the x86 sign-extend
-        /// the expansion relies on exists: <c>Avx2.ConvertToVector256Int*</c> at 256 bits,
-        /// <c>Sse41.ConvertToVector128Int*</c> at 128 bits. Always false at 512 bits, which has no
-        /// wide-lane expansion (<see cref="VectorMethodCache.ByteLaneSignExtend"/> rejects it).
+        /// the expansion relies on exists: <c>Avx512F</c> and <c>Avx512BW.ConvertToVector512Int*</c> at 512 bits,
+        /// <c>Avx2.ConvertToVector256Int*</c> at 256 bits, <c>Sse41.ConvertToVector128Int*</c> at 128 bits.
         /// </returns>
         /// <remarks>
         /// FOOTGUN: the emitter does not check this itself. A <see cref="DynamicMethod"/> that
@@ -577,6 +579,7 @@ namespace NumSharp.Backends.Kernels
                 return false;
             return simdBits switch
             {
+                512 => Avx512BW.IsSupported,
                 256 => Avx2.IsSupported,
                 128 => Sse41.IsSupported,
                 _ => false,

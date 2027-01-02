@@ -255,10 +255,9 @@ namespace NumSharp.Interop.MLNet
         ///     <para><see cref="IArraySlice.Abandon"/> rather than <see cref="IArraySlice.Release"/>: this view being
         ///     unreachable proves nothing about OTHER reachable aliases of the buffer that hold no counted reference (a bare
         ///     <c>IArraySlice</c> taken from the source array), and releasing the last reference here freed the buffer under
-        ///     such an alias. The memory block's own finalizer frees the buffer once nothing can reach it — NumSharp's own
-        ///     <c>~NDArray</c> rule.</para>
+        ///     such an alias. The memory block's own finalizer frees the buffer once nothing can reach it.</para>
         ///     <para>The owned temporary is not disposed here: it is reachable only through this view, so it is unreachable
-        ///     too and its own finalizer gives its reference back. Any finalization order is safe: this only decrements a
+        ///     too, and its buffer goes with its own block's finalizer. Any finalization order is safe: this only decrements a
         ///     count and a counter.</para>
         /// </remarks>
         ~NDArrayDataView()

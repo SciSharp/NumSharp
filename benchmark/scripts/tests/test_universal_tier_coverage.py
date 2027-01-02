@@ -53,6 +53,17 @@ class UniversalTierCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "ambiguous normalized benchmark cell"):
             module.validate_join_key_uniqueness(rows, "test")
 
+    def test_min_max_reduction_methods_do_not_overwrite_ndarray_suite(self):
+        for op in ("min", "max"):
+            reduction = f"a.{op}() [method]"
+            ndarray = f"a.{op}() [ndarray]"
+            self.assertNotEqual(module.normalize_op_name(reduction), module.normalize_op_name(ndarray))
+            for dtype in ("int8", "float16", "int32", "float64", "complex128"):
+                self.assertEqual(module.normalize_op_name(reduction),
+                                 module.normalize_op_name(f"{reduction} ({dtype})"))
+                module.validate_join_key_uniqueness(
+                    [row(1_000, name, dtype) for name in (reduction, ndarray)], "test")
+
     def test_complete_universal_tiers_pass(self):
         module.validate_universal_tier_coverage(
             [row(1_000), row(100_000), row(10_000_000)], "test")

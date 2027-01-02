@@ -194,7 +194,7 @@ namespace NumSharp
             /// <returns>A fresh int64 array of <paramref name="x"/>'s dimensions.</returns>
             /// <exception cref="TypeError"><paramref name="x"/> is not text: NumPy's <c>ufunc 'str_len' did not contain a loop
             ///     with signature matching types &lt;class 'numpy.dtypes.Int64DType'&gt; -&gt; None</c>.</exception>
-            internal static NDArray TextLengths(NDArray x)
+            private static NDArray TextLengths(NDArray x)
             {
                 if (!NDStringUfuncs.IsString(x))
                     throw new UFuncNoLoopError("str_len", 1, x.dtype.Meta, null);

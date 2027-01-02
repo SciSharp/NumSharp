@@ -123,7 +123,10 @@ namespace NumSharp.Backends.Kernels
         ///     <para>Speed: see the file header. A tile with fewer rows than <see cref="TransposeTileRowGroup"/> or
         ///     fewer columns than <see cref="TransposeTileColumnGroup"/> is moved one element at a time (about 0.2 ns
         ///     an element), so a caller that can choose keeps its tiles at least one group large.</para>
+        ///     <para>[AggressiveOptimization]: a caller makes a few hundred calls of some thousand elements each, and is done before
+        ///     the tiered JIT would replace an unoptimized body.</para>
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void TransposeTile(byte* src, long srcColumnStride, byte* dst, long dstRowStride, long rows, long cols,
             int itemSize)
         {

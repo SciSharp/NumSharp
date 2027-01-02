@@ -43,10 +43,9 @@ namespace NumSharp.Tests
     //        callback passed to an np.* function came back plain. The woven functions hand plain VIEWS to their
     //        computations instead of raising a depth, so a callback is ordinary user code again; its tests stay below as
     //        the regression pins, without [OpenBugs].
-    //   NL8  np.sum's add.reduce step `*acc += pairwise_sum(call)` leaves the NaN of a NaN + NaN to the JIT: a Debug
-    //        build of NumSharp.Core keeps the call's NaN where NumPy (and a Release build, by the JIT's operand order)
-    //        keeps the accumulator's. Found by the journey4 merge's Debug gate, where it fails
-    //        ShortRows_SeveralNaNs_KeepTheRunningSumsNaN and Trapezoid_NaNSpacing_IsTheProductsFirstOperand.
+    //   NL8  FIXED 2026-12-24: np.sum's folds left the NaN of a NaN + NaN to the JIT, which chose another one in a Debug
+    //        build of NumSharp.Core than in Release, and on .NET 10 and 11 another one than on .NET 8. Every addition names
+    //        the operand to keep (PairwiseSumNaNTests); its test stays below as the regression pin, without [OpenBugs].
     //   NL9  FIXED (the plan's D24, 2026-11-06): np.polyder differentiated p.size - 1 terms per order where NumPy's
     //        `n = len(p) - 1` takes the first axis, and computed m products where NumPy's recursion computes m + 1 (the last
     //        one discarded but still raising), so a 2-D p was refused and a 0-d p was not len()'s TypeError at every order.
@@ -222,28 +221,24 @@ namespace NumSharp.Tests
         }
 
         // ------------------------------------------------------------------
-        // NL8 — np.sum's reduce step leaves the NaN of NaN + NaN to the JIT
+        // NL8 — np.sum's folds left the NaN of NaN + NaN to the JIT (fixed)
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     <c>np.sum</c> of a run whose first element is a NaN and whose rest holds another NaN keeps the FIRST
-        ///     element's NaN in NumPy: add.reduce seeds the accumulator with the first element, then runs
-        ///     <c>io1 += pairwise_sum(rest)</c>, and x86's <c>addsd</c> keeps its first operand's NaN when both are NaN.
-        ///     NumPy 2.4.2 (probed, win-amd64): <c>[nan(1), 2, nan(2)]</c> sums to payload 1 in float64 and float32, and
-        ///     rows <c>[[nan(1), 2, nan(2)], [1, nan(3), nan(4)]]</c> along axis 1 to payloads 1 and 3.
+        ///     Regression pin (fixed 2026-12-24): <c>np.sum</c> of a run whose first element is a NaN and whose rest holds another NaN
+        ///     keeps the FIRST element's NaN, as NumPy's base loop does (<c>res += a[i]</c>: x86's <c>addsd</c> keeps its first
+        ///     operand's NaN when both are NaN). NumPy 2.4.2 (probed, win-amd64): <c>[nan(1), 2, nan(2)]</c> sums to payload 1 in
+        ///     float64 and float32, and rows <c>[[nan(1), 2, nan(2)], [1, nan(3), nan(4)]]</c> along axis 1 to payloads 1 and 3.
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another payload.</exception>
         /// <remarks>
-        ///     Root cause: <c>Default.Reduction.Add.Exact.cs</c>'s <c>AccumulateDouble</c> / <c>AccumulateSingle</c> write
-        ///     the step as C#'s <c>*acc = *acc + s</c>, and C# leaves the operand order of a commutative <c>+</c> to the JIT
-        ///     (<c>kernels.md</c>: encode NaN priority explicitly). A Debug build of NumSharp.Core compiles the step without
-        ///     optimization, loads <c>s</c> first and keeps the pairwise sum's NaN (payloads 2 and 4); a Release build
-        ///     happens to keep the accumulator in its register, NumPy's order, so this test FAILS in a Debug build and
-        ///     passes in Release, and so do <c>NDEvaluateStreamingTests.ShortRows_SeveralNaNs_KeepTheRunningSumsNaN</c> and
-        ///     <c>NpTrapezoidTest.Trapezoid_NaNSpacing_IsTheProductsFirstOperand</c> (np.trapezoid's final sum), which
-        ///     stay unmarked so CI's Release run keeps guarding NumPy's answer. The fix chooses the accumulator's NaN
-        ///     explicitly in both steps (and in any other <c>acc + s</c> combine the reductions write in C#).
+        ///     The step was a plain addition, whose operand order is the JIT's choice. An optimized one has the element as its memory
+        ///     operand, the second; in a Debug build of NumSharp.Core, whose emitted methods the JIT does not optimize either, the
+        ///     element's NaN stayed (payloads 2 and 4). So this test, <c>ShortRows_SeveralNaNs_KeepTheRunningSumsNaN</c>,
+        ///     <c>Trapezoid_NaNSpacing_IsTheProductsFirstOperand</c> and <c>SumProd_NaNPayloads_AreNumPys</c> failed in Debug alone.
+        ///     <c>ILKernelGenerator.AddElement</c> names the operand to keep.
         /// </remarks>
-        [TestMethod, OpenBugs(IssueUrl = "np-layer-NL8")]
+        [TestMethod]
         public void NpLayer_Sum_RunOfNaNs_ShouldKeepTheAccumulatorsNaN_InEveryBuild()
         {
             static double N64(long payload) => BitConverter.Int64BitsToDouble(0x7FF8000000000000 | payload);

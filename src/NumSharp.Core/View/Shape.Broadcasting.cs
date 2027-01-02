@@ -699,7 +699,7 @@ namespace NumSharp
         ///     comma, unlike <see cref="PythonTuple"/>).</summary>
         /// <param name="dims">The dimensions (not null).</param>
         /// <returns>The tuple text.</returns>
-        private static string PythonTupleRepr(long[] dims)
+        internal static string PythonTupleRepr(long[] dims)
         {
             if (dims.Length == 0)
                 return "()";

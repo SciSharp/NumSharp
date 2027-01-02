@@ -43,8 +43,13 @@ namespace NumSharp.Tests.Fuzz.Ownership
             typeof(SizeBucketedBufferPool).GetField("_buckets", BindingFlags.NonPublic | BindingFlags.Static)
             ?? throw new InvalidOperationException("SizeBucketedBufferPool has no _buckets field: update PoolScan");
 
-        /// <summary>The <c>Stack</c> field of the private Bucket class (resolved from the first bucket seen).</summary>
-        private static FieldInfo _stackField;
+        private static FieldInfo BucketField(string name)
+            => typeof(SizeBucketedBufferPool).GetNestedType("Bucket", BindingFlags.NonPublic)
+                   ?.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+               ?? throw new InvalidOperationException($"The pool's Bucket has no {name} field. Update PoolScan.");
+
+        private static readonly FieldInfo FirstField = BucketField("_first");
+        private static readonly FieldInfo OverflowField = BucketField("_overflow");
 
         /// <summary>
         ///     How many of the most recently parked buffers of a bucket a scan reads. A buffer parked BEFORE the caller's
@@ -82,22 +87,32 @@ namespace NumSharp.Tests.Fuzz.Ownership
                 var bucket = buckets[size];
                 if (bucket is null)
                     continue;
-                var stackField = _stackField ??= bucket.GetType().GetField("Stack", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                                                 ?? throw new InvalidOperationException("the pool's Bucket has no Stack field: update PoolScan");
-                if (stackField.GetValue(bucket) is not ConcurrentStack<IntPtr> stack)
-                    continue;
-                int read = 0;
+                if (FirstField.GetValue(bucket) is not IntPtr first ||
+                    OverflowField.GetValue(bucket) is not ConcurrentStack<IntPtr> stack)
+                    throw new InvalidOperationException("The pool's bucket layout changed. Update PoolScan.");
+                // The slot is the newest entry, and may be empty while older
+                // entries are still parked on the stack.
+                if (first != IntPtr.Zero && Inside(first, ranges))
+                    return first;
+                int read = first == IntPtr.Zero ? 0 : 1;
                 foreach (var p in stack)
                 {
                     if (++read > RecentPerBucket)
                         break;
-                    ulong a = (ulong)p.ToInt64();
-                    for (int i = 0; i < ranges.Count; i++)
-                        if (a >= ranges[i].lo && a < ranges[i].hi)
-                            return p;
+                    if (Inside(p, ranges))
+                        return p;
                 }
             }
             return IntPtr.Zero;
+        }
+
+        private static bool Inside(IntPtr p, IReadOnlyList<(ulong lo, ulong hi)> ranges)
+        {
+            ulong a = (ulong)p.ToInt64();
+            for (int i = 0; i < ranges.Count; i++)
+                if (a >= ranges[i].lo && a < ranges[i].hi)
+                    return true;
+            return false;
         }
     }
 }

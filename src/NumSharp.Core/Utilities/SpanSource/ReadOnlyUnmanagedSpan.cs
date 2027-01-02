@@ -27,7 +27,7 @@ namespace NumSharp.Utilities
     public readonly ref struct ReadOnlyUnmanagedSpan<T> where T : unmanaged
     {
         /// <summary>A byref or a native ptr.</summary>
-        internal readonly ref T _reference;
+        private readonly ref T _reference;
         /// <summary>The number of elements this ReadOnlyUnmanagedSpan contains.</summary>
         private readonly long _length;
 

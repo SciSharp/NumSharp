@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using NumSharp.Backends;
+using NumSharp.Tests.Fuzz;
 
 namespace NumSharp.Tests.Strings
 {
@@ -152,6 +153,25 @@ namespace NumSharp.Tests.Strings
         ///     NumPy's answer is the tree's unfused statements; every case is strict.
         /// </summary>
         [TestMethod] public void EvaluateOverText() => Run("evaltext");
+
+        /// <summary>
+        ///     Section evaltext again with every tree written over positional operands (<see cref="OpRegistry"/>'s switch): text
+        ///     operands from a list, in another order and beside one that no leaf names, and C# strings in a tree that has no
+        ///     array of its own.
+        /// </summary>
+        [TestMethod]
+        public void EvaluateOverText_Positional()
+        {
+            OpRegistry.EvaluatesPositionally.Value = true;
+            try
+            {
+                Run("evaltext");
+            }
+            finally
+            {
+                OpRegistry.EvaluatesPositionally.Value = false;
+            }
+        }
 
         /// <summary>
         ///     Section strarith (strings phase 2, P2.3): <c>np.add</c> over two strings of one class across every layout kind,
@@ -401,6 +421,7 @@ namespace NumSharp.Tests.Strings
         /// <remarks>The hook reads the stack on every subclass path that runs, so this replay is slower than the
         ///     sections' own; it is switched off again however the replay ends.</remarks>
         [TestMethod]
+        [TestCategory(Fuzz.Cpu.CpuProfileChild.SweepCategory)]
         public void CharArrayOperand_LibraryNeverReachesACharArrayRule()
         {
             int replayed = 0;
@@ -2104,7 +2125,11 @@ namespace NumSharp.Tests.Strings
                 // A null buffer is data NumPy left uninitialized (an S chararray made without a buffer): only its
                 // descriptor, shape and layout are NumPy's.
                 var gotHex = Convert.ToHexString(StringOracleCorpus.CBytes(r)).ToLowerInvariant();
-                var wantHex = exp.GetProperty("buffer").GetString();
+                // glibc csqrt produces a different NaN sign for empty complex list-array std.
+                // Compare the recorded host bytes exactly, including for an out= result.
+                var wantHex = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64"
+                    && exp.TryGetProperty("buffer_linux_x64", out var linuxBuffer)
+                    ? linuxBuffer.GetString() : exp.GetProperty("buffer").GetString();
                 // Off x86 a float NaN slot is a token: its sign is the CPU's default NaN's (EqualWithNaNTokens).
                 if (gotHex != wantHex && (NanSignIsX86Reference || !EqualWithNaNTokens(gotHex, wantHex, r.typecode)))
                     diffs.Add($"{prefix}bytes {Shorten(gotHex)} != NumPy {Shorten(wantHex)} (as text: {Show(Text(r))})");

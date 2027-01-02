@@ -63,7 +63,7 @@ namespace NumSharp.IO
     internal static partial class NumPyTextScan
     {
         /// <summary>NumPy's NaN: the positive quiet NaN (<c>0x7FF8...</c>); .NET's <see cref="double.NaN"/> is the negative one.</summary>
-        internal static readonly double PositiveNaN = BitConverter.Int64BitsToDouble(0x7FF8000000000000L);
+        private static readonly double PositiveNaN = BitConverter.Int64BitsToDouble(0x7FF8000000000000L);
 
         /// <summary>
         ///     The scan family of a numeric dtype (<see cref="TextScanFamily"/>): the classification NumPy's <c>ArrFuncs</c>
@@ -71,7 +71,7 @@ namespace NumSharp.IO
         /// </summary>
         /// <param name="tc">The dtype's type code (one of the 15 numeric NumSharp lanes).</param>
         /// <returns>The family.</returns>
-        internal static TextScanFamily FamilyOf(NPTypeCode tc)
+        private static TextScanFamily FamilyOf(NPTypeCode tc)
         {
             // Char is NumPy's uint16 everywhere NumSharp exchanges text (it scans with %hu / PyOS_strtoul).
             if (tc == NPTypeCode.Char)
@@ -89,7 +89,7 @@ namespace NumSharp.IO
         /// <summary>The lane a family stages its values in before they are converted to the dtype.</summary>
         /// <param name="family">The family.</param>
         /// <returns>The staging type code.</returns>
-        internal static NPTypeCode StagingType(TextScanFamily family) => family switch
+        private static NPTypeCode StagingType(TextScanFamily family) => family switch
         {
             TextScanFamily.Signed => NPTypeCode.Int64,
             TextScanFamily.Unsigned => NPTypeCode.UInt64,
@@ -106,7 +106,7 @@ namespace NumSharp.IO
         /// <param name="c">A byte value, or -1 (EOF).</param>
         /// <returns>True for the six whitespace bytes.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool IsCSpace(int c) => c == ' ' || (uint)(c - '\t') <= '\r' - '\t';
+        private static bool IsCSpace(int c) => c == ' ' || (uint)(c - '\t') <= '\r' - '\t';
 
         /// <summary>An ASCII digit.</summary>
         /// <param name="c">A byte value, or -1.</param>
@@ -160,7 +160,7 @@ namespace NumSharp.IO
         /// <param name="end">The index just past the last byte consumed: past the whitespace and zeros even when no digit
         ///     follows, which NumPy's reader counts as a read (<c>"  "</c> reads as 0).</param>
         /// <returns>The value; 0 when no digit was read.</returns>
-        internal static ulong PyOSStrtoul(ReadOnlySpan<byte> s, int i, out int end)
+        private static ulong PyOSStrtoul(ReadOnlySpan<byte> s, int i, out int end)
         {
             while (IsCSpace(At(s, i)))
                 i++;
@@ -208,7 +208,7 @@ namespace NumSharp.IO
         /// <param name="i">Where the scan starts.</param>
         /// <param name="end">The index just past the last byte consumed (past a sign even when no digit follows).</param>
         /// <returns>The value; 0 when no digit was read.</returns>
-        internal static long PyOSStrtol(ReadOnlySpan<byte> s, int i, out int end)
+        private static long PyOSStrtol(ReadOnlySpan<byte> s, int i, out int end)
         {
             while (IsCSpace(At(s, i)))
                 i++;
@@ -236,7 +236,7 @@ namespace NumSharp.IO
         ///     whitespace (<c>NumPyOS_ascii_strtod_plain</c> sets <c>*endptr = s</c> once the whitespace is skipped).</param>
         /// <returns>The value; -1.0 when no number was read (<c>PyOS_string_to_double</c>'s error return, which NumPy stores
         ///     in the element).</returns>
-        internal static double NumPyOSStrtod(ReadOnlySpan<byte> s, int i, out int end)
+        private static double NumPyOSStrtod(ReadOnlySpan<byte> s, int i, out int end)
         {
             while (IsCSpace(At(s, i)))
                 i++;
@@ -305,7 +305,7 @@ namespace NumSharp.IO
         /// <param name="s">The C string.</param>
         /// <param name="start">Where the number would start.</param>
         /// <returns>The index just past the number, or <paramref name="start"/> when none starts there.</returns>
-        internal static int MatchDecimalNumber(ReadOnlySpan<byte> s, int start)
+        private static int MatchDecimalNumber(ReadOnlySpan<byte> s, int start)
             // The C string ends at the span's end: NDDoubleParse reads past it as 0, like the terminator.
             => Utilities.NDDoubleParse.MatchDecimal(s, start);
 
@@ -315,7 +315,7 @@ namespace NumSharp.IO
         /// </summary>
         /// <param name="number">The number's bytes.</param>
         /// <returns>The value.</returns>
-        internal static double ParseDoublePrefix(ReadOnlySpan<byte> number)
+        private static double ParseDoublePrefix(ReadOnlySpan<byte> number)
             // Clinger / Eisel-Lemire, verified against .NET's correctly rounded parser; the grammar was already matched.
             => Utilities.NDDoubleParse.Parse(number);
 
@@ -330,7 +330,7 @@ namespace NumSharp.IO
         /// <param name="i">Where the scan starts.</param>
         /// <param name="end">The index just past what was consumed.</param>
         /// <returns>The value (the parts a failed scan produced when nothing was read).</returns>
-        internal static Complex CDoubleFromstr(ReadOnlySpan<byte> s, int i, out int end)
+        private static Complex CDoubleFromstr(ReadOnlySpan<byte> s, int i, out int end)
         {
             double real = NumPyOSStrtod(s, i, out int e);
             int c = At(s, e);
@@ -367,7 +367,7 @@ namespace NumSharp.IO
         /// <param name="value">The value (-1 when nothing was read or the number cannot be stored).</param>
         /// <returns>0, or -1 when the matched text is a NaN, an infinity or out of the decimal range (a <c>fromstr</c>
         ///     routine's error return).</returns>
-        internal static int DecimalFromstr(ReadOnlySpan<byte> s, int i, out int end, out decimal value)
+        private static int DecimalFromstr(ReadOnlySpan<byte> s, int i, out int end, out decimal value)
         {
             while (IsCSpace(At(s, i)))
                 i++;
@@ -388,7 +388,7 @@ namespace NumSharp.IO
         /// <param name="number">The number's bytes (already matched by <see cref="MatchDecimalNumber"/>).</param>
         /// <param name="value">The value, or -1 when it is out of range.</param>
         /// <returns>False when the number is past <see cref="decimal.MaxValue"/>.</returns>
-        internal static bool TryParseDecimal(ReadOnlySpan<byte> number, out decimal value)
+        private static bool TryParseDecimal(ReadOnlySpan<byte> number, out decimal value)
         {
             if (decimal.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
                 return true;
@@ -407,7 +407,7 @@ namespace NumSharp.IO
         /// </summary>
         /// <param name="sep">The separator's UTF-8 bytes (no NUL: the argument converter refused one).</param>
         /// <returns>The separator the skip routines match.</returns>
-        internal static byte[] SwabSeparator(ReadOnlySpan<byte> sep)
+        private static byte[] SwabSeparator(ReadOnlySpan<byte> sep)
         {
             var result = new byte[sep.Length + 2];
             int n = 0;
@@ -443,7 +443,7 @@ namespace NumSharp.IO
         /// <param name="pos">The position; moved past what was matched (also on failure, as NumPy moves it).</param>
         /// <param name="sep">The swabbed separator (<see cref="SwabSeparator"/>).</param>
         /// <returns>0 when matched, -1 when the text ended first, -2 when it does not match.</returns>
-        internal static int FromstrSkipSeparator(ReadOnlySpan<byte> s, ref int pos, ReadOnlySpan<byte> sep)
+        private static int FromstrSkipSeparator(ReadOnlySpan<byte> s, ref int pos, ReadOnlySpan<byte> sep)
         {
             int str = pos, si = 0, result;
             while (true)

@@ -1299,7 +1299,7 @@ def resolve_rows(np: Any, inventory: dict[str, Any], overrides: dict[str, Any],
     # parameters and the closest overload's differences (row["signature"]). A credit the inventory index cannot
     # resolve is a join failure, not a verdict: publishing it would quietly drop rows out of the comparison.
     # With the gap map (generator 1.16.0) the records are built from its C# spellings, so the inventory reports the
-    # same marks as docs/plans/API_DIFF_GAP.md; a spelling that joins no catalog row would be a lost finding.
+    # same marks as the API gap map; a spelling that joins no catalog row would be a lost finding.
     signature_problems = signature_parity.attach(rows, inventory, np, gap)
     if signature_problems:
         raise SystemExit(
@@ -1684,7 +1684,7 @@ def signature_markdown(summary: dict[str, Any], rows: list[dict[str, Any]],
     ported as written compiles. The counts come from the same records the rows carry (signature_parity.counts through
     status_counts); the lists name every headline API whose signature differs, with what differs and the compile
     probe's findings, every credited headline call that could not be compared, and (with the gap map) the proof that
-    the artifact carries every finding of docs/plans/API_DIFF_GAP.md.
+    the artifact carries every finding from the API gap map.
 
     :param summary: the artifact summary (``default_scope``/``api_scope`` carry the signature counts).
     :param rows: the emitted rows.
@@ -1716,10 +1716,10 @@ def signature_markdown(summary: dict[str, Any], rows: list[dict[str, Any]],
         "",
         "Availability credits a NumPy API by NAME. Here every credited API's NumPy signature is compared with every C# "
         "spelling of it (module functions, members, constructors, extension methods and the typed `NDArray<T>`), "
-        "from the API diff gap map of `tools/api-parameter-parity` (docs/plans/API_DIFF_GAP.md), which the generator "
+        "from the API diff gap map of `tools/api-parameter-parity`, which the generator "
         "runs on the same tree: a reflection dump, NumPy's runtime signatures completed from its `.pyi` stubs and "
-        "numpydoc sections, and a compile probe of NumPy-style calls at C# 12 and C# 14. The rules are "
-        "docs/plans/api-parameter-parity.md's: a positional-only NumPy parameter is matched by slot, a "
+        "numpydoc sections, and a compile probe of NumPy-style calls at C# 12 and C# 14. A "
+        "positional-only NumPy parameter is matched by slot, a "
         "positional-or-keyword one by name and slot, a keyword-only one by name; `*args` needs a `params` array, and "
         "keywords NumPy takes through `**kwargs` are not differences. A call is **identical** when it carries no "
         "mark. Marks: **M** a NumPy parameter no overload offers (a rename counts: NumPy's keyword does not compile; "
@@ -1874,7 +1874,7 @@ def gap_reconciliation_markdown(gap: dict[str, Any]) -> list[str]:
         "",
         "### The API diff gap map in this artifact",
         "",
-        "The gap map (`tools/api-parameter-parity`, docs/plans/API_DIFF_GAP.md) counts C# spellings; the rows above "
+        "The gap map (`tools/api-parameter-parity`) counts C# spellings; the rows above "
         "count NumPy APIs. Every spelling with a NumPy counterpart joins the row of the API it spells (a constructor "
         "joins the class row, `NDArray<T>`'s members join `ndarray`'s, an alias or an inherited member adopts the "
         "spellings of the row with the same C# member and the same NumPy object); the columns count the same keys "
@@ -2085,7 +2085,7 @@ def render_outputs(np: Any, inventory: dict[str, Any], overrides: dict[str, Any]
     oracle_map = oracle_evidence.load_map()
     oracle = oracle_evidence.describe(oracle_evidence.load_sources(oracle_map), rows, np.__version__)
     # The gap map's own counts beside the same counts over the spellings the PROJECTED rows carry: the proof that
-    # the inventory lost none of docs/plans/API_DIFF_GAP.md's findings (and where the ones it does not show went).
+    # the inventory retained all findings from the gap map (and where the ones it does not show went).
     signature_block = None
     if gap is not None:
         signature_block = {"tool": "tools/api-parameter-parity", "totals": gap.totals,
@@ -2103,7 +2103,7 @@ def render_outputs(np: Any, inventory: dict[str, Any], overrides: dict[str, Any]
             "availability_note": "Compiled API availability is distinct from fully verified behavioral parity.",
             "case_sensitivity": "NumPy API names are matched case-sensitively for parity. Case-insensitive near-misses are detected and reported (row field 'case_insensitive_matches'; the 'Case-insensitive near-misses' section of summary.md) but never counted as available.",
             "oracle": f"Behavioral parity evidence: committed NumPy {PINNED_NUMPY_VERSION} oracle contracts (the differential-fuzz corpus plus the .npy, flags and layout oracles, and the string oracle's numpy.strings and numpy.char calls; a fuzz key replayed through a C# operator also proves that operator's ndarray protocol), each replayed against NumSharp in CI and required to be bit-exact or a documented, registry-excused divergence. Contracts resolve to rows through coverage/oracle_map.json; a row is oracle-verified when it is credited and has direct contracts, an identity alias (same NumPy object, same NumSharp member) or a reviewed pure-delegation alias. Host-pinned contracts are hard-gated only on the pinned host.",
-            "signature": "Signature parity (row field 'signature', coverage/signature_parity.py + coverage/signature_gap.py): every credited API's NumPy signature against every C# spelling of it, joined from the API diff gap map of tools/api-parameter-parity (docs/plans/API_DIFF_GAP.md), which the generator runs on the tree: a reflection dump of every module facade and exported type, NumPy's runtime signatures completed from its .pyi stubs and numpydoc sections, and a compile probe of NumPy-style calls at C# 12 and C# 14. Identical = no mark. Marks: M a NumPy parameter no overload offers (a rename counts; M-weak: only parameters the parity plan excludes, which is not a difference), X a parameter NumPy does not have, O more than one overload, T a dtype as NPTypeCode / Type or picked by a generic type argument, B a NumPy-style call that does not compile, L null refused where NumPy's default is None (weak: only Shape refuses null and default binds), Q an integer sequence refused where NumPy's stubs allow one, N credited through another name. Spellings: module functions, members, constructors (NumPy's class call), extension methods and the typed NDArray<T>. A credited row the gap map does not compare keeps the inventory's own reflection comparison (source 'inventory', not compile-probed). Python protocols spelled as operators, indexers or casts are not compared.",
+            "signature": "Signature parity (row field 'signature', coverage/signature_parity.py + coverage/signature_gap.py): every credited API's NumPy signature against every C# spelling of it, joined from the API diff gap map of tools/api-parameter-parity, which the generator runs on the tree: a reflection dump of every module facade and exported type, NumPy's runtime signatures completed from its .pyi stubs and numpydoc sections, and a compile probe of NumPy-style calls at C# 12 and C# 14. Identical = no mark. Marks: M a NumPy parameter no overload offers (a rename counts; M-weak: only parameters the parity plan excludes, which is not a difference), X a parameter NumPy does not have, O more than one overload, T a dtype as NPTypeCode / Type or picked by a generic type argument, B a NumPy-style call that does not compile, L null refused where NumPy's default is None (weak: only Shape refuses null and default binds), Q an integer sequence refused where NumPy's stubs allow one, N credited through another name. Spellings: module functions, members, constructors (NumPy's class call), extension methods and the typed NDArray<T>. A credited row the gap map does not compare keeps the inventory's own reflection comparison (source 'inventory', not compile-probed). Python protocols spelled as operators, indexers or casts are not compared.",
         },
         "oracle": oracle,
         "signature_gap": signature_block,
@@ -2170,7 +2170,7 @@ def main() -> None:
     np = load_numpy()
     inventory = load_numsharp_inventory()
     overrides = load_overrides(args.overrides)
-    # The API diff gap map (docs/plans/API_DIFF_GAP.md) is computed on the same tree, in a scratch directory: its dump
+    # The API diff gap map is computed on the same tree, in a scratch directory: its dump
     # builds NumSharp.Core (Debug) and its probe compiles NumPy-style calls against it (about 80 s).
     with tempfile.TemporaryDirectory(prefix="numsharp-signature-gap-") as workdir:
         gap = signature_gap.run(ROOT, Path(workdir), OBJECT_SURFACES)

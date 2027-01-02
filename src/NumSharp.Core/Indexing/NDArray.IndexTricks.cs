@@ -166,7 +166,7 @@ namespace NumSharp
         /// <param name="a">The array (not null); only its dimensions are read.</param>
         /// <exception cref="ArgumentException">A dimension differs from the first (<c>All dimensions of input must be of
         ///     equal length</c>).</exception>
-        internal static void RequireEqualDimensions(NDArray a)
+        private static void RequireEqualDimensions(NDArray a)
         {
             var shape = a.Shape.dimensions;
             for (int d = 1; d < shape.Length; d++)
@@ -438,7 +438,7 @@ namespace NumSharp
         ///     same-width byte copy with no cast. Returns <c>false</c> — leaving the destination
         ///     untouched — when the kernel is unavailable, so callers fall back to <c>SetData</c>.
         /// </remarks>
-        internal static unsafe bool TryDiagonalScatter(
+        private static unsafe bool TryDiagonalScatter(
             NDArray dest, long destOffsetElems, long destStrideElems,
             NDArray src, long srcOffsetElems, long srcStrideElems, long count)
         {
@@ -942,12 +942,13 @@ namespace NumSharp
 
             if (!anyStrong)
             {
-                // All literals — NEP50 defaults. An integer literal past int64 lifts the default
-                // to uint64 (NumPy: result_type(2**63) and result_type(2**64-1) are both uint64).
+                // All literals — NEP50 defaults. An integer literal past int64 is uint64 alone and an int like any other
+                // beside a second entry (NumPy: result_type(2**64-1) is uint64, result_type(5, 2**64-1) int64, and then
+                // np.r_[5, 2**64-1] cannot pack it: OverflowError).
                 return weak switch
                 {
                     ConcatWeakKind.Bool => NPTypeCode.Boolean,
-                    ConcatWeakKind.Int => anyBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
+                    ConcatWeakKind.Int => anyBeyondInt64 && objs.Count == 1 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
                     ConcatWeakKind.Float => NPTypeCode.Double,
                     _ => NPTypeCode.Complex
                 };

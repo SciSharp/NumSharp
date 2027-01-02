@@ -49,6 +49,10 @@ namespace NumSharp
 
         private readonly NDArray _arr;
 
+        /// <summary>Read and update the live flags of <paramref name="arr"/> through this wrapper. A program outside the library reads
+        ///     <see cref="NDArray.flags"/>.</summary>
+        /// <param name="arr">The array. The wrapper keeps no copy of its flags, so a change made elsewhere shows here.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="arr"/> is null.</exception>
         internal NDArrayFlags(NDArray arr)
         {
             _arr = arr ?? throw new ArgumentNullException(nameof(arr));

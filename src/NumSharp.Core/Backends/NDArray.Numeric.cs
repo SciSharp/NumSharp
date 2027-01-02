@@ -103,7 +103,7 @@ namespace NumSharp
         ///     A 0-d array is not one: it stores one element through the scalar rule
         ///     (<see cref="UnmanagedStorage.TryCopytoUnsafeScalarElement"/>), which a text 0-d array reaches too (parsed once).
         /// </remarks>
-        internal static bool IsBroadcastFillValue(object fill_value)
+        private static bool IsBroadcastFillValue(object fill_value)
             => fill_value is NDArray nd ? nd.ndim > 0 : fill_value is Array && fill_value is not byte[];
 
         /// <summary>
@@ -127,7 +127,7 @@ namespace NumSharp
         ///     ≥ 1 (<c>np.full_like(f3, [1, 2, 3])</c> is <c>[1., 2., 3.]</c> in NumPy). Text results keep their own fill
         ///     routes, which broadcast the same way. The allocation is disposed when the copy throws.
         /// </remarks>
-        internal static NDArray FullFromArrayFill(Shape shape, object fill_value, DType resultDescr)
+        private static NDArray FullFromArrayFill(Shape shape, object fill_value, DType resultDescr)
         {
             // asarray(fill_value): an NDArray as it is, a C# array converted (np.asanyarray's dtype discovery).
             NDArray converted = fill_value is NDArray ? null : asanyarray(fill_value, null, 'K');
@@ -220,18 +220,9 @@ namespace NumSharp
             if (Backends.Strings.NDStringStorage.IsString(resultDescr))
                 return Backends.Strings.NDStringArrays.Full(shape, fill_value, resultDescr);
 
-            // Allocates from shape.size directly (not via UnmanagedStorage.Allocate), so the
-            // dimension guard has to be explicit here — see np.full.
-            AllocationGuard.CheckDimensions(shape.dimensions, typeCode);
-
-            // NumPy's `res = empty_like(...); copyto(res, fill_value, casting='unsafe')`: a Python int is range-checked in
-            // the result's dtype (np.full_like(int8_array, 1000) raises), a Python float / complex cast unsafely, and None
-            // (a null) is NaN / nan+nanj / False, or int(None)'s TypeError when there is an element to write. The result is
-            // labelled with a lane-sharing C-type class when that is the dtype (a's np.longdouble, or a requested np.intc),
-            // as NumPy's empty_like keeps the descriptor.
-            return WithLaneSharingDescr(
-                new NDArray(new UnmanagedStorage(ArraySlice.Allocate(typeCode, shape.size, UnmanagedStorage.FullFillElement(fill_value, typeCode, shape.size)), shape)),
-                resultDescr);
+            // FullCore checks the dimensions and converts the scalar once. Its fresh layout keeps a
+            // dense KEEPORDER permutation and zeroes every stride of an empty result, like empty_like.
+            return WithLaneSharingDescr(UnmanagedStorage.FullCore(shape, fill_value, typeCode), resultDescr);
         }
 
         /// <summary>
@@ -281,7 +272,7 @@ namespace NumSharp
         /// <param name="dtype">The requested dtype, or null.</param>
         /// <returns><paramref name="fresh"/> itself.</returns>
         /// <remarks>Footgun: never pass an array other code holds a view of — relabelling its storage changes their dtype too.</remarks>
-        internal static NDArray WithLaneSharingDescr(NDArray fresh, DType dtype)
+        private static NDArray WithLaneSharingDescr(NDArray fresh, DType dtype)
         {
             fresh.Storage.AdoptLaneSharingDescr(dtype);
             return fresh;
@@ -618,6 +609,17 @@ namespace NumSharp
                         // `idx = arange(dim, dtype=dtype)`: NumPy's arange refuses a class without a fill function before
                         // it computes a length, and bool past two elements - so an empty grid still raises, in axis order.
                         using var idx = UnmanagedStorage.ArangeObj(0, dimensions[i], 1, descr);
+                        if (ndim == 2 && res.size >= 512 && descr.Meta.TypeCode != NPTypeCode.String &&
+                            idx.typecode == res.typecode && DirectILKernelGenerator.Enabled)
+                        {
+                            // Keep arange's dtype-specific generation and errors, and
+                            // materialize its broadcast directly into the fresh slab.
+                            int bytes = res.dtypesize;
+                            MatrixCopy.Copy((byte*)idx.Address + idx.Shape.offset * bytes, i == 0 ? 1 : 0, i == 1 ? 1 : 0,
+                                (byte*)res.Address + i * (res.size / 2) * bytes, dimensions[1], dimensions[0], dimensions[1], idx.typecode);
+                            GC.KeepAlive(idx);
+                            continue;
+                        }
                         var axisShape = new long[ndim];
                         for (int k = 0; k < ndim; k++)
                             axisShape[k] = k == i ? dimensions[i] : 1;
@@ -694,6 +696,25 @@ namespace NumSharp
             // An empty grid has nothing to write.
             if (prod == 0)
                 return;
+
+            // In a two-dimensional grid the first coordinate is a
+            // constant row and the last one repeats the same arange.
+            // Keep the source row cache-resident when filling the rest.
+            if (ndim == 2 && dimensions[1] >= 32 && dimensions[1] <= int.MaxValue &&
+                DirectILKernelGenerator.Enabled)
+            {
+                int width = (int)dimensions[1];
+                long* rows = (long*)res.Storage.Address;
+                long* cols = rows + prod;
+                for (int i = 0; i < width; i++) cols[i] = i;
+                long bytes = (long)width * sizeof(long);
+                for (long row = 0; row < dimensions[0]; row++)
+                {
+                    new Span<long>(rows + row * width, width).Fill(row);
+                    if (row != 0) Buffer.MemoryCopy(cols, cols + row * width, bytes, bytes);
+                }
+                return;
+            }
 
             // dimStrides[ndim-1] = 1; dimStrides[d] = dimStrides[d+1] * dims[d+1].
             Span<long> dimStrides = stackalloc long[ndim];

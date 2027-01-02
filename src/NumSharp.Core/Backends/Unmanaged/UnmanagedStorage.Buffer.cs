@@ -28,7 +28,7 @@ namespace NumSharp.Backends
         ///     buffer is", which a stride-0 axis does not change), and <c>flags.aligned</c> reads the memory's real
         ///     alignment (<see cref="IsDataAligned"/>). One storage is built, not a chain of reinterpreting aliases.
         /// </remarks>
-        internal static UnmanagedStorage OverBuffer(IArraySlice slice, Shape layout, UnmanagedStorage baseStorage)
+        private static UnmanagedStorage OverBuffer(IArraySlice slice, Shape layout, UnmanagedStorage baseStorage)
         {
             var r = new UnmanagedStorage();
             r._shape = layout;
@@ -291,7 +291,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="dtype">The requested descriptor (null is the default float64).</param>
         /// <exception cref="ValueError">NumPy's <c>cannot create an OBJECT array from memory buffer</c>.</exception>
-        internal static void ThrowIfReferenceDType(DType dtype)
+        private static void ThrowIfReferenceDType(DType dtype)
         {
             if (dtype is not null && dtype.Meta.HasReferences)
                 throw new ValueError("cannot create an OBJECT array from memory buffer");

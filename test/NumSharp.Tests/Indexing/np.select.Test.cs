@@ -91,6 +91,34 @@ public class SelectTests
         r.ToArray<long>().Should().Equal(10, 10, 10, 99, 99, 99);
     }
 
+    /// <summary>
+    ///     Python ints among themselves are int64 whatever their size, and one past int64 wraps:
+    ///     <c>np.select([[True, False]], [5], 2**64 - 1)</c> is array([5, -1]). A choice and the default are always two
+    ///     operands, so the uint64 that <c>np.result_type(2**64 - 1)</c> gives for a lone one never applies (it was
+    ///     uint64 here).
+    /// </summary>
+    [TestMethod]
+    public void Select_WeakIntsPastInt64_AreInt64_AndWrap()
+    {
+        var c = np.array(new[] { true, false });
+        foreach (var (r, expected) in new[]
+                 {
+                     (np.select(new[] { c }, new object[] { 5 }, ulong.MaxValue), new long[] { 5, -1 }),
+                     (np.select(new[] { c }, new object[] { ulong.MaxValue }), new long[] { -1, 0 }),
+                     (np.select(new[] { c }, new object[] { 1UL << 63 }, ulong.MaxValue), new[] { long.MinValue, -1 }),
+                     (np.select(new[] { c }, new object[] { true }, ulong.MaxValue), new long[] { 1, -1 }),
+                 })
+        {
+            r.GetTypeCode.Should().Be(NPTypeCode.Int64);
+            r.ToArray<long>().Should().Equal(expected);
+        }
+
+        // np.select([[True, False]], [2**64 - 1], 1.5): array([1.84467441e+19, 1.50000000e+00])
+        np.select(new[] { c }, new object[] { ulong.MaxValue }, 1.5).ToArray<double>().Should().Equal(18446744073709551615.0, 1.5);
+        // np.select([[True, False]], [np.array([1, 2], 'u8')], 2**64 - 1): uint64
+        np.select(new[] { c }, new object[] { np.array(new ulong[] { 1, 2 }) }, ulong.MaxValue).ToArray<ulong>().Should().Equal(1UL, ulong.MaxValue);
+    }
+
     [TestMethod]
     public void Select_WeakIntDefault_AdoptsStrongDtype_AndWraps()
     {

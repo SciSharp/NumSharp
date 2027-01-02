@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace NumSharp.Utilities
 {
@@ -692,10 +693,19 @@ namespace NumSharp.Utilities
         /// overloads reach it through an AVX2 gather, which needs a raw <c>float*</c>, and pinning it
         /// once at startup is what lets them cache that pointer instead of re-pinning per call.</para>
         /// </summary>
-        internal static readonly float[] TanhLutF32 = ReinterpretToSingle(TanhLutF32Bits, pinned: true);
+        private static readonly float[] TanhLutF32 = ReinterpretToSingle(TanhLutF32Bits, pinned: true);
 
         /// <summary>The double view of <see cref="TanhLutF64Bits"/>.</summary>
         private static readonly double[] TanhLutF64 = ReinterpretToDouble(TanhLutF64Bits);
+
+        /// <summary><see cref="TanhLutF32"/> by columns: the first coefficient of all 32 intervals, then the second, up to the eighth,
+        /// which is the interval's centre. On a cache line, or every 512-bit register loaded from it would take two loads; and at one
+        /// address for as long as the process lives, because kernels hold it. Declared behind the rows it is made of: initializers run
+        /// in the order of the text, and in no known order across the files of the class.</summary>
+        private static readonly unsafe float* TanhColumnsF32 = TanhColumns(TanhLutF32, 32, 8);
+
+        /// <summary><see cref="TanhLutF64"/> by columns: 18 of them, of 16 intervals each.</summary>
+        private static readonly unsafe double* TanhColumnsF64 = TanhColumns(TanhLutF64, 16, 18);
 
         private static float[] ReinterpretToSingle(uint[] bits, bool pinned = false)
         {
@@ -759,34 +769,45 @@ namespace NumSharp.Utilities
         /// <para><b>Verified exhaustively:</b> all 2^32 float32 bit patterns agree with NumPy 2.4.2,
         /// through both this entry point and the SIMD kernel.</para>
         /// </summary>
+        /// <param name="x">The operand.</param>
+        /// <returns>Its hyperbolic tangent, NumPy's bits.</returns>
+        /// <remarks>
+        /// What this costs shows where each element waits for the one before it (<c>NDExpr.Scan(np.tanh(a * NDExpr.Prev + b * x))</c>), and
+        /// there it is the latency: 16 ns a step on a Cascade Lake, of which the six dependent multiply-adds are eight. So one unsigned
+        /// compare finds the 32 subintervals, where NumPy's max and min would wait for one another and are proven to say the same; what lies
+        /// outside takes a branch, which the processor foresees. And the sign stays in the vector register: a trip through a general one
+        /// and back takes as long as two of the multiply-adds.
+        /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        public static float Tanh(float x)
+        public static float Tanh(float x) => TanhScalar(x, HasHardwareFma);
+
+        // The arithmetic is selectable so the software path can be checked on FMA hosts too.
+        [MethodImpl(OptimizeAndInline)]
+        internal static float TanhScalar(float x, bool useFma)
         {
-            uint bits = BitConverter.SingleToUInt32Bits(x);
-            int ndnan = (int)(bits & TanhNdNanMaskF32);
+            uint ndnan = BitConverter.SingleToUInt32Bits(x) & TanhNdNanMaskF32;
+            uint index = ndnan - TanhIndexBiasF32;
+            if (index > TanhIndexClampF32)
+            {
+                // NaN and inf both have an all-ones exponent, so they land here too and never reach the
+                // polynomial — which is what lets the cold helper own every special case.
+                if (ndnan > TanhSaturatedF32)
+                    return TanhSaturated(x, BitConverter.SingleToUInt32Bits(x));
+                index = ndnan < TanhIndexBiasF32 ? 0u : TanhIndexClampF32;
+            }
 
-            // NaN and inf both have an all-ones exponent, so they land here too and never reach the
-            // polynomial — which is what lets the cold helper own every special case.
-            if (ndnan > TanhSaturatedF32)
-                return TanhSaturated(x, bits);
-
-            int index = ndnan - TanhIndexBiasF32;
-            index = Math.Max(index, 0);
-            index = Math.Min(index, TanhIndexClampF32);
-            int offset = (int)((uint)index >> 21) * 8;
-
-            ref float c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(TanhLutF32), offset);
+            // The subinterval is index >> 21, and it has 8 coefficients of 4 bytes.
+            ref float c = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(TanhLutF32), (nint)(index >> 16));
             float y = MathF.Abs(x) - Unsafe.Add(ref c, 7);              // |x| - b
-            float r = MathF.FusedMultiplyAdd(c, y, Unsafe.Add(ref c, 1));           // c6·y + c5
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 2));                 // ·y + c4
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 3));                 // ·y + c3
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 4));                 // ·y + c2
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 5));                 // ·y + c1
-            r = MathF.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 6));                 // ·y + c0
+            float r = TanhMulAdd(c, y, Unsafe.Add(ref c, 1), useFma);     // c6·y + c5
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 2), useFma);           // ·y + c4
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 3), useFma);           // ·y + c3
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 4), useFma);           // ·y + c2
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 5), useFma);           // ·y + c1
+            r = TanhMulAdd(r, y, Unsafe.Add(ref c, 6), useFma);           // ·y + c0
 
             // tanh(|x|) is non-negative, so re-applying the sign is an OR, exactly as NumPy does it.
-            return BitConverter.UInt32BitsToSingle(
-                BitConverter.SingleToUInt32Bits(r) | (bits & 0x80000000u));
+            return (Vector128.CreateScalarUnsafe(r) | (Vector128.CreateScalarUnsafe(x) & Vector128.CreateScalarUnsafe(-0.0f))).ToScalar();
         }
 
         /// <summary>
@@ -826,7 +847,11 @@ namespace NumSharp.Utilities
         /// analogue.</para>
         /// </summary>
         [MethodImpl(OptimizeAndInline)]
-        public static double Tanh(double x)
+        public static double Tanh(double x) => TanhScalar(x, HasHardwareFma);
+
+        // The arithmetic is selectable so the software path can be checked on FMA hosts too.
+        [MethodImpl(OptimizeAndInline)]
+        internal static double TanhScalar(double x, bool useFma)
         {
             ulong bits = BitConverter.DoubleToUInt64Bits(x);
             long ndnan = (long)(bits & TanhNdNanMaskF64);
@@ -841,6 +866,14 @@ namespace NumSharp.Utilities
 
             ref double c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(TanhLutF64), offset);
             double y = Math.Abs(x) - c;                                 // |x| - b
+            double r = useFma ? TanhFused(ref c, y) : TanhSoftware(ref c, y, index >> 19);
+            return BitConverter.UInt64BitsToDouble(
+                BitConverter.DoubleToUInt64Bits(r) | (bits & 0x8000000000000000UL));
+        }
+
+        [MethodImpl(OptimizeAndInline)]
+        private static double TanhFused(ref double c, double y)
+        {
             double r = Math.FusedMultiplyAdd(Unsafe.Add(ref c, 17), y, Unsafe.Add(ref c, 16));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 15));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 14));
@@ -857,9 +890,7 @@ namespace NumSharp.Utilities
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 3));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 2));
             r = Math.FusedMultiplyAdd(r, y, Unsafe.Add(ref c, 1));
-
-            return BitConverter.UInt64BitsToDouble(
-                BitConverter.DoubleToUInt64Bits(r) | (bits & 0x8000000000000000UL));
+            return r;
         }
 
         /// <summary>The saturated end of <see cref="Tanh(double)"/>. See

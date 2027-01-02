@@ -74,7 +74,7 @@ namespace NumSharp.Backends.Kernels
         ///     The comparison cache keeps one delegate per key, so each lambda is built once. The "greater" operators
         ///     pass the operands in exchanged order (see the file header).
         /// </remarks>
-        internal static unsafe ComparisonKernel TryGetComplexComparisonKernel(ComparisonOp op, ExecutionPath path)
+        private static unsafe ComparisonKernel TryGetComplexComparisonKernel(ComparisonOp op, ExecutionPath path)
         {
             bool lValue, rValue;
             switch (path)
@@ -118,7 +118,7 @@ namespace NumSharp.Backends.Kernels
         ///     compare decides. So <c>(1, nan) &lt; (2, 0)</c> is False although 1 &lt; 2.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool ComplexCompareScalarRule(double ar, double ai, double br, double bi, ComparisonOp op)
+        private static bool ComplexCompareScalarRule(double ar, double ai, double br, double bi, ComparisonOp op)
         {
             switch (op)
             {

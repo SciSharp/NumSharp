@@ -45,6 +45,8 @@ namespace NumSharp
                 return WithLaneSharingDescr(new NDArray(new UnmanagedStorage(fcopy.Array, Shape.Vector(size))) { TensorEngine = TensorEngine }, dtype);
             }
 
+            if (size == 0)
+                return new NDArray(dtype, Shape.Vector(0)) { TensorEngine = TensorEngine };
             return WithLaneSharingDescr(new NDArray(new UnmanagedStorage(Storage.CloneData(), Shape.Vector(size))) { TensorEngine = TensorEngine }, dtype);
         }
 

@@ -47,8 +47,10 @@ namespace NumSharp.Backends.Iteration
             {
                 Complex* cSrc = (Complex*)src;
                 Complex* cDst = (Complex*)dst;
-                Complex running = Complex.One;
-                for (long i = 0; i < length; i++)
+                if (length == 0) return;
+                Complex running = cSrc[0];
+                cDst[0] = running;
+                for (long i = 1; i < length; i++)
                 {
                     running = NumSharp.Backends.Kernels.ILKernelGenerator.PolyLoopScalarComplexMultiply(running, cSrc[i * srcStride]);
                     cDst[i * dstStride] = running;

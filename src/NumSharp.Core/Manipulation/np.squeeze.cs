@@ -62,7 +62,7 @@ namespace NumSharp
             // a.view(), a fresh view object over the same memory and engine, so disposing the result never disposes the
             // input (D15; the view-flags oracle carves the identity difference).
             if (keep == dims.Length)
-                return a.view();
+                return SqueezeIdentity(a);
 
             return SqueezeView(a, keep, onlyAxis: -1);
         }
@@ -134,7 +134,7 @@ namespace NumSharp
 
             // Nothing selected: NumPy returns the array itself; a.view() is a fresh view object (see squeeze, D15).
             if (removed == 0)
-                return a.view();
+                return SqueezeIdentity(a);
 
             return SqueezeSelectedView(a, selected, ndim - removed);
         }
@@ -162,7 +162,7 @@ namespace NumSharp
             // axis. NumPy then returns the array itself; NumSharp returns a.view(), a fresh view object (as squeeze(NDArray)
             // does for an array with nothing to remove), so disposing the result never disposes the input.
             if (a.ndim == 0 && (axis == 0 || axis == -1))
-                return a.view();
+                return SqueezeIdentity(a);
 
             // normalize_axis_index on the axis as given. The wrap-then-test loop this replaces never ended for a negative
             // axis of a 0-d input, and wrapped -ndim - 1 to the last axis.
@@ -173,6 +173,15 @@ namespace NumSharp
 
             // Stride-dropping VIEW (see squeeze(NDArray)) removing ONLY the named axis.
             return SqueezeView(a, a.ndim - 1, onlyAxis: axis);
+        }
+
+        // NumPy preserves the scalar/array distinction when no axes go away.
+        // Retain write protection on a borrowed view, including a read-only array.
+        private static NDArray SqueezeIdentity(NDArray a)
+        {
+            var view = a.view();
+            return a.ndim == 0 && (a.IsExplicitZeroDimArray || a.Shape.IsWriteable)
+                ? view.MarkExplicitZeroDimArray() : view;
         }
 
         /// <summary>
@@ -190,7 +199,7 @@ namespace NumSharp
             if (keep == 0)
             {
                 var scalar = new Shape(Array.Empty<long>(), Array.Empty<long>(), a.Shape.offset, a.Shape.BufferSize);
-                return new NDArray(a.Storage.Alias(scalar));
+                return new NDArray(a.Storage.Alias(scalar)).MarkExplicitZeroDimArray();
             }
 
             var newDims = new long[keep];
@@ -229,7 +238,7 @@ namespace NumSharp
             if (keep == 0)
             {
                 var scalar = new Shape(Array.Empty<long>(), Array.Empty<long>(), a.Shape.offset, a.Shape.BufferSize);
-                return new NDArray(a.Storage.Alias(scalar));
+                return new NDArray(a.Storage.Alias(scalar)).MarkExplicitZeroDimArray();
             }
 
             var newDims = new long[keep];
@@ -256,7 +265,7 @@ namespace NumSharp
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.squeeze.html</remarks>
         /// <exception cref="IncorrectShapeException">If axis is not None, and an axis being squeezed is not of length 1</exception>
         [MethodImpl(Inline)]
-        internal static NDArray squeeze_fast(NDArray a, int axis)
+        private static NDArray squeeze_fast(NDArray a, int axis)
         {
             return a.reshape(squeeze_fast(a.Shape, axis));
         }
@@ -270,7 +279,7 @@ namespace NumSharp
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.squeeze.html</remarks>
         /// <exception cref="IncorrectShapeException">If axis is not None, and an axis being squeezed is not of length 1</exception>
         [MethodImpl(Inline)]
-        internal static Shape squeeze_fast(Shape a, int axis)
+        private static Shape squeeze_fast(Shape a, int axis)
         {
             var r = a.dimensions.RemoveAt(axis);
             // NumPy squeeze(axis) removes ONLY the named axis. Only collapse to 0-D when that was the

@@ -27,7 +27,7 @@ namespace NumSharp
         //   * values dtype is preserved; indices/inverse_indices/counts are int64 (NumPy intp).
         //   * inverse_indices is reshaped to the ORIGINAL input shape (NumPy 2.0 change), so the
         //     input can be reconstructed with np.take(values, inverse_indices). A 0-d input's
-        //     inverse is a 0-d () scalar — see DefaultEngine.ReshapeInverseToInput (Default.Unique.cs).
+        //     inverse is a 0-d () scalar — see DefaultEngine.ReshapeFlatInverseToInput (Default.Unique.cs).
         //
         //  ONE deliberate divergence, unique_values only ([Misaligned]): for INTEGER and COMPLEX
         //  dtypes NumPy's sorted=False path dedups through a std::unordered_set (unique.cpp) and
@@ -278,10 +278,8 @@ namespace NumSharp
         ///     that is neither a string nor NaN-like) with another entry: NumPy's <c>Cannot compare null that is not a
         ///     nan-like value</c>.</exception>
         /// <exception cref="MemoryError">A corrupt <c>StringDType</c> cell (NumPy's <c>MemoryError</c> text).</exception>
-        // NDScoped: internals reclaimed; the weaver yields the values and the (possibly reshaped)
-        // inverse — the two UniqueInverseResult fields. The engine member owns a scope too: its
-        // DefaultEngine.ReshapeInverseToInput returns a view of the flat inverse, which that scope
-        // reclaims, the buffer kept alive by the returned view's ARC reference.
+        // The engine hands back the reshaped inverse. Its own ARC reference keeps the buffer
+        // alive after ReshapeFlatInverseToInput releases the flat wrapper.
         [NDScoped]
         public static UniqueInverseResult unique_inverse(NDArray x)
         {

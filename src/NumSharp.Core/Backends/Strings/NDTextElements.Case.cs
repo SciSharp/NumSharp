@@ -62,7 +62,7 @@ namespace NumSharp.Backends.Strings
         internal const int TitleMap = 4;
 
         /// <summary><see cref="CaseState.Status"/>: a <c>U</c> unit past U+10FFFF (CPython's SystemError).</summary>
-        internal const long CaseStatusInvalidMaxChar = 1;
+        private const long CaseStatusInvalidMaxChar = 1;
 
         /// <summary>CPython's SystemError text for a <c>str</c> holding a unit past U+10FFFF.</summary>
         internal const string InvalidMaxCharText = "invalid maximum character passed to PyUnicode_New";

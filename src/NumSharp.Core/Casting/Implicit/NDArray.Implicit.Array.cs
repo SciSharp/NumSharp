@@ -52,8 +52,25 @@ namespace NumSharp
             return UnmanagedStorage.FromManagedArray(array);
         }
 
+        /// <summary>
+        ///     The array's elements as a C# array of its own dtype, in the RECTANGULAR shape of its rank (a 2-D float64
+        ///     array is a <c>double[,]</c>, a 0-d or 1-D array a <c>T[]</c>) - the conversion C# falls back to for a cast to
+        ///     an array type with no operator of its own (a rank-7 cast, an unconstrained generic <c>(T[])nd</c>), which then
+        ///     downcasts its result.
+        /// </summary>
+        /// <param name="nd">The array.</param>
+        /// <returns>A fresh rectangular copy of the elements.</returns>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
+        /// <exception cref="NotSupportedException">A storage with no managed form (an unallocated storage of a foreign CLR
+        ///     type).</exception>
+        /// <exception cref="NullReferenceException"><paramref name="nd"/> is null (NumSharp's long-standing behavior for this
+        ///     operator).</exception>
         public static explicit operator Array(NDArray nd)
         {
+            // A disposed array's buffer may already belong to another array; null keeps its old behavior.
+            if (nd is not null)
+                ThrowIfDisposedForCast(nd);
             return UnmanagedStorage.ToManagedArray(nd);
         }
 

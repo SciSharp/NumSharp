@@ -8185,7 +8185,7 @@ static class Snapshot
             "sum_ax0" => NDExpr.Sum(leaf, 0),
             "ptp" => NDExpr.Ptp(leaf),
             "ptp_ax0" => NDExpr.Ptp(leaf, 0),
-            "ptp_kd" => NDExpr.Ptp(leaf, true),
+            "ptp_kd" => NDExpr.Ptp(leaf, keepdims: true),
             "ptp(arr*2)" => NDExpr.Ptp(twice),
             "nanmin" => NDExpr.NanMin(leaf),
             "nanmin_ax0" => NDExpr.NanMin(leaf, 0),

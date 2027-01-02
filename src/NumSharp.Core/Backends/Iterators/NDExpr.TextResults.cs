@@ -26,49 +26,52 @@ using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends.Iteration
 {
-    /// <summary>
-    ///     E3: a binary ufunc with a text operand, through the engine's ufunc entry
-    ///     (<see cref="DefaultEngine.ExecuteBinaryOp"/>, whose string guard is the one every np.* binary ufunc runs first):
-    ///     np.add concatenates two strings of one class (<c>S+S → S(wa+wb)</c>, <c>U+U → U(wa+wb)</c>, a StringDType or a
-    ///     StringDType with U / a Python str → StringDType), np.multiply repeats a StringDType string by an integer (an
-    ///     <c>S</c> / <c>U</c> repeat needs <c>out=</c>, NumPy's own rule), and every other pair or ufunc raises NumPy's
-    ///     no-loop error.
-    /// </summary>
-    internal sealed class NDExprBinaryStage : NDExprTextStage
+    public sealed partial class BinaryNode
     {
-        /// <summary>The ufunc.</summary>
-        internal readonly BinaryOp Op;
-
-        /// <summary>Creates a binary stage.</summary>
-        /// <param name="op">The ufunc.</param>
-        /// <param name="left">The first operand.</param>
-        /// <param name="right">The second operand.</param>
-        internal NDExprBinaryStage(BinaryOp op, NDExprStageOperand left, NDExprStageOperand right)
-            : base(DefaultEngine.UfuncName(op), NPTypeCode.String, left, right)
+        /// <summary>
+        ///     E3: a binary ufunc with a text operand, through the engine's ufunc entry
+        ///     (<see cref="DefaultEngine.ExecuteBinaryOp"/>, whose string guard is the one every np.* binary ufunc runs first):
+        ///     np.add concatenates two strings of one class (<c>S+S → S(wa+wb)</c>, <c>U+U → U(wa+wb)</c>, a StringDType or a
+        ///     StringDType with U / a Python str → StringDType), np.multiply repeats a StringDType string by an integer (an
+        ///     <c>S</c> / <c>U</c> repeat needs <c>out=</c>, NumPy's own rule), and every other pair or ufunc raises NumPy's
+        ///     no-loop error.
+        /// </summary>
+        private sealed class NDExprBinaryStage : NDExprTextStage
         {
-            Op = op;
+            /// <summary>The ufunc.</summary>
+            private readonly BinaryOp Op;
+
+            /// <summary>Creates a binary stage.</summary>
+            /// <param name="op">The ufunc.</param>
+            /// <param name="left">The first operand.</param>
+            /// <param name="right">The second operand.</param>
+            public NDExprBinaryStage(BinaryOp op, NDExprStageOperand left, NDExprStageOperand right)
+                : base(DefaultEngine.UfuncName(op), NPTypeCode.String, left, right)
+            {
+                Op = op;
+            }
+
+            /// <inheritdoc/>
+            internal override bool TakesOutAndWhere => true;
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">NumPy has no loop for the operands (S with U, text with a number, any ufunc but add /
+            ///     multiply), or an <c>S</c> / <c>U</c> repeat without <c>out=</c> ("The 'out' kwarg is necessary when using the
+            ///     string multiply ufunc directly"), or a concatenation wider than 2^31 - 1 bytes: NumPy's texts.</exception>
+            /// <exception cref="OverflowError">A StringDType repeat by a negative count or one past 2^63 - 1 characters
+            ///     (NumPy's "Overflow encountered in string multiply").</exception>
+            /// <exception cref="ValueError">A StringDType NA the ufunc's rule refuses (<c>Cannot add null that is not a nan-like
+            ///     value</c>), or two StringDType operands with incompatible NA objects.</exception>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.ExecuteBinaryOp(args[0], args[1], Op);
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">The loop's text result cannot be cast into <paramref name="out"/> under
+            ///     same_kind (NumPy's ufunc output-cast text).</exception>
+            /// <exception cref="ArgumentException">The operands do not broadcast into <paramref name="out"/>.</exception>
+            internal override NDArray ExecuteInto(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
+                => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where);
         }
-
-        /// <inheritdoc/>
-        internal override bool TakesOutAndWhere => true;
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">NumPy has no loop for the operands (S with U, text with a number, any ufunc but add /
-        ///     multiply), or an <c>S</c> / <c>U</c> repeat without <c>out=</c> ("The 'out' kwarg is necessary when using the
-        ///     string multiply ufunc directly"), or a concatenation wider than 2^31 - 1 bytes: NumPy's texts.</exception>
-        /// <exception cref="OverflowError">A StringDType repeat by a negative count or one past 2^63 - 1 characters
-        ///     (NumPy's "Overflow encountered in string multiply").</exception>
-        /// <exception cref="ValueError">A StringDType NA the ufunc's rule refuses (<c>Cannot add null that is not a nan-like
-        ///     value</c>), or two StringDType operands with incompatible NA objects.</exception>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.ExecuteBinaryOp(args[0], args[1], Op);
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">The loop's text result cannot be cast into <paramref name="out"/> under
-        ///     same_kind (NumPy's ufunc output-cast text).</exception>
-        /// <exception cref="ArgumentException">The operands do not broadcast into <paramref name="out"/>.</exception>
-        internal override NDArray ExecuteInto(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
-            => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where);
     }
 
     /// <summary>
@@ -80,7 +83,7 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprMinMaxStage : NDExprTextStage
     {
         /// <summary>True for np.minimum, false for np.maximum.</summary>
-        internal readonly bool IsMin;
+        private readonly bool IsMin;
 
         /// <summary>Creates a maximum / minimum stage.</summary>
         /// <param name="isMin">True for np.minimum.</param>
@@ -112,26 +115,29 @@ namespace NumSharp.Backends.Iteration
             => engine.ExecuteBinaryOp(args[0], args[1], IsMin ? BinaryOp.Minimum : BinaryOp.Maximum, @out, where);
     }
 
-    /// <summary>
-    ///     E3: a two-sided <c>np.clip(x, lo, hi)</c> with a text operand, through the engine's clip
-    ///     (<see cref="TensorEngine.ClipNDArray"/>): NumPy's clip ufunc has no text loop for any class, so this is NumPy's
-    ///     refusal naming all three operands.
-    /// </summary>
-    internal sealed class NDExprClipStage : NDExprTextStage
+    public sealed partial class ClipNode
     {
-        /// <summary>Creates a clip stage.</summary>
-        /// <param name="x">The values.</param>
-        /// <param name="lo">The lower bound.</param>
-        /// <param name="hi">The upper bound.</param>
-        internal NDExprClipStage(NDExprStageOperand x, NDExprStageOperand lo, NDExprStageOperand hi)
-            : base("clip", NPTypeCode.String, x, lo, hi)
+        /// <summary>
+        ///     E3: a two-sided <c>np.clip(x, lo, hi)</c> with a text operand, through the engine's clip
+        ///     (<see cref="TensorEngine.ClipNDArray"/>): NumPy's clip ufunc has no text loop for any class, so this is NumPy's
+        ///     refusal naming all three operands.
+        /// </summary>
+        private sealed class NDExprClipStage : NDExprTextStage
         {
-        }
+            /// <summary>Creates a clip stage.</summary>
+            /// <param name="x">The values.</param>
+            /// <param name="lo">The lower bound.</param>
+            /// <param name="hi">The upper bound.</param>
+            public NDExprClipStage(NDExprStageOperand x, NDExprStageOperand lo, NDExprStageOperand hi)
+                : base("clip", NPTypeCode.String, x, lo, hi)
+            {
+            }
 
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">Always for a text operand: <c>ufunc 'clip' did not contain a loop with signature
-        ///     matching types (...)</c>, NumPy's text.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.ClipNDArray(args[0], args[1], args[2]);
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">Always for a text operand: <c>ufunc 'clip' did not contain a loop with signature
+            ///     matching types (...)</c>, NumPy's text.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.ClipNDArray(args[0], args[1], args[2]);
+        }
     }
 
     /// <summary>
@@ -144,7 +150,7 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprUnaryStage : NDExprTextStage
     {
         /// <summary>The operation.</summary>
-        internal readonly UnaryOp Op;
+        private readonly UnaryOp Op;
 
         /// <summary>Creates a unary stage.</summary>
         /// <param name="op">The operation (never IsNan).</param>
@@ -263,56 +269,62 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
-    /// <summary>
-    ///     E3: <c>np.round(x, decimals)</c> (a nonzero <c>decimals</c>) with a text operand, through the engine's round:
-    ///     NumPy's refusal from its first step (<c>np.multiply</c> / <c>np.divide</c> by <c>10**|decimals|</c> has no text
-    ///     loop).
-    /// </summary>
-    internal sealed class NDExprRoundStage : NDExprTextStage
+    public sealed partial class RoundNode
     {
-        /// <summary>The decimals.</summary>
-        internal readonly int Decimals;
-
-        /// <summary>Creates a round stage.</summary>
-        /// <param name="decimals">The decimals (nonzero: a zero is the unary round node).</param>
-        /// <param name="x">The operand.</param>
-        internal NDExprRoundStage(int decimals, NDExprStageOperand x) : base("round", NPTypeCode.String, x)
+        /// <summary>
+        ///     E3: <c>np.round(x, decimals)</c> (a nonzero <c>decimals</c>) with a text operand, through the engine's round:
+        ///     NumPy's refusal from its first step (<c>np.multiply</c> / <c>np.divide</c> by <c>10**|decimals|</c> has no text
+        ///     loop).
+        /// </summary>
+        private sealed class NDExprRoundStage : NDExprTextStage
         {
-            Decimals = decimals;
-        }
+            /// <summary>The decimals.</summary>
+            private readonly int Decimals;
 
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">Always for text: NumPy's no-loop text of the multiply / divide step.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.Round(args[0], Decimals);
+            /// <summary>Creates a round stage.</summary>
+            /// <param name="decimals">The decimals (nonzero: a zero is the unary round node).</param>
+            /// <param name="x">The operand.</param>
+            public NDExprRoundStage(int decimals, NDExprStageOperand x) : base("round", NPTypeCode.String, x)
+            {
+                Decimals = decimals;
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">Always for text: NumPy's no-loop text of the multiply / divide step.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.Round(args[0], Decimals);
+        }
+    }
+
+    public sealed partial class WhereNode
+    {
+        /// <summary>
+        ///     E3: <c>np.where(cond, a, b)</c> with a text branch, through the array object's <c>PyArray_Where</c>
+        ///     (<see cref="NDArray.where(NDArray, NDArray, NDArray)"/>): the branches' NEP 50 promotion first (U with S → U,
+        ///     U with int64 → <c>&lt;U21</c>, U with float64 → <c>&lt;U32</c>, U with StringDType → StringDType; a Python number
+        ///     beside fixed-width text, StringDType beside a number and S beside StringDType are NumPy's DTypePromotionError),
+        ///     then the broadcast, then the selection — a text condition read through its bool cast inside the call.
+        /// </summary>
+        private sealed class NDExprWhereStage : NDExprTextStage
+        {
+            /// <summary>Creates a where stage.</summary>
+            /// <param name="cond">The condition.</param>
+            /// <param name="a">The values where it holds.</param>
+            /// <param name="b">The values elsewhere.</param>
+            public NDExprWhereStage(NDExprStageOperand cond, NDExprStageOperand a, NDExprStageOperand b)
+                : base("where", NPTypeCode.String, cond, a, b)
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">The branches have no common dtype (NumPy's DTypePromotionError text), or two StringDType
+            ///     branches carry incompatible NA objects.</exception>
+            /// <exception cref="IncorrectShapeException">The three operands do not broadcast (NumPy's iterator text).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => NDArray.where(args[0], args[1], args[2]);
+        }
     }
 
     /// <summary>
-    ///     E3: <c>np.where(cond, a, b)</c> with a text branch, through the array object's <c>PyArray_Where</c>
-    ///     (<see cref="NDArray.where(NDArray, NDArray, NDArray)"/>): the branches' NEP 50 promotion first (U with S → U,
-    ///     U with int64 → <c>&lt;U21</c>, U with float64 → <c>&lt;U32</c>, U with StringDType → StringDType; a Python number
-    ///     beside fixed-width text, StringDType beside a number and S beside StringDType are NumPy's DTypePromotionError),
-    ///     then the broadcast, then the selection — a text condition read through its bool cast inside the call.
-    /// </summary>
-    internal sealed class NDExprWhereStage : NDExprTextStage
-    {
-        /// <summary>Creates a where stage.</summary>
-        /// <param name="cond">The condition.</param>
-        /// <param name="a">The values where it holds.</param>
-        /// <param name="b">The values elsewhere.</param>
-        internal NDExprWhereStage(NDExprStageOperand cond, NDExprStageOperand a, NDExprStageOperand b)
-            : base("where", NPTypeCode.String, cond, a, b)
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">The branches have no common dtype (NumPy's DTypePromotionError text), or two StringDType
-        ///     branches carry incompatible NA objects.</exception>
-        /// <exception cref="IncorrectShapeException">The three operands do not broadcast (NumPy's iterator text).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => NDArray.where(args[0], args[1], args[2]);
-    }
-
-    /// <summary>
-    ///     E3: a root reduction of text, through the engine's member for NumPy's function with the node's axis, keepdims and
+    ///     E3: a reduction of text, through the engine's member for NumPy's function with the node's axis, keepdims and
     ///     ddof: np.argmax / np.argmin over <c>S</c> / <c>U</c> / StringDType (int64 indices; a NaN-like NA ranks last), np.sum
     ///     / np.max / np.min over StringDType (a concatenation and a selection; NumPy refuses a flat one over several axes,
     ///     <c>reduction operation 'add' is not reorderable</c>), np.mean / np.nanmean (float64 NaN when a NaN-like NA makes
@@ -322,36 +334,33 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprReduceStage : NDExprTextStage
     {
         /// <summary>The reduction.</summary>
-        internal readonly NDExprReduceKind Kind;
+        private readonly NDExprReduceKind Kind;
 
-        /// <summary>The axis, or null for a flat reduction.</summary>
-        internal readonly int? Axis;
-
-        /// <summary>Whether the reduced axes are kept as length 1.</summary>
-        internal readonly bool Keepdims;
-
-        /// <summary>Var / Std's delta degrees of freedom.</summary>
-        internal readonly int Ddof;
+        /// <summary>The function's arguments; their expressions are the stage's own operands 1 to 3 (start value, mask,
+        ///     mean).</summary>
+        internal readonly NDExprReduceArguments Arguments;
 
         /// <summary>Creates a reduction stage.</summary>
-        /// <param name="kind">The reduction (never Any / All: those read the truth through a truth stage).</param>
-        /// <param name="axis">The axis, or null.</param>
-        /// <param name="keepdims">Whether the reduced axes stay as length 1.</param>
-        /// <param name="ddof">Var / Std's delta degrees of freedom.</param>
-        /// <param name="x">The reduced text.</param>
-        internal NDExprReduceStage(NDExprReduceKind kind, int? axis, bool keepdims, int ddof, NDExprStageOperand x)
-            : base(FunctionName(kind), ResultTypeOf(kind), x)
+        /// <param name="kind">The reduction (never Any / All of text: those read the truth through a truth stage).</param>
+        /// <param name="arguments">The function's arguments.</param>
+        /// <param name="numericResult">The result dtype when the reduced operand is numbers (an argument is the text), or null
+        ///     for a reduction of text.</param>
+        /// <param name="x">The reduced operand.</param>
+        /// <param name="initial">The start value, or an absent operand.</param>
+        /// <param name="where">The mask, or an absent operand.</param>
+        /// <param name="mean">The precomputed mean, or an absent operand.</param>
+        internal NDExprReduceStage(NDExprReduceKind kind, NDExprReduceArguments arguments, NPTypeCode? numericResult,
+            NDExprStageOperand x, NDExprStageOperand initial, NDExprStageOperand @where, NDExprStageOperand mean)
+            : base(FunctionName(kind), numericResult ?? ResultTypeOf(kind), x, initial, @where, mean)
         {
             Kind = kind;
-            Axis = axis;
-            Keepdims = keepdims;
-            Ddof = ddof;
+            Arguments = arguments;
         }
 
         /// <summary>NumPy's function of a reduction kind.</summary>
         /// <param name="kind">The kind.</param>
         /// <returns>The np.* name.</returns>
-        private static string FunctionName(NDExprReduceKind kind) => kind switch
+        internal static string FunctionName(NDExprReduceKind kind) => kind switch
         {
             NDExprReduceKind.Sum => "sum",
             NDExprReduceKind.Prod => "prod",
@@ -366,7 +375,7 @@ namespace NumSharp.Backends.Iteration
             NDExprReduceKind.NanMean => "nanmean",
             NDExprReduceKind.Var => "var",
             NDExprReduceKind.Std => "std",
-            _ => kind.ToString().ToLowerInvariant(),
+            _ => kind.ToString().ToLowerInvariant(),   // the others are written like their functions
         };
 
         /// <summary>
@@ -378,7 +387,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The result dtype.</returns>
         private static NPTypeCode ResultTypeOf(NDExprReduceKind kind) => kind switch
         {
-            NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin => NPTypeCode.Int64,
+            NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin or NDExprReduceKind.NanArgMax or NDExprReduceKind.NanArgMin => NPTypeCode.Int64,
             NDExprReduceKind.Mean or NDExprReduceKind.NanMean => NPTypeCode.Double,
             _ => NPTypeCode.String,
         };
@@ -387,13 +396,13 @@ namespace NumSharp.Backends.Iteration
         internal string ReduceUfunc => Kind switch
         {
             NDExprReduceKind.Sum or NDExprReduceKind.Mean or NDExprReduceKind.NanMean
-                or NDExprReduceKind.Var or NDExprReduceKind.Std => "add",
+                or NDExprReduceKind.Var or NDExprReduceKind.Std or NDExprReduceKind.NanVar or NDExprReduceKind.NanStd or NDExprReduceKind.Median or NDExprReduceKind.NanMedian => "add",
             NDExprReduceKind.Prod => "multiply",
             NDExprReduceKind.Min => "minimum",
             NDExprReduceKind.NanMin => "fmin",
             NDExprReduceKind.NanMax => "fmax",
-            NDExprReduceKind.ArgMax => "argmax",
-            NDExprReduceKind.ArgMin => "argmin",
+            NDExprReduceKind.ArgMax or NDExprReduceKind.NanArgMax => "argmax",
+            NDExprReduceKind.ArgMin or NDExprReduceKind.NanArgMin => "argmin",
             _ => "maximum",
         };
 
@@ -408,7 +417,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InvalidOperationException">Any / All reached here — a lowering bug (they read the truth).</exception>
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
         {
-            var reduced = Reduce(engine, args[0]);
+            var reduced = engine.ReduceStatement(Kind, false, false, Arguments, args[0], args[1], args[2], args[3], null);
             // A flat reduction's answer is NumPy's SCALAR (an np.int64, a Python str), which the engine's member models as a
             // READ-ONLY 0-d array; np.evaluate answers with a writeable array of its own, as its numeric reductions do.
             if (reduced.Shape.IsWriteable)
@@ -417,32 +426,6 @@ namespace NumSharp.Backends.Iteration
                 return reduced.copy('K');
         }
 
-        /// <summary>The engine member for the kind, with the node's axis, keepdims and ddof (see <see cref="Execute"/>).</summary>
-        /// <param name="engine">The engine.</param>
-        /// <param name="x">The reduced text.</param>
-        /// <returns>The member's answer (possibly a read-only 0-d stand-in for NumPy's scalar).</returns>
-        /// <exception cref="InvalidOperationException">Any / All reached here — a lowering bug.</exception>
-        private NDArray Reduce(DefaultEngine engine, NDArray x)
-        {
-            return Kind switch
-            {
-                NDExprReduceKind.Sum => engine.ReduceAdd(x, Axis, Keepdims),
-                NDExprReduceKind.Prod => engine.ReduceProduct(x, Axis, Keepdims),
-                NDExprReduceKind.Min => engine.ReduceAMin(x, Axis, Keepdims),
-                NDExprReduceKind.Max => engine.ReduceAMax(x, Axis, Keepdims),
-                NDExprReduceKind.Mean => engine.ReduceMean(x, Axis, Keepdims),
-                NDExprReduceKind.Ptp => engine.Ptp(x, Axis, null, Keepdims),
-                NDExprReduceKind.NanMin => engine.NanMin(x, Axis, Keepdims),
-                NDExprReduceKind.NanMax => engine.NanMax(x, Axis, Keepdims),
-                NDExprReduceKind.ArgMax => engine.ReduceArgMax(x, Axis, Keepdims),
-                NDExprReduceKind.ArgMin => engine.ReduceArgMin(x, Axis, Keepdims),
-                NDExprReduceKind.NanMean => engine.NanMean(x, Axis, null, Keepdims),
-                NDExprReduceKind.Var => engine.ReduceVar(x, Axis, Keepdims, Ddof),
-                NDExprReduceKind.Std => engine.ReduceStd(x, Axis, Keepdims, Ddof),
-                _ => throw new InvalidOperationException(
-                    $"np.evaluate's {Kind} of text reads the truth through a truth stage, not a reduction stage: a lowering bug."),
-            };
-        }
     }
 
     /// <summary>
@@ -452,8 +435,8 @@ namespace NumSharp.Backends.Iteration
     /// </summary>
     internal sealed class NDExprAverageStage : NDExprTextStage
     {
-        /// <summary>The axis, or null for the whole array.</summary>
-        internal readonly int? Axis;
+        /// <summary>The axis (or tuple) as given, or null for the whole array.</summary>
+        internal readonly NDAxis? Axis;
 
         /// <summary>Whether the reduced axes are kept as length 1.</summary>
         internal readonly bool Keepdims;
@@ -463,7 +446,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="keepdims">Whether the reduced axes stay as length 1.</param>
         /// <param name="values">The values.</param>
         /// <param name="weights">The weights.</param>
-        internal NDExprAverageStage(int? axis, bool keepdims, NDExprStageOperand values, NDExprStageOperand weights)
+        internal NDExprAverageStage(NDAxis? axis, bool keepdims, NDExprStageOperand values, NDExprStageOperand weights)
             : base("average", NPTypeCode.Double, values, weights)
         {
             Axis = axis;
@@ -475,6 +458,6 @@ namespace NumSharp.Backends.Iteration
         ///     texts).</exception>
         /// <exception cref="ArgumentException">The weights' shape does not fit the values (NumPy's texts).</exception>
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-            => engine.Average(args[0], Axis is int axis ? new[] { axis } : null, args[1], returned: false, keepdims: Keepdims).avg;
+            => engine.Average(args[0], Axis?.ToArray(), args[1], returned: false, keepdims: Keepdims).avg;
     }
 }

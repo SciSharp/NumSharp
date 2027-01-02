@@ -79,12 +79,13 @@ namespace NumSharp.Tests.Backends.Strings
             }
         }
 
-        /// <summary>NumSharp's <c>char</c> converts as NumPy's uint16 (its code unit as a number, the uint16 range check)
-        /// and <c>decimal</c> as a float64, both ways.</summary>
+        /// <summary>NumSharp's <c>char</c> converts as NumPy's uint16 (its code unit as a number, the uint16 range check);
+        /// <c>decimal</c> writes as a float64 and parses its text EXACTLY (float()'s grammar, no double in between: the
+        /// cases of <see cref="TextToDecimalExactTests"/>).</summary>
         [TestMethod]
         public void CharAndDecimal_ConvertAsTheirNumPyStandIns()
         {
-            // char is NumPy's uint16 (its code unit as a number); decimal writes and parses as a float64.
+            // char is NumPy's uint16 (its code unit as a number); decimal writes as a float64 and reads its text exactly.
             NDArray.AsStringArray(np.array(new[] { 'a', 'Z' }).astype("U")).Should().Equal("97", "90");
             np.array(new[] { "65", "7" }).astype(np.@char).ToArray<char>().Should().Equal('A', (char)7);
             Action charOverflow = () => np.array(new[] { "65536" }).astype(np.@char);

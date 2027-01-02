@@ -284,15 +284,13 @@ namespace NumSharp
         private unsafe T[] ToArrayConverted<T>() where T : unmanaged
         {
             var storage = Storage;
-            // A fixed-width string array is read as numbers the way astype reads it (NumPy's astype from text: each element
-            // parsed by T's int() / float() / complex(), the first failing element raising NumPy's text); the cast kernels
-            // below have no text lane, so the parsed array is read out instead. (A T with no NumSharp dtype keeps the
-            // general frame's own "not a NumSharp dtype" refusal.)
+            // A text array (str, bytes or StringDType) is read as numbers the way astype reads it (NumPy's astype from
+            // text: each element parsed by T's int() / float() / complex(), the first failing element raising NumPy's
+            // text). The cast kernels below have no text lane, so it is parsed straight into the result by the text cast
+            // itself (ToArrayParsed) - no astype temporary. (A T with no NumSharp dtype keeps the general frame's own
+            // "not a NumSharp dtype" refusal.)
             if (storage.TypeCode == NPTypeCode.String && InfoOf<T>.NPTypeCode != NPTypeCode.Empty)
-            {
-                using var numbers = astype(DType.From(InfoOf<T>.NPTypeCode), 'C');
-                return numbers.ToArray<T>();
-            }
+                return ToArrayParsed<T>();
             ref readonly Shape shape = ref storage.ShapeReference;
             long count = shape.size;
             NPTypeCode source = storage.TypeCode;
@@ -355,6 +353,58 @@ namespace NumSharp
 
             return ToArrayConvertedGeneral<T>();
         }
+
+        /// <summary>
+        ///     The text half of the T ≠ dtype path: parses this text array (str, bytes or StringDType) straight into the
+        ///     result in C order with astype's own string-to-number cast (<see cref="ParseInto{T}"/>) - one write of the
+        ///     values, where the former route wrote an astype temporary and then copied it out.
+        /// </summary>
+        /// <typeparam name="T">Element type of the result (a NumSharp dtype).</typeparam>
+        /// <returns>The parsed values (the shared empty array for a size-0 source).</returns>
+        /// <exception cref="InvalidOperationException">The array holds more than <see cref="int.MaxValue"/> elements
+        ///     (refused before any element is parsed).</exception>
+        /// <exception cref="ValueError">A text that is not a literal of T's kind, a StringDType missing value, or an
+        ///     integer text of more than 4300 digits (astype's texts).</exception>
+        /// <exception cref="OverflowError">An integer text that does not fit T.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above U+10FFFF.</exception>
+        /// <exception cref="UnicodeDecodeError">A bytes element converted to complex is not UTF-8.</exception>
+        /// <remarks>
+        ///     The result is written in C order, the order of the C-ordered astype temporary it replaces, so a text with
+        ///     several bad elements reports the same first one. A failing parse leaves the half-written result to the GC.
+        /// </remarks>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private unsafe T[] ToArrayParsed<T>() where T : unmanaged
+        {
+            long count = Storage.ShapeReference.size;
+            if (count > int.MaxValue)
+                ToArrayThrowTooLarge(count);
+            if (count == 0)
+                return System.Array.Empty<T>();
+
+            T[] ret = ToArrayAllocate<T>((int)count);
+            // The text cast writes through a raw pointer: the result is pinned for the parse only.
+            fixed (T* d = ret)
+                ParseInto(d, count);
+            // The source cells are read through this array's storage, which only this array's reference keeps alive.
+            GC.KeepAlive(this);
+            return ret;
+        }
+
+        /// <summary>
+        ///     Parses this text array into <paramref name="dst"/> in C order: NumPy's string-to-number cast exactly as astype
+        ///     runs it (the iterator copy dispatches the text cast - <c>NDStringCopy</c> for str and bytes,
+        ///     <c>NDVStringCasting</c> for StringDType), into a non-owning C-contiguous wrapper over the destination.
+        /// </summary>
+        /// <typeparam name="T">The destination's element type (a NumSharp dtype).</typeparam>
+        /// <param name="dst">The pinned destination, with room for <paramref name="count"/> elements.</param>
+        /// <param name="count">The array's element count (at least 1).</param>
+        /// <exception cref="ValueError">A text that is not a literal of T's kind, or a StringDType missing value.</exception>
+        /// <exception cref="OverflowError">An integer text that does not fit T.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above U+10FFFF.</exception>
+        /// <exception cref="UnicodeDecodeError">A bytes element converted to complex is not UTF-8.</exception>
+        /// <remarks>The wrapper owns nothing: the destination stays the caller's, valid only while it is pinned.</remarks>
+        private unsafe void ParseInto<T>(T* dst, long count) where T : unmanaged
+            => NDIter.Copy(new UnmanagedStorage(ArraySlice.Wrap<T>(dst, count), Storage.Shape.Clean()), Storage);
 
         /// <summary>
         ///     The general frame of the T ≠ dtype path: every conversion the lean frame (<see cref="ToArrayConverted{T}"/>)
@@ -2429,14 +2479,8 @@ namespace NumSharp
             // astype semantics need a NumSharp dtype to cast into; Guid, nint, DateTime… have none.
             if (target == NPTypeCode.Empty)
                 throw new NotSupportedException($"Unable to convert to {typeof(T).Name}[]: {typeof(T).Name} is not a NumSharp dtype.");
-            // Text has no unmanaged element type: it is parsed into T's dtype first (astype's text -> number conversion),
-            // then that array is read out.
-            if (typecode == NPTypeCode.String)
-            {
-                using var numbers = astype(DType.From(target), 'C');
-                return numbers.ToMuliDimArray<T>();
-            }
-
+            // Text has no unmanaged element type: it is parsed straight into the result below (ParseInto, astype's own
+            // text -> number cast in C order), with no astype temporary.
             var storage = Storage;
             ref readonly Shape shape = ref storage.ShapeReference;
             long[] dims = shape.dimensions;
@@ -2460,12 +2504,17 @@ namespace NumSharp
 
             unsafe
             {
-                // Logical element 0 of ANY layout: base address + offset elements (the documented NDArray rule).
-                byte* src = storage.Address + shape.offset * storage.DTypeSize;
+                // Logical element 0 of ANY layout: base address + offset elements (the documented NDArray rule). Text has no
+                // element pointer here: a StringDType storage refuses DTypeSize, and the text cast below reads the storage.
+                byte* src = source == NPTypeCode.String ? null : storage.Address + shape.offset * storage.DTypeSize;
                 // Pinned only for the fill; nothing below retains the pointer.
                 fixed (byte* p = &MemoryMarshal.GetArrayDataReference(ret))
                 {
-                    if (target != source)
+                    if (source == NPTypeCode.String)
+                        // Text: parsed into the result by the text cast itself (one write; the scalar converter below has
+                        // no text lane, so even one element goes through it).
+                        ParseInto((T*)p, count);
+                    else if (target != source)
                     {
                         if (count == 1)
                             // One value, inline: the scalar converter astype's copy core applies to a single element —

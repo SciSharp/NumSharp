@@ -76,8 +76,32 @@ namespace NumSharp.Backends
             }
 
             // ar1[isin(ar1, ar2, assume_unique=True, invert=True)] — keep only the values absent from ar2.
-            NDArray mask = Isin(ar1, ar2, true, true, null);   // np.isin(ar1, ar2, assume_unique=True, invert=True)
+            NDArray mask = !assume_unique && ar1.typecode == NPTypeCode.Double && ar2.typecode == NPTypeCode.Double &&
+                           ar1.size >= 512 && ar2.size >= 512 && ar1.Shape.IsContiguous && ar2.Shape.IsContiguous &&
+                           GetType() == typeof(DefaultEngine)
+                ? MissingFromSortedDoubles(ar1, ar2)
+                : Isin(ar1, ar2, true, true, null);
             return ar1[mask];
+        }
+
+        // Only the two sorted outputs of unique qualify. A caller promising
+        // uniqueness need not supply sorted data. NaNs never match and the
+        // selection above keeps the left operand's zero sign and NaN bits.
+        [NDAnchored]
+        private unsafe NDArray MissingFromSortedDoubles(NDArray left, NDArray right)
+        {
+            var mask = NewArray(NPTypeCode.Boolean, Shape.Vector(left.size), false);
+            double* x = (double*)left.Address + left.Shape.offset;
+            double* y = (double*)right.Address + right.Shape.offset;
+            bool* keep = (bool*)mask.Address;
+            long j = 0, end = right.size;
+            for (long i = 0; i < left.size; i++)
+            {
+                double v = x[i];
+                while (j < end && y[j] < v) j++;
+                keep[i] = j == end || y[j] != v;
+            }
+            return mask;
         }
     }
 }

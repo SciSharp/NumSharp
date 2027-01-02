@@ -27,7 +27,7 @@ namespace NumSharp
         /// <exception cref="AxisError"><paramref name="axis"/> is outside <c>[-ndims, ndims)</c>: "axis {axis} is out
         ///     of bounds for array of dimension {ndims}".</exception>
         [MethodImpl(Inline)]
-        internal static int check_and_adjust_axis(int ndims, int axis)
+        public static int check_and_adjust_axis(int ndims, int axis)
         {
             return check_and_adjust_axis(ndims, axis, null);
         }
@@ -52,7 +52,7 @@ namespace NumSharp
         ///     last axis, and on a 0-d operand (<c>ndim == 0</c>) it never terminates.
         /// </remarks>
         [MethodImpl(Inline)]
-        internal static int check_and_adjust_axis(int ndims, int axis, string msgPrefix)
+        public static int check_and_adjust_axis(int ndims, int axis, string msgPrefix)
         {
             if (axis < -ndims || axis >= ndims)
                 throw new AxisError(axis, ndims, msgPrefix);
@@ -79,7 +79,7 @@ namespace NumSharp
         ///     axes array saw it normalized), and a repeat was silently REMOVED (<c>Distinct()</c>), which made
         ///     <c>np.moveaxis(a, [0, 0], [0, 1])</c> report a length mismatch instead of NumPy's repeat.
         /// </remarks>
-        internal static int[] normalize_axis_tuple(int[] axis, int ndim, object argname = null, bool allow_duplicate = false)
+        public static int[] normalize_axis_tuple(int[] axis, int ndim, object argname = null, bool allow_duplicate = false)
         {
             string name = argname is null ? null : System.Convert.ToString(argname, CultureInfo.InvariantCulture);
             var normalized = new int[axis.Length];
@@ -109,7 +109,7 @@ namespace NumSharp
         /// <param name="allow_duplicate">Unused for one axis (a single axis cannot repeat); kept for NumPy's signature.</param>
         /// <returns>The normalized axis as a one-element array.</returns>
         /// <exception cref="AxisError"><paramref name="axis"/> is out of range.</exception>
-        internal static int[] normalize_axis_tuple(int axis, int ndim, object argname = null, bool allow_duplicate = false)
+        public static int[] normalize_axis_tuple(int axis, int ndim, object argname = null, bool allow_duplicate = false)
         {
             return normalize_axis_tuple(new int[] {axis}, ndim, argname, allow_duplicate);
         }

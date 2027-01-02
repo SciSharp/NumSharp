@@ -1,5 +1,9 @@
 using System;
+using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using AwesomeAssertions.Execution;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Math
 {
@@ -191,6 +195,66 @@ namespace NumSharp.Tests.Math
         }
 
         /// <summary>
+        /// Of two NaN operands the first comes back whatever their layout, and an infinite operand beats a NaN. A number that is repeated
+        /// along an array went to the vector loop as the second operand on whichever side it stood, so <c>np.hypot(nan, [-nan, ...])</c>
+        /// was <c>-nan</c>; np.evaluate had the same in one of its ways to compute a node, and another answer in the others.
+        /// </summary>
+        /// <param name="type">The dtype.</param>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(NPTypeCode.Half)]
+        [DataRow(NPTypeCode.Single)]
+        [DataRow(NPTypeCode.Double)]
+        public void Hypot_OfTwoNaNs_IsTheFirst_InEveryLayout(NPTypeCode type)
+        {
+            // They differ in the sign and in a payload bit that every dtype keeps.
+            double first = BitConverter.Int64BitsToDouble(0x7FFC_0000_0000_0000), second = BitConverter.Int64BitsToDouble(unchecked((long)0xFFFA_0000_0000_0000));
+            using var scope = new AssertionScope();
+            // Fewer elements than a vector has, and vectors with some left behind them.
+            foreach (int n in new[] { 3, 37 })
+            {
+                NDArray Full(double value, params long[] dims) => np.full(new Shape(dims), value).astype(type);
+                NDArray Number(double value) => NDArray.Scalar(value).astype(type);
+                // The first row of the second operand is infinite.
+                NDArray Second(params long[] dims)
+                {
+                    NDArray b = Full(second, dims);
+                    b["0"] = double.PositiveInfinity;
+                    return b;
+                }
+
+                foreach (var (layout, x, y) in new (string, NDArray, NDArray)[]
+                         {
+                             ("arrays", Full(first, 4, n), Second(4, n)), ("a number first", Number(first), Second(4, n)), ("one element first", Full(first, 1), Second(4, n)),
+                             ("a column first", Full(first, 4, 1), Second(4, n)), ("a row first", Full(first, n), Second(4, n)), ("a column second", Full(first, 4, n), Second(4, 1)),
+                             ("steps", Full(first, 4, 2 * n)["..., ::2"], Second(4, 2 * n)["..., 1::2"]), ("a number first, by columns", Number(first), np.copy(Second(4, n), 'F'))
+                         })
+                {
+                    NDArray expected = Full(first, 4, n);
+                    expected["0"] = double.PositiveInfinity;
+                    np.hypot(x, y).tobytes().Should().Equal(expected.tobytes(), "{0}, {1} columns", layout, n);
+                    foreach (var way in new[] { NDExprKernels.Planned, NDExprKernels.ByElement, NDExprKernels.Divided })
+                    {
+                        NDExpr.Kernels = way;
+                        try
+                        {
+                            // Negated, or the expression would be the function's own call.
+                            np.evaluate(-NDExpr.Hypot(x, y)).tobytes().Should().Equal(np.negative(expected).tobytes(), "np.evaluate, {0}, {1} columns, {2}", layout, n, way);
+                        }
+                        finally
+                        {
+                            NDExpr.Kernels = NDExprKernels.Planned;
+                        }
+                    }
+                }
+
+                // A number second, or one element: the array's NaN is the first.
+                np.hypot(Full(first, 4, n), Number(second)).tobytes().Should().Equal(Full(first, 4, n).tobytes(), "a number second, {0} columns", n);
+                np.hypot(Full(first, 4, n), Full(second, 1)).tobytes().Should().Equal(Full(first, 4, n).tobytes(), "one element second, {0} columns", n);
+            }
+        }
+
+        /// <summary>
         /// The complex functions built on <c>npy_hypot</c> share the UCRT model (parity QA-25): NumPy's <c>nc_log1p</c>
         /// is <c>log(hypot(x + 1, y))</c>, and near <c>|z + 1| = 1</c> a 1-ULP hypot difference is a 5e-4 relative error
         /// after the log. <c>np.log1p(complex(-1.3339345080004047e-16, 9.344550712680563e-07)).real</c> is
@@ -199,7 +263,7 @@ namespace NumSharp.Tests.Math
         /// sample of log1p and sqrt is bit-identical to NumPy.
         /// </summary>
         [TestMethod]
-        public void ComplexLog1pAndSqrt_UseUcrtsHypot_LikeNumPy()
+        public void ComplexLog1pAndSqrt_MatchNumPyOnThisHost()
         {
             using var z = np.array(new[] { new Complex(-1.3339345080004047e-16, 9.344550712680563e-07) });
 
@@ -210,8 +274,11 @@ namespace NumSharp.Tests.Math
             // both parts came out 1 ULP from NumPy (0x...588 / 0x...36f).
             using var w = np.array(new[] { new Complex(0.6441349919701778, -0.7410804937363649) });
             using var sqrt = np.sqrt(w);
-            BitConverter.DoubleToInt64Bits(sqrt.GetAtIndex<Complex>(0).Real).Should().Be(unchecked((long)0x3fecda8002ac9589UL));
-            BitConverter.DoubleToInt64Bits(sqrt.GetAtIndex<Complex>(0).Imaginary).Should().Be(unchecked((long)0xbfda4cf7dd94936eUL));
+            // NumPy 2.5.4 uses glibc csqrt on Linux x64. Pin both components there too.
+            bool glibc = RuntimeInformation.RuntimeIdentifier == "linux-x64";
+            var value = sqrt.GetAtIndex<Complex>(0);
+            BitConverter.DoubleToUInt64Bits(value.Real).Should().Be(glibc ? 0x3fecda8002ac9588UL : 0x3fecda8002ac9589UL);
+            BitConverter.DoubleToUInt64Bits(value.Imaginary).Should().Be(glibc ? 0xbfda4cf7dd94936fUL : 0xbfda4cf7dd94936eUL);
         }
 
         // ---------------------------------------------------------------- broadcasting

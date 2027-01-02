@@ -63,7 +63,8 @@ Analyzer) run serially.
   replay that visits each case once enumerates `FuzzCorpus.Open(file)` (count up front, one parsed case alive at a time):
   a materialized whole-tier `List<Case>` is promoted through the GC generations, which costs more than the parse.
 - Test hosts run with `TieredPGO=false` (a short JIT-bound run never pays back PGO's instrumented tier; set in the three
-  test csprojs) and opt out of EcoQoS: `TestHostQualityOfService` (a `[ModuleInitializer]`, Windows-only) disables
+  test csprojs), so what only the profiled tier gets wrong never shows in them: run a new dispatch some thousand times in a
+  probe of its own, with the default settings and with `DOTNET_TieredCompilation=0`. They opt out of EcoQoS: `TestHostQualityOfService` (a `[ModuleInitializer]`, Windows-only) disables
   execution-speed power throttling, because Windows parks a windowless `testhost` on a hybrid CPU's E-cores. A/B
   single-threaded suites pinned to the P-cores (affinity `0xFFFF` on the dev box); unpinned runs mix two populations.
 - A test that can never return must FAIL, not hang. NumPy's rejection samplers never accept a draw at some values their
@@ -83,17 +84,19 @@ Analyzer) run serially.
 A kernel that READS past its operand gives right values (the extra bytes are discarded), and a sentinel margin shows
 writes only, so a value test, an oracle case and a sentinel test all pass over such a read until a buffer ends where
 mapped memory ends. Two tools make it fail:
-- `FencedMemory` (`test/NumSharp.Tests/Utilities/FencedMemory.cs`; Windows, Inconclusive elsewhere): native memory with
+- `FencedMemory` (`test/NumSharp.Tests/Utilities/FencedMemory.cs`; Windows, and Linux and macOS with pages of 4 KB, `mmap`;
+  Inconclusive elsewhere): native memory with
   an inaccessible page directly below its first byte and directly above its last (the region is reserved whole, only the
   data pages committed). `fence.Place(bytes, atEnd)` gives the address of a block against the low or the high page, and
   `np.frombuffer((IntPtr)p, bytes, dtype)` makes it an array, so the public API runs over it. A violation ends the test
-  host ("Test host process crashed") with the stack of the kernel that left its operand.
+  host ("Test host process crashed") with the stack of the kernel that left its operand. `fence.MakeReadOnly(page, pages)`
+  shows a write of the value that is there already, which no comparison can (`where=` must not touch an element it leaves out).
 - `NUMSHARP_DEBUG_GUARD_PAGES=1` (the pool's diagnostic mode): every pooled buffer ends at an inaccessible page (none
   below). Run a class, the unit suite or the oracle replay with it after writing pointer code:
   `NUMSHARP_DEBUG_GUARD_PAGES=1 dotnet test --no-build -c Release --framework net10.0 --filter "TestCategory!=OpenBugs&TestCategory!=HighMemory"`.
   The tests that count pool takes and returns fail in this mode, because it bypasses the pool (in `NumSharp.Tests`:
   `NoOperationDefersItsBufferRelease`, `EightThreads_MixedOps_ZeroErrors_ZeroStrandSlope`, `ScopedSurface_ZeroStrandsPerCall`,
-  `TupleCarrier_Polydiv_ZeroStrands`; in the oracle project the `…LeaveNoUndisposedIntermediates` gates and
+  `TupleCarrier_Polydiv_ZeroStrands`, `Views_AllocateNoElementData`; in the oracle project the `…LeaveNoUndisposedIntermediates` gates and
   `OperatorNot_ReclaimsUntypedMakeGenericWrapper`); a CRASH is the finding. The whole unit suite and the whole oracle
   replay run under guard pages without a crash.
 - Rules:
@@ -110,6 +113,13 @@ mapped memory ends. Two tools make it fail:
   optimized code (`DOTNET_TieredCompilation=0`) do not. Box a `Half` built from its bits (`UnmanagedStorage.HalfAt`:
   `BitConverter.UInt16BitsToHalf(*(ushort*)p)`). A fenced test hits it only while the getter is still tier-0 code, so it
   shows when the test runs ALONE (never in the full parallel run): run a fenced test by itself on net8.0 too.
+- An x64 host is as narrow as the macOS leg (128-bit vectors, no AVX2) with `DOTNET_EnableAVX=0`, and nearly so with
+  `DOTNET_EnableAVX2=0`. Run a test with them that says which kernel, plan or number of calls a formula gets. The unit suite
+  passes with either but for `Scaling_EveryRoute_GivesTheUfuncBits` (`NDMatrix.Tests.cs`).
+- Trap: the depth of a call's stack is measured with a sentinel below it (`OpenBugsNDExprReviewTests.StackBytesWrittenBy`).
+  Read the sentinel through the pointer the fill returned, never through a second `stackalloc` of the region: while that goes
+  down page by page, a collection on another thread suspends this one, and what the runtime then writes to the stack looks like
+  a call that used megabytes (one full run in ten).
 - Mutation scripts: a test host that ends in the middle of a run still prints a summary line for the tests that finished
   ("Passed! - Failed: 0, Passed: 1, Total: 1"), so an out-of-bounds mutant can read as a survivor. Compare the summary's
   total with a clean run's, or look for "aborted".
@@ -123,23 +133,25 @@ mapped memory ends. Two tools make it fail:
   np-layer dtype plan's divergences, pinned and deferred, NL1 to NL11: np.copyto into StringDType under `where=`
   converting masked-off source elements, complex np.median without `_median_nancheck`, the flat float32 / float64 np.prod
   in SIMD lane order, 1-D np.polyval's complex zero, np.nested_iters / np.einsum argument order, np.array of a ragged
-  jagged C# array, NL7 and NL13 now regression pins (fixed by the woven subclass paths), NL8: which NaN a run of NaNs keeps in a
-  DEBUG build, where the JIT's reduce step differs from Release (CI runs Release), NL9: np.polyder's term count and its
+  jagged C# array, NL7 and NL13 now regression pins (fixed by the woven subclass paths), as is NL8 (which NaN a run of NaNs
+  keeps, which was the JIT's choice and another one in a DEBUG build), NL9: np.polyder's term count and its
   missing last product, NL10: np.einsum_path's IndexOutOfRangeException for an ellipsis without its operand, NL11:
   np.isscalar of a Half, a BigInteger and a Type object), `OpenBugs.Reductions.cs` (how a reduction STARTS: flat `cumsum` loses a leading `-0.0`; the managed size-1 `dot`/`inner`
   operands take the opposite of NumPy's scalar branch; complex one-element `prod` skips the `1+0j` identity; `median`
   returns the middle element instead of its `np.mean`; complex `cumprod` multiplies element 0 by `1+0j`; the default
-  `einsum`'s zero-filled accumulator for bare products; the N-D size-1 flat `cumprod` returning 0-d; which NaN a flat sum
-  of several NaNs keeps (and a complex128 short run's NaN per part); an axis sum in a cast loop whose pinned rows are
-  longer than `np.getbufsize()`; the plain C-contiguous sum along an outer axis keeping a column's first NaN where NumPy
-  keeps the later row's (group 15); raw-bit asserts, because `0.0 == -0.0`; the reversed / broadcast operands' sums and
-  means and np.average over a tuple axis are fixed, their tests in `Math/np.sum.ReversedBroadcast.Test.cs` and
+  `einsum`'s zero-filled accumulator for bare products; the N-D size-1 flat `cumprod` returning 0-d; a complex128 short
+  run's NaN per part; the plain C-contiguous sum along an outer axis keeping a column's first NaN where NumPy
+  keeps the later row's (group 15); raw-bit asserts, because `0.0 == -0.0`; regression pins now: which NaN a flat sum of
+  several NaNs keeps (`Backends/Kernels/PairwiseSumNaNTests.cs`), an axis sum in a cast loop whose pinned rows are longer
+  than `np.getbufsize()`, and the reversed / broadcast operands' sums and
+  means and np.average over a tuple axis, whose tests are in `Math/np.sum.ReversedBroadcast.Test.cs` and
   `Statistics/np.average.TupleAxes.Test.cs`), `OpenBugs.FancyIndex.cs` (fancy indexing against NumPy's
   three `mapping.c` routes: an N-D index array that is not C-contiguous beside a slice / ellipsis / integer is read in
   memory order, and the result LAYOUT: NumPy's transposed MapIter view for an index behind a slice, the index arrays'
   order for a lone index or arrays on every axis, the source's order for the other axes of a non-C source, including
   `Generator.permutation` of a non-C 3-D source), `OpenBugs.EmptyStrides.cs` (a slice keeps its parent's strides on an
-  extent-0 axis; the allocation half, all-zero strides for a zero-size array NumPy allocates, is fixed and pinned in
+  extent-0 axis, and a reshape to an empty shape fills its strides skipping the zero extents, `(3, 0)` → `(8, 8)`; the
+  allocation half, all-zero strides for a zero-size array NumPy allocates, is fixed and pinned in
   `View/Shape.ForFreshAllocation.Tests.cs`), `OpenBugs.PolynomialNaN.cs` (the
   polynomial step-table integral kernels keep the wrong NaN per statement: `lagint` float16 overflow, `hermeint` float16
   NaN in `k`, `lagint` float64 `scl=+inf`; raw-bit asserts, win-amd64), `OpenBugs.SortUniqueNaN.cs` (regression pins
@@ -160,7 +172,7 @@ mapped memory ends. Two tools make it fail:
   contexts, `[DoNotParallelize]`); `np.load_npy` of a file stages it through a fresh 256 KB managed buffer where NumPy
   reads straight into the array (a per-thread allocation count); no workflow runs the suite on Mono
   (`UseMonoRuntime=true`, a scan of `.github/workflows`). Its fourth finding, a memory map of a Fortran-ordered `.npy`
-  that `Dispose` never releases, is `OpenBugs.Mmap_FortranOrder_DisposeReleasesTheFile` in `OpenBugs.cs`.
+  that `Dispose` never released, is the regression pin `OpenBugs.Mmap_FortranOrder_DisposeReleasesTheFile` in `OpenBugs.cs`.
   `OpenBugs.Consumers.OptunaSharp.cs` holds OptunaSharp's (moving its hand-ported NumPy math onto NumSharp,
   2026-11-11), its first pin a regression test since QB43's fix (2026-11-12, as are `ParityQb_QB43_*` and
   `OpenBugsReductionTests.Median_OfNegativeZeros_IsPositiveZero`): `np.percentile` / `np.nanpercentile` /
@@ -174,6 +186,70 @@ mapped memory ends. Two tools make it fail:
   3.3-3.5; about 18 ns per row through `ForEach`'s per-row inner-loop calls against NumPy's 8), and `out=` costs
   1.84-2.19 times the fresh call (NumPy 1.02-1.04) because `ReduceIntoOut` computes a fresh result and copies it; that
   one is calibrated for Release only (a Debug build measured 1.05-1.90).
+  `OpenBugs.SessionAudit.cs` holds what the 2026-11-19 audit of the month's session transcripts found reported and never
+  pinned, each re-checked on journey5 `76d80d36` and asserted with NumPy 2.5.4's printed answers: `np.dot` of an N-D
+  array by a vector (NumPy's dotfunc tail, one `?dot` per output; the N-D by 2-D route is exact); the single-kth
+  `partition` / `argpartition` tie arrangement (bool / int8 / uint8 / int16 / complex128 run `introselect_` on every
+  host; an int32 / int64 / float64 line of 17 comes back sorted from x86-simd-sort, its ties in the AVX2 network's
+  order); a non-native byte order dropped by every allocator and `astype`; `StringDType()` ordering's TypeError;
+  `np.vectorize` / `np.frompyfunc` over text; `np.array` of a `DateTime[]` / `Guid[]` / `TimeSpan[]`
+  (`ArgumentNullException('descr')` instead of the object-array refusal); a fractional `ddof` / `correction`; the
+  no-loop text naming a C# int literal `int32` (NumPy's Python int is `int64`); `GetData<T>()` writing through a
+  read-only array; the `ToMuliDimArray` name (#428); the README example against its Python twin (#580); the
+  missing-backend text denying the managed LU; and `np.array(T[][])`'s `Debug.Assert` on an empty level (fails in
+  Debug only). The same audit added `NDDotTests.NaNPriority_ConvolveComplex128PlainLoop_IsNumPysInEveryBuild`
+  (complex128 `np.convolve` 'same' with a one-term kernel keeps another NaN in a Debug build and on arm64) and
+  `SessionAuditOpenBugsTests` in `NumSharp.Tests.Build.Analyzer` (the gate lets a holder escape inside a tuple or an
+  `out` parameter, whose arrays come back disposed; NDW012 on an `out=` call's result; the weave target's Inputs
+  without the weaver; no `buildTransitive/` asset for transitive consumers; the interop packages without NDW020).
+  `Ndw012OpenBugsTests` in the same project holds the 2026-12-17 NDW012 survey's two: an array a method creates and
+  converts out of NDArray (`(double)np.sum(a)`, `(double[])`, `(List<double>)`) is never reported, because the analysis
+  follows every conversion as if it were the array itself; and both NDArray texts' titles still say "never disposed,
+  returned, stored, or scoped", the claim a91f2e73 took out of the message.
+  `OpenBugs.NDExprReview.cs` holds the 2026-11-21 review of `NDExpr` / `np.evaluate` (64,000 random trees against NumPy
+  2.5.4 through every internal route, and a read of the binding, typing and host code), each asserted with NumPy's
+  printed answers. None is open. Regression pins since their fixes (2026-11-21, and
+  2026-12-22 for the kernel's stack frame (it grew with the square of the operands: 90 arrays or a 600-node chain ended the
+  process; the pin measures the stack a kernel writes on a 64 MB thread), a reduction's `out=` rule, the integer axis mean,
+  a literal node used twice, which was typed once, `NDExpr.Clip`, two steps where np.clip is one three-operand ufunc, an
+  operand of a positional list that no leaf names, which joined the broadcast, and a C# string in a positional tree, which
+  was refused): a
+  0-d operand bound before an array of another dtype with a cast result (`dtype=` / `out=`) gave garbage (the iterator
+  was told the parameter's dtype); two instantiations of a generic method passed to `NDExpr.Call` shared a kernel;
+  `Input(i)` beside embedded arrays without an operand list read the i-th embedded array; an operand one of
+  `Average`'s two programs does not read failed the parameter prologue (`SIMD width 1024 not supported`);
+  `Average`'s axis was checked against the first operand's rank; `Min` / `Max` along an empty axis returned their seed
+  and `Mean` 0; an axis reduction's `out=` of another rank was broadcast into and its `casting='unsafe'` ignored;
+  eleven no-loop nodes raised `NotSupportedException` where the library raises `TypeError`; `NDExpr.Call` refused a
+  delegate compiled from an expression tree; `np.real` / `np.imag` of a literal turned strong; and
+  `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
+  `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
+  engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. None is open.
+  `MissingFeatures` compares the factories with np.*'s functions by reflection.
+  A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
+  routes in one process (`BestOfAlternatingBatches`), alone. The warning about a forgotten cast (NDW032) is
+  `NDExprOpenBugsTests` in `NumSharp.Tests.Build.Analyzer` (its own tests: `EagerOperandTests`). Regression pins since their fixes, a fixed cost held by an exact count (buffers,
+  streams) instead of a clock: `Average`'s weights along the axis and its shape errors (the wider coverage:
+  `NDEvaluateAverageTests`), `Reductions` (they are NumPy's functions, and stream whatever the operands' layouts are;
+  `NDEvaluateReductionTests`) with their whole signature (`NDEvaluateReductionKeywordTests`), `SharedNodes` (a node used twice was processed once per use, so a 25-node
+  recurrence ended the process and a factory that reads its argument twice called a delegate twice;
+  `NDEvaluateSharedNodeTests`), `KernelSize` (a formula of 7 arrays or 14 nodes ran out of the JIT's 1,024 tracked variables;
+  `NDEvaluateLargeTreeTests`), `ScalarOperands` (`Power` and `Clip` ran NumPy's array loop where NumPy runs its scalar-operand
+  one; `NDEvaluateStepTests`), a delegate over a 0-d array, `NDExpr.Select` as np.select (`NDEvaluateSelectTests`), the layout of a result through an
+  intermediate (`NDEvaluateStatementLayoutTests`), `Lifetime` (a hoisted tree or handle read, and `out=` wrote, a disposed
+  array's memory; `NDEvaluateLifetimeTests`), `ErrorParity` (complex operands without a loop, shapes that do not fit, a char
+  that rounded to float64; `NDEvaluateRefusalTests`), `RepeatedWork` (a part written twice, a function of a number or of a
+  broadcast row was computed for every element of the result, a delegate too; `NDEvaluateRepeatedWorkTests`), `Delegates` (a
+  lambda cost ten static calls and was never collected, a multicast delegate lost its handlers, `np.vectorize` ran a function
+  once per output; `NDExprCalleeTests`, `np.vectorize.Test.cs`), `Operators` (`exprA == exprB` was the constant false, 188 of
+  658 operator forms did not compile, a matrix gave a plain array; `NDExprOperatorTests`, `NDEvaluateMatrixTests`),
+  `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body made the whole tree compute one
+  element after another; held by the letters of `NDEvaluateRouteTests.WaysOf`, what computes each part), `ShortRows` (a kernel
+  call per row of three made a channel-last image 6 times slower fused; held by the number of calls,
+  `NDEvaluateShortRowTests`), `Masks` (`where=` called the kernel once per run of true elements, 12 to 70 times a blend; held by
+  the number of calls, `NDEvaluateMaskTests`). A clock pin over the
+  engine's own C# loops measures tier-0 code for a process's first 200 ms, however often it warms up in between. A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
   aggregate `Lifetime_KnownGaps` (and `LifetimeOracleTests.Scaled.cs`'s `LifetimeScaled_KnownGaps`).

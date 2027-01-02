@@ -5,6 +5,7 @@ using System;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 
 namespace NumSharp.Backends
@@ -421,7 +422,9 @@ namespace NumSharp.Backends
                     unsafe
                     {
                         var addr = (double*)ret.Address;
-                         for (long i = 0; i < num; i++) addr[i] = Converts.ToDouble(Sample(i));
+                        long i = RangeFill.Linspace(addr, endpoint ? num - 1 : num, start, step);
+                        for (; i < num; i++)
+                            addr[i] = Converts.ToDouble(Sample(i));
                     }
 
                     // One sample with the endpoint: NumPy's div is 0, so it takes the rebinding `y = y * delta` branch
@@ -444,7 +447,9 @@ namespace NumSharp.Backends
                     unsafe
                     {
                         var addr = (float*)ret.Address;
-                         for (long i = 0; i < num; i++) addr[i] = Converts.ToSingle(Sample(i));
+                        long i = RangeFill.Linspace(addr, endpoint ? num - 1 : num, start, step);
+                        for (; i < num; i++)
+                            addr[i] = Converts.ToSingle(Sample(i));
                     }
 
                     return ret;
@@ -577,7 +582,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="num">The requested number of samples.</param>
         /// <exception cref="ValueError">If <paramref name="num"/> is negative (NumPy's <c>ValueError</c>, verbatim message).</exception>
-        internal static void ValidateSampleCount(long num)
+        private static void ValidateSampleCount(long num)
         {
             // No paramName: NumPy's ValueError message has no ".NET (Parameter 'num')" suffix, so keep it verbatim.
             if (num < 0)
@@ -591,7 +596,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="axis">The requested destination axis.</param>
         /// <exception cref="AxisError">If <paramref name="axis"/> is neither 0 nor -1.</exception>
-        internal static void ValidateSpacingAxis(int axis)
+        private static void ValidateSpacingAxis(int axis)
         {
             if (axis != 0 && axis != -1)
                 throw new AxisError(string.Create(CultureInfo.InvariantCulture, $"destination: axis {axis} is out of bounds for array of dimension 1"));
@@ -1005,10 +1010,11 @@ namespace NumSharp.Backends
         /// </remarks>
         private NDArray GeomspaceComplexCore(Complex start, Complex stop, long num, bool endpoint, DType dtype, int axis)
         {
-            // sign(z) = z / |z| (NumPy 2.x complex sign); z != 0 guaranteed by the caller.
-            Complex outSign = start / Complex.Abs(start);
-            Complex startR = start / outSign;
-            Complex stopR = stop / outSign;
+            // `out_sign = _nx.sign(start)`; start != 0 guaranteed by the caller. No quotient or product here is Complex's operator: since
+            // .NET 11 those answer NaN parts with infinities.
+            Complex outSign = NDComplexMath.Sign(start);
+            Complex startR = NDComplexMath.SmithDivide(start, outSign);
+            Complex stopR = NDComplexMath.SmithDivide(stop, outSign);
             Complex logStart = NDComplexMath.Log10(startR);
             Complex logStop = NDComplexMath.Log10(stopR);
 
@@ -1034,7 +1040,7 @@ namespace NumSharp.Backends
                         Complex v = i == 0 ? startR
                                   : endpoint && i == num - 1 ? stopR
                                   : addr[i];
-                        addr[i] = v * outSign;
+                        addr[i] = NDComplexMath.TextbookMultiply(v, outSign);
                     }
                 }
             }
@@ -1065,12 +1071,13 @@ namespace NumSharp.Backends
                 return ret;
             }
 
-            Complex step = (stop - start) / (endpoint ? num - 1.0 : num);
+            // Part by part, not by Complex's operators for a double, which lose the sign of a zero part since .NET 11.
+            double divisor = endpoint ? num - 1.0 : num, stepReal = (stop.Real - start.Real) / divisor, stepImaginary = (stop.Imaginary - start.Imaginary) / divisor;
             unsafe
             {
                 Complex* addr = (Complex*)ret.Address;
                 for (long i = 0; i < num; i++)
-                    addr[i] = endpoint && i == num - 1 ? stop : start + (double)i * step;
+                    addr[i] = endpoint && i == num - 1 ? stop : new Complex(start.Real + i * stepReal, start.Imaginary + i * stepImaginary);
             }
 
             return ret;

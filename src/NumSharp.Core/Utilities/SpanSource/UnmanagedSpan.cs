@@ -126,7 +126,7 @@ namespace NumSharp.Utilities
 
         // Constructor for internal use only. It is not safe to expose publicly, and is instead exposed via the unsafe MemoryMarshal.CreateSpan.
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal UnmanagedSpan(ref T reference, long length)
+        private UnmanagedSpan(ref T reference, long length)
         {
             Debug.Assert(length >= 0);
 

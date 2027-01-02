@@ -173,16 +173,34 @@ namespace NumSharp.Tests.Fuzz
         {
             // The caller's unmanaged memory, of an odd size whose bucket is otherwise empty (the planted return then parks
             // instead of freeing), from the plain allocator (a parking pool frees with NativeMemory.Free when it must).
-            const long bytes = 4096 * 8 + 40;
+            // A raw allocation has no alignment header. Stay below one page.
+            const long bytes = 4051;
+            var newer = SizeBucketedBufferPool.Take(bytes);
+            if (SizeBucketedBufferPool.GuardPagesEnabled)
+            {
+                // Guarded returns unmap their pages and never enter a bucket.
+                SizeBucketedBufferPoolReturn(newer, bytes);
+                var start = (ulong)newer.ToInt64();
+                Assert.AreEqual(IntPtr.Zero, PoolScan.FirstInside(new[] { (start, start + (ulong)bytes) }, new[] { bytes }));
+                return;
+            }
             var memory = (IntPtr)NativeMemory.Alloc((nuint)bytes);
             var range = ((ulong)memory.ToInt64(), (ulong)memory.ToInt64() + (ulong)bytes);
             SizeBucketedBufferPoolReturn(memory, bytes);   // the planted over-disposal
             var found = PoolScan.FirstInside(new[] { range }, new[] { bytes });
+            SizeBucketedBufferPoolReturn(newer, bytes);
+            var overflow = PoolScan.FirstInside(new[] { range }, new[] { bytes });
+            var top = SizeBucketedBufferPool.Take(bytes);
+            var belowEmptySlot = PoolScan.FirstInside(new[] { range }, new[] { bytes });
             // Take it back out of the pool (last-in first-out) before anything else can be handed the caller's memory.
             var back = SizeBucketedBufferPool.Take(bytes);
+            SizeBucketedBufferPoolReturn(top, bytes);
+            Assert.AreEqual(newer, top);
             Assert.AreEqual(memory, back, "the pool handed back another buffer: the planted return did not park");
             NativeMemory.Free((void*)memory);
             Assert.AreEqual(memory, found, "the pool scan missed caller memory parked in the pool");
+            Assert.AreEqual(memory, overflow, "the pool scan missed the overflow stack");
+            Assert.AreEqual(memory, belowEmptySlot, "an empty slot hid the overflow stack");
         }
 
         /// <summary>Returns a buffer to the pool (a seam so the planted return reads as one statement).</summary>

@@ -70,7 +70,8 @@ namespace NumSharp
 
             // array_take converts the mode (and parses the axis) with its arguments, before PyArray_TakeFrom runs.
             int modeInt = ClipModes.ClipmodeConverter(mode);
-            return UnmanagedStorage.TakeFrom(a, indices, axis, @out, modeInt);
+            var result = UnmanagedStorage.TakeFrom(a, indices, axis, @out, modeInt);
+            return @out is null ? result.PyArray_Return() : result;
         }
     }
 }

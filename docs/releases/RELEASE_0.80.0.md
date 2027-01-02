@@ -1,5 +1,3 @@
-# NumSharp 0.80.0
-
 We are at 95.2% NumPy API coverage, and everything except datetime, complex64 and other exotic dtypes matches NumPy byte for byte.
 This release brings NumPy's text dtypes with numpy.strings and numpy.char, numpy.ma, numpy.polynomial, np.emath and 48 new np.* functions.
 Integration rather than competition goes on, this time inside .NET: an NDArray now runs through ONNX Runtime models, serves as an ML.NET IDataView and shares its memory with System.Numerics.Tensors.
@@ -397,3 +395,33 @@ Three optional companion packages ship for the first time, co-versioned with **N
 - `np.isscalar` answers as NumPy does: a `Type` is not a scalar (`np.isscalar(typeof(int))` was `True`), and `Half`, `BigInteger`, `Char8` and `DateTime64` are (they were `False`).
 
 </details>
+
+---
+
+### Install via NuGet
+
+```
+dotnet add package NumSharp --version 0.80.0
+dotnet add package NumSharp.Bitmap --version 0.80.0
+dotnet add package NumSharp.Interop.MLNet --version 0.80.0
+dotnet add package NumSharp.Interop.OnnxRuntime --version 0.80.0
+dotnet add package NumSharp.Interop.OpenBLAS --version 0.80.0
+dotnet add package NumSharp.Interop.System.Numerics.Tensors --version 0.80.0
+dotnet add package NumSharp.Interop.pythonnet --version 0.80.0
+dotnet add package NumSharp.Build --version 0.80.0
+```
+
+### Packages
+
+| Package | NuGet |
+|---------|-------|
+| NumSharp | [![NuGet](https://img.shields.io/nuget/v/NumSharp.svg)](https://www.nuget.org/packages/NumSharp/0.80.0) |
+| NumSharp.Bitmap | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Bitmap.svg)](https://www.nuget.org/packages/NumSharp.Bitmap/0.80.0) |
+| NumSharp.Interop.MLNet | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Interop.MLNet.svg)](https://www.nuget.org/packages/NumSharp.Interop.MLNet/0.80.0) |
+| NumSharp.Interop.OnnxRuntime | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Interop.OnnxRuntime.svg)](https://www.nuget.org/packages/NumSharp.Interop.OnnxRuntime/0.80.0) |
+| NumSharp.Interop.OpenBLAS | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Interop.OpenBLAS.svg)](https://www.nuget.org/packages/NumSharp.Interop.OpenBLAS/0.80.0) |
+| NumSharp.Interop.System.Numerics.Tensors | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Interop.System.Numerics.Tensors.svg)](https://www.nuget.org/packages/NumSharp.Interop.System.Numerics.Tensors/0.80.0) |
+| NumSharp.Interop.pythonnet | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Interop.pythonnet.svg)](https://www.nuget.org/packages/NumSharp.Interop.pythonnet/0.80.0) |
+| NumSharp.Build | [![NuGet](https://img.shields.io/nuget/v/NumSharp.Build.svg)](https://www.nuget.org/packages/NumSharp.Build/0.80.0) |
+
+---

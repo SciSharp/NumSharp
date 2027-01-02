@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using NumSharp.Tests.APIs;
 
 namespace NumSharp.Tests.Math
 {
@@ -107,7 +108,7 @@ namespace NumSharp.Tests.Math
             };
             foreach (var (alias, names) in expected)
             {
-                var forms = typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == alias).ToArray();
+                var forms = typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == alias).OverArrays();
                 forms.Should().HaveCount(1, alias);
                 forms[0].GetParameters().Select(p => p.Name).Should().Equal(names, alias);
             }

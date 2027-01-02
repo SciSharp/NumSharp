@@ -4,7 +4,7 @@ namespace NumSharp
 {
     public partial class NDArray
     {
-        internal NDArray DetermineEmptyResult(NDArray np2, ref int scalarArrayNo)
+        private NDArray DetermineEmptyResult(NDArray np2, ref int scalarArrayNo)
         {
             scalarArrayNo = !(this.ndim == 0 || np2.ndim == 0) ? 0 : -1;
 

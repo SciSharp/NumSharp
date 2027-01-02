@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using NumSharp.Backends.Iteration;
 using NumSharp.Tests.Utilities;
 using Assert = Microsoft.VisualStudio.TestTools.UnitTesting.Assert;
 
@@ -506,6 +510,85 @@ namespace NumSharp.Tests.Backends.Kernels
                         Assert.AreEqual(expected, (float)result[i, j, k], 1e-6f);
                     }
                 }
+            }
+        }
+
+        #endregion
+
+        #region Rows of a few elements
+
+        /// <summary>The 15 dtypes, a row each.</summary>
+        public static IEnumerable<object[]> EveryDtype => Enum.GetValues<NPTypeCode>().Where(t => t is not (NPTypeCode.Empty or NPTypeCode.String)).Distinct().Select(t => new object[] { t });
+
+        /// <summary>
+        ///     The condition, the elements taken and the elements not taken each lie in a way of their own over rows of 1 to 9 elements:
+        ///     dense, one row over and over, a value per row, a slice of wider rows, columns from last to first, transposed. The result
+        ///     is that of dense arrays, which take another route.
+        /// </summary>
+        /// <param name="dtype">The dtype of both.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong element.</exception>
+        /// <remarks>Such rows are selected as a few long runs (<see cref="NDIterRef.ForEachRun"/>). They were selected by a call of the
+        ///     kernel each, 48,000 uint8 in rows of three beside a value per row in 199 us, now in 2.8.</remarks>
+        [NDScoped]
+        [TestMethod]
+        [DynamicData(nameof(EveryDtype))]
+        public void Where_OverShortRows_InEveryLayout(NPTypeCode dtype)
+        {
+            const long rows = 40;
+            NDArray Numbers(NPTypeCode t, int seed, params long[] dims)
+            {
+                var v = new double[dims.Aggregate(1L, (a, b) => a * b)];
+                for (int i = 0; i < v.Length; i++)
+                    v[i] = t == NPTypeCode.Boolean ? (i * 7 + seed) % 5 % 2 : (i * 31L + seed) % 97 + 1;
+                return np.array(v).astype(t).reshape(dims);
+            }
+
+            foreach (long width in new long[] { 1, 2, 3, 4, 9 })
+            {
+                (string How, NDArray Array)[] Ways(NPTypeCode t, int seed) => new[]
+                {
+                    ("dense", Numbers(t, seed, rows, width)), ("a row", Numbers(t, seed, width)), ("a value per row", Numbers(t, seed, rows, 1)), ("a slice", Numbers(t, seed, rows, width + 2)[":, 1:-1"]),
+                    ("last to first", Numbers(t, seed, rows, width)[":, ::-1"]), ("transposed", Numbers(t, seed, width, rows).T),
+                };
+                foreach (var (how, c) in Ways(NPTypeCode.Boolean, 3))
+                    foreach (var (how2, x) in Ways(dtype, 1))
+                        foreach (var (how3, y) in Ways(dtype, 50))
+                        {
+                            NDArray Dense(NDArray a) => np.ascontiguousarray(np.broadcast_to(a, new Shape(rows, width)));
+                            NDArray result = np.where(c, x, y), expected = np.where(Dense(c), Dense(x), Dense(y));
+                            NDArray shown = np.broadcast_to(result, new Shape(rows, width));   // three rows over and over are one
+                            if (!np.array_equal(shown, expected))
+                                Assert.Fail($"{dtype}, rows of {width}: where({how}, {how2}, {how3})");
+                        }
+            }
+
+            long before = NDIterRef.RunCalls;
+            np.where(Numbers(NPTypeCode.Boolean, 3, rows, 1), Numbers(dtype, 1, rows, 3), Numbers(dtype, 50, rows, 3));
+            Assert.AreEqual(before + 1, NDIterRef.RunCalls, "a value per row beside 40 rows of three is one run");
+        }
+
+        /// <summary>
+        ///     Text selects by the code units of its elements, a row of units per string beside one value of the condition: three
+        ///     strings of three units a row are one long run, and strings of a width no element of a number has.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong string.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void Where_OverShortRowsOfText()
+        {
+            string[] words = { "a", "bcd", "ef", "", "gh", "ijk", "l" };
+            NDArray Text(int seed, params int[] dims) => np.array(Enumerable.Range(0, dims.Aggregate(1, (a, b) => a * b)).Select(i => words[(i * 3 + seed) % words.Length]).ToArray()).reshape(dims);
+            NDArray x = Text(1, 40, 3), y = Text(2, 40, 3), row = Text(4, 3), c = (np.arange(40) % 3 == 0).reshape(40, 1), full = (np.arange(120) % 7 < 3).reshape(40, 3);
+            foreach (var (how, condition, other) in new[] { ("a value per row", c, y), ("a value per row, a row", c, row), ("a value per element", full, y), ("a value per element, a row", full, row) })
+            {
+                NDArray result = np.where(condition, x, other);
+                for (int i = 0; i < 40; i++)
+                    for (int j = 0; j < 3; j++)
+                    {
+                        bool taken = (bool)condition[i, condition.shape[1] == 1 ? 0 : j];
+                        string expected = (string)(taken ? x[i, j] : other.ndim == 1 ? other[j] : other[i, j]);
+                        Assert.AreEqual(expected, (string)result[i, j], $"{how}: [{i}, {j}]");
+                    }
             }
         }
 

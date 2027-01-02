@@ -40,7 +40,7 @@ namespace NumSharp.Backends.Strings
     internal static unsafe class NDStringMethods
     {
         /// <summary><c>np.iinfo(np.int64).max</c>: the wrappers' <c>end=None</c> and <c>replace</c>'s count search bound.</summary>
-        internal const long Max = long.MaxValue;
+        private const long Max = long.MaxValue;
 
         /// <summary>The int64 descriptor every integer parameter is cast to (NumPy's promoters' <c>Int64DType</c>).</summary>
         private static DType Int64Descr => DType.From(NPTypeCode.Int64);
@@ -83,7 +83,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="a">The first text operand.</param>
         /// <param name="b">The second text operand.</param>
         /// <returns>The loop class.</returns>
-        internal static TextLoop ResolvePair(NDArray a, NDArray b)
+        private static TextLoop ResolvePair(NDArray a, NDArray b)
         {
             bool aT = NDStringUfuncs.IsVString(a), bT = NDStringUfuncs.IsVString(b);
             if (IsBytes(a) && IsBytes(b))
@@ -854,7 +854,7 @@ namespace NumSharp.Backends.Strings
 
         /// <summary>NumPy's reduction error for the maximum of an empty size array.</summary>
         /// <returns>The exception (not thrown).</returns>
-        internal static ValueError ZeroSizeMaximum() => new ValueError("zero-size array to reduction operation maximum which has no identity");
+        private static ValueError ZeroSizeMaximum() => new ValueError("zero-size array to reduction operation maximum which has no identity");
 
         // =============================================================================================================
         // expandtabs (S / U)

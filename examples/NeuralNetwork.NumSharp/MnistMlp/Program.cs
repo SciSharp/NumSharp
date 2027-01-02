@@ -30,9 +30,9 @@ namespace NeuralNetwork.NumSharp.MnistMlp
     ///   3. Training — 2-layer MLP (784 -> 128 ReLU -> 10) with Adam +
     ///      SoftmaxCrossEntropy loss. Per-epoch loss / accuracy, plus final
     ///      test-set accuracy.
-    ///   4. Instrumentation — IL kernel-cache delta and NDExpr delegate-slot
-    ///      count, showing the fused kernels are compiled exactly once and
-    ///      reused across every forward/backward pass.
+    ///   4. Instrumentation — IL kernel-cache delta, showing the fused kernels
+    ///      are compiled exactly once and reused across every forward/backward
+    ///      pass.
     /// </summary>
     public static class Program
     {
@@ -99,9 +99,8 @@ namespace NeuralNetwork.NumSharp.MnistMlp
 
             // ---- 6. Instrumentation ----
             int cacheAfter = GeneratedDelegates.InnerLoopCount;
-            Console.WriteLine("Kernel / delegate instrumentation:");
+            Console.WriteLine("Kernel instrumentation:");
             Console.WriteLine($"  IL kernel cache entries : {cacheBefore} -> {cacheAfter} (delta {cacheAfter - cacheBefore})");
-            Console.WriteLine($"  NDExpr delegate slots  : {DelegateSlots.RegisteredCount}");
             Console.WriteLine("  (Cache delta is a small constant: one kernel per unique expression + dtype");
             Console.WriteLine("   combination. Compiled once, hit on every subsequent forward/backward pass.)");
 

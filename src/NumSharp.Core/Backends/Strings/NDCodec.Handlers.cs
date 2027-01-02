@@ -39,7 +39,7 @@ namespace NumSharp.Backends.Strings
     internal sealed unsafe class NDCodecSink : IDisposable
     {
         /// <summary>The size of a unit in bytes: 1 (an encode's bytes) or 4 (a decode's code points).</summary>
-        internal readonly int UnitSize;
+        private readonly int UnitSize;
 
         /// <summary>The pool buffer behind <see cref="Data"/>.</summary>
         private NDArray _buffer;
@@ -48,7 +48,7 @@ namespace NumSharp.Backends.Strings
         internal byte* Data;
 
         /// <summary>The capacity in units.</summary>
-        internal long Capacity;
+        private long Capacity;
 
         /// <summary>The number of units written.</summary>
         internal long Count;
@@ -122,7 +122,7 @@ namespace NumSharp.Backends.Strings
         /// <summary>Appends ASCII bytes as code points (a code-point output: a decode handler's replacement).</summary>
         /// <param name="ascii">The bytes.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void PutAsciiPoints(ReadOnlySpan<byte> ascii)
+        private void PutAsciiPoints(ReadOnlySpan<byte> ascii)
         {
             Reserve(ascii.Length);
             uint* dst = (uint*)Data + Count;
@@ -185,7 +185,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="end">One past its last.</param>
         /// <param name="reason">CPython's reason text.</param>
         /// <returns>The exception (not thrown).</returns>
-        internal static UnicodeDecodeError DecodeError(string encoding, byte* s, long size, long start, long end, string reason)
+        private static UnicodeDecodeError DecodeError(string encoding, byte* s, long size, long start, long end, string reason)
             => TextIOCodec.DecodeError(encoding, new ReadOnlySpan<byte>(s, checked((int)size)), checked((int)start), checked((int)end), reason);
 
         /// <summary>
@@ -227,7 +227,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="UnicodeEncodeError"><c>strict</c>; <c>surrogatepass</c> for a codec that is not UTF-8 / 16 / 32 or a
         ///     non-surrogate in the range; <c>surrogateescape</c> for a character outside U+DC80..U+DCFF.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static ReadOnlySpan<byte> CallEncodeHandler(NDCodecErrors errors, string encoding, string reason, uint* s, long n,
+        private static ReadOnlySpan<byte> CallEncodeHandler(NDCodecErrors errors, string encoding, string reason, uint* s, long n,
             long start, long end, out bool isBytes, out long newpos)
         {
             isBytes = false;
@@ -419,7 +419,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="end">One past the last.</param>
         /// <param name="sink">The byte output.</param>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void PutBackslashReplace(uint* s, long start, long end, NDCodecSink sink)
+        private static void PutBackslashReplace(uint* s, long start, long end, NDCodecSink sink)
         {
             sink.Reserve((end - start) * 10);
             var dst = new Span<byte>(sink.Data + sink.Count, checked((int)((end - start) * 10)));
@@ -439,7 +439,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="end">One past the last.</param>
         /// <param name="sink">The byte output.</param>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static void PutXmlCharRefReplace(uint* s, long start, long end, NDCodecSink sink)
+        private static void PutXmlCharRefReplace(uint* s, long start, long end, NDCodecSink sink)
         {
             // "&#" + at most 11 characters of a C int ("-2147483648") + ";".
             sink.Reserve((end - start) * 14);
@@ -460,7 +460,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="p">The destination.</param>
         /// <param name="w">The write position, advanced past the text.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void FormatCInt(int v, byte* p, ref int w)
+        private static void FormatCInt(int v, byte* p, ref int w)
         {
             if (v == 0)
             {
@@ -509,7 +509,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="TypeError"><c>xmlcharrefreplace</c> / <c>namereplace</c>: <c>don't know how to handle
         ///     UnicodeDecodeError in error callback</c>.</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static long CallDecodeHandler(NDCodecErrors errors, string encoding, string reason, byte* s, long size, long start,
+        private static long CallDecodeHandler(NDCodecErrors errors, string encoding, string reason, byte* s, long size, long start,
             long end, NDCodecSink sink)
         {
             switch (errors.Generic)

@@ -421,7 +421,7 @@ namespace NumSharp
         /// </summary>
         /// <returns>The ranks.</returns>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        internal unsafe NDArray Ranks()
+        private unsafe NDArray Ranks()
         {
             ThrowIfDisposed();
             var result = new NDArray(NPTypeCode.Int64, new Shape(Ids.Shape.dimensions, copy: false), false);

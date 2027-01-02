@@ -825,7 +825,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="ruleDescr">The descriptor whose NA rule the loop read (a case map's error quotes its NA object's
         ///     Python type), or null.</param>
         /// <returns>The exception (not thrown).</returns>
-        internal static Exception Raise(VStringMethodError error, string ufunc, DType ruleDescr = null) => error switch
+        private static Exception Raise(VStringMethodError error, string ufunc, DType ruleDescr = null) => error switch
         {
             VStringMethodError.CaseMapNull => new TypeError(
                 $"descriptor '{ufunc}' for 'str' objects doesn't apply to a '{NDPyObject.TypeName(ruleDescr?.VString.na_object)}' object"),
@@ -906,7 +906,7 @@ namespace NumSharp.Backends.Strings
         /// <returns>The buffer, or null when the size cannot be allocated (the caller records a MemoryError).</returns>
         /// <remarks>Its contents do not survive a growth: the one user (a stepped slice's code-point index) rebuilds it per
         ///     element.</remarks>
-        internal static byte* Scratch(VStringMethodAux* aux, long bytes)
+        private static byte* Scratch(VStringMethodAux* aux, long bytes)
         {
             if (bytes <= aux->ScratchCapacity)
                 return aux->ScratchBuffer;
@@ -1486,7 +1486,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="type">The strip type.</param>
         /// <param name="first">Receives the kept text's byte offset.</param>
         /// <param name="bytes">Receives its byte count.</param>
-        internal static void StripWhitespaceCore(byte* s, long size, int type, out long first, out long bytes)
+        private static void StripWhitespaceCore(byte* s, long size, int type, out long first, out long bytes)
         {
             long len = CodePoints(s, size);
             if (len == 0)
@@ -1589,7 +1589,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="type">The strip type.</param>
         /// <param name="first">Receives the kept text's byte offset.</param>
         /// <param name="bytes">Receives its byte count.</param>
-        internal static void StripCharsCore(byte* s, long size, byte* chars, long csize, int type, out long first, out long bytes)
+        private static void StripCharsCore(byte* s, long size, byte* chars, long csize, int type, out long first, out long bytes)
         {
             long len1 = CodePoints(s, size);
             if (len1 == 0)

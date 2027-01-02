@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 // =============================================================================
 // SINGLE-PRECISION port of pocketfft's cfftp<T0> — the complex mixed-radix
@@ -19,11 +20,18 @@ using System.Runtime.CompilerServices;
 
 namespace NumSharp.Fourier
 {
-    public sealed unsafe class CfftpF
+    /// <summary>
+    ///     pocketfft's complex mixed-radix FFTPACK plan in single precision (<c>cfftp&lt;float&gt;</c>, numpy's
+    ///     complex64 loop): the factorization and float twiddles of one length, and the scalar transform of one line
+    ///     (<see cref="Exec"/>). The batched engine runs the same passes on several lines through this plan's
+    ///     <see cref="ICfftpData{TS}"/> view.
+    /// </summary>
+    public sealed unsafe class CfftpF : ICfftpData<float>
     {
         private sealed class FctData
         {
             public long fct;
+            public Frequencies<float> frequencies;
             public CmplxF[] tw;   // (ip-1)*(ido-1) twiddles; may be empty
             public CmplxF[] tws;  // ip extra twiddles for passg (ip>11); else null
         }
@@ -32,6 +40,25 @@ namespace NumSharp.Fourier
         private readonly List<FctData> fact = new List<FctData>();
 
         public long Length => length;
+
+        // ---- the batched engine's view of this plan (FftBatch<float>.PassAll): the same factors and float twiddle
+        //      arrays, reinterpreted (CmplxF and Tw<float> share their layout) ----
+
+        /// <inheritdoc/>
+        long ICfftpData<float>.Length => length;
+
+        /// <inheritdoc/>
+        int ICfftpData<float>.FactorCount => fact.Count;
+
+        /// <inheritdoc/>
+        long ICfftpData<float>.FactorAt(int k) => fact[k].fct;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<float>> ICfftpData<float>.TwiddlesAt(int k) => MemoryMarshal.Cast<CmplxF, Tw<float>>(fact[k].tw);
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<float>> ICfftpData<float>.ExtraTwiddlesAt(int k)
+            => fact[k].tws is null ? default : MemoryMarshal.Cast<CmplxF, Tw<float>>(fact[k].tws);
 
         public CfftpF(long length_)
         {
@@ -80,6 +107,8 @@ namespace NumSharp.Fourier
                     for (long j = 0; j < ip; ++j)
                         tws[j] = TwiddleF.At(twiddle, j * l1 * ido);
                     fact[k].tws = tws;
+                    fixed (CmplxF* roots = tws)
+                        fact[k].frequencies = Frequencies<float>.Create(ip, l1, ido, (float*)roots, complex: true);
                 }
                 l1 *= ip;
             }
@@ -642,7 +671,9 @@ namespace NumSharp.Fourier
                             else if (ip == 11) Pass11(ido, l1, p1, p2, tw, fwd);
                             else
                             {
-                                Passg(ido, ip, l1, p1, p2, tw, tws, fwd);
+                                if (ido != 1 || !(fact[k1].frequencies?.Complex((float*)p1, (float*)p2, fwd)
+                                    ?? RadixSums.TryComplex(l1, ip, (float*)p1, (float*)p2, (float*)tws, fwd)))
+                                    Passg(ido, ip, l1, p1, p2, tw, tws, fwd);
                                 { CmplxF* t = p1; p1 = p2; p2 = t; }
                             }
                         }

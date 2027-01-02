@@ -477,6 +477,8 @@ namespace NumSharp.Backends
                 }
                 // else: unreachable — a leading non-1 dim beyond the region's rank was refused by the rule above.
             }
+            // The stripped view counts a reference on the value's buffer, and is this call's own: released on return.
+            using NDArray stripped = ReferenceEquals(vForBc, value) ? null : vForBc;
 
             // Fast path: the (squeezed) value exactly fills the region in C-order.
             if (vForBc.Shape.size == subShape.size && vForBc.Shape.dimensions.SequenceEqual(subShape.dimensions))
@@ -520,8 +522,9 @@ namespace NumSharp.Backends
             // incompatible smaller value through and then copied it PARTIALLY — e.g.
             // a[0] = [1,2] into a (4,) row wrote [1,2,_,_]. NumPy raises a ValueError here, which the rule above raised
             // with NumPy's text, so the (stripped) value is known to broadcast: broadcast_to only builds the stride-0 view.
-            // np.broadcast_to's body for an array source
-            NDArray broadcasted = NDArray.broadcast_to(vForBc, subShape);
+            // np.broadcast_to's body for an array source. The view counts a reference on the value's buffer: it is released here,
+            // or the caller's own Dispose of the value would not free it.
+            using NDArray broadcasted = NDArray.broadcast_to(vForBc, subShape);
 
             // A valid broadcast that needs stretching (value smaller than the region, or a
             // different but compatible rank) -> copy through the iterator, which honours the

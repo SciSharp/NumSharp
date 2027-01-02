@@ -55,5 +55,42 @@ namespace NumSharp.Tests
                 }
             }
         }
+
+        /// <summary>
+        ///     A reshape that gives an empty array fills its strides as NumPy's <c>_array_fill_strides</c> does: the running
+        ///     product of the itemsize SKIPS every extent of 0, so an axis left of a zero extent keeps the product of the
+        ///     non-zero extents to its right. NumPy 2.5.4: <c>np.zeros((0, 3)).reshape(3, 0)</c> → <c>(8, 8)</c>,
+        ///     <c>np.zeros((2, 0)).reshape(2, 0, 3)</c> → <c>(24, 24, 8)</c>, <c>np.arange(12)[:0].reshape(3, 0, 2)</c> →
+        ///     <c>(16, 16, 8)</c>; NumSharp multiplies the zero in and gives <c>(0, 8)</c>, <c>(0, 24, 8)</c>,
+        ///     <c>(0, 16, 8)</c>. The four reshapes NumSharp already answers as NumPy (a zero extent first, a same-shape
+        ///     reshape keeping the allocation's all-zero strides, a flat reshape) are asserted too, so a fix cannot trade them
+        ///     away. Found by the 2026-11-05 view-flags session ("strides np.reshape gives an empty array"), pinned by the
+        ///     2026-11-19 transcript audit.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the zero extent is multiplied in.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "empty-strides")]
+        public void EmptyReshape_ShouldFillStridesSkippingZeroExtents()
+        {
+            using var z03 = np.zeros(new Shape(0, 3));
+            using var z20 = np.zeros(new Shape(2, 0));
+            using var a12 = np.arange(12);
+            using var rows = a12.reshape(4, 3);
+            foreach (var (name, view, strides) in new (string, NDArray, long[])[]
+                     {
+                         // NumSharp multiplies the zero in today.
+                         ("np.zeros((0, 3)).reshape(3, 0)", z03.reshape(3, 0), new long[] { 8, 8 }),
+                         ("np.zeros((2, 0)).reshape(2, 0, 3)", z20.reshape(2, 0, 3), new long[] { 24, 24, 8 }),
+                         ("np.arange(12)[:0].reshape(3, 0, 2)", a12[":0"].reshape(3, 0, 2), new long[] { 16, 16, 8 }),
+                         // Already NumPy's.
+                         ("np.zeros((2, 0)).reshape(0, 2)", z20.reshape(0, 2), new long[] { 16, 8 }),
+                         ("np.zeros((0, 3)).reshape(0, 3)", z03.reshape(0, 3), new long[] { 0, 0 }),
+                         ("np.zeros((0, 3)).reshape(-1)", z03.reshape(-1), new long[] { 8 }),
+                         ("np.arange(12).reshape(4, 3)[:0].reshape(0, 4)", rows[":0"].reshape(0, 4), new long[] { 32, 8 }),
+                     })
+            {
+                using (view)
+                    view.strides.Should().Equal(strides, $"{name}: NumPy's strides skip the zero extent");
+            }
+        }
     }
 }

@@ -1142,7 +1142,7 @@ namespace NumSharp.Utilities
             return -1; // not found
         }
 
-        internal static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, long length)
+        private static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1157,7 +1157,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, long length)
+        private static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1172,7 +1172,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, long length)
+        private static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1188,7 +1188,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, long length)
+        private static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1204,7 +1204,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, long length)
+        private static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1222,7 +1222,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, long length)
+        private static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1240,7 +1240,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, T value3, long length)
+        private static long IndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, T value3, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1259,7 +1259,7 @@ namespace NumSharp.Utilities
             return -1;
         }
 
-        internal static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, T value3, long length)
+        private static long LastIndexOfAnyExcept<T>(ref T searchSpace, T value0, T value1, T value2, T value3, long length)
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1437,7 +1437,7 @@ namespace NumSharp.Utilities
             return NonPackedContainsValueType(ref searchSpace, value, length);
         }
 
-        internal static bool NonPackedContainsValueType<T>(ref T searchSpace, T value, long length) where T : struct, INumber<T>
+        private static bool NonPackedContainsValueType<T>(ref T searchSpace, T value, long length) where T : struct, INumber<T>
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1592,7 +1592,7 @@ namespace NumSharp.Utilities
             return NonPackedIndexOfValueType(ref searchSpace, value, length);
         }
 
-        internal static long NonPackedIndexOfValueType<T>(ref T searchSpace, T value, long length) where T : struct, INumber<T>
+        private static long NonPackedIndexOfValueType<T>(ref T searchSpace, T value, long length) where T : struct, INumber<T>
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1745,7 +1745,7 @@ namespace NumSharp.Utilities
             return NonPackedLastIndexOfValueType(ref searchSpace, value, length);
         }
 
-        internal static long NonPackedLastIndexOfValueType<T>(ref T searchSpace, T value, long length) where T : struct, INumber<T>
+        private static long NonPackedLastIndexOfValueType<T>(ref T searchSpace, T value, long length) where T : struct, INumber<T>
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -1890,12 +1890,12 @@ namespace NumSharp.Utilities
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static long IndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, long length) where T : struct, INumber<T>
+        private static long IndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, long length) where T : struct, INumber<T>
         {
             return NonPackedIndexOfAnyValueType(ref searchSpace, value0, value1, length);
         }
 
-        internal static long NonPackedIndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, long length) where T : struct, INumber<T>
+        private static long NonPackedIndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, long length) where T : struct, INumber<T>
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 
@@ -2036,12 +2036,12 @@ namespace NumSharp.Utilities
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static long IndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, T value2, long length) where T : struct, INumber<T>
+        private static long IndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, T value2, long length) where T : struct, INumber<T>
         {
             return NonPackedIndexOfAnyValueType(ref searchSpace, value0, value1, value2, length);
         }
 
-        internal static long NonPackedIndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, T value2, long length) where T : struct, INumber<T>
+        private static long NonPackedIndexOfAnyValueType<T>(ref T searchSpace, T value0, T value1, T value2, long length) where T : struct, INumber<T>
         {
             Debug.Assert(length >= 0, "Expected non-negative length");
 

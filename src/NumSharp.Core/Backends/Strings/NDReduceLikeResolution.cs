@@ -86,7 +86,7 @@ namespace NumSharp.Backends.Strings
         internal ReduceLoopKind Kind { get; }
 
         /// <summary>The loop's DTypes: slot 0 is the accumulator (the out), slot 1 the reduced input, slot 2 the output.</summary>
-        internal DTypeMeta[] LoopDTypes { get; }
+        private DTypeMeta[] LoopDTypes { get; }
 
         /// <summary>
         ///     The descriptors the loop runs with: <c>[0]</c> and <c>[2]</c> are the accumulator's (NumPy replaces the first by
@@ -95,7 +95,7 @@ namespace NumSharp.Backends.Strings
         internal DType[] Descriptors { get; }
 
         /// <summary>True for a repeat loop whose COUNT is the first operand (<c>(int64, S, S)</c>, <c>(int64, T, T)</c>).</summary>
-        internal bool CountFirst => Kind is ReduceLoopKind.StringRepeat or ReduceLoopKind.VStringRepeat
+        private bool CountFirst => Kind is ReduceLoopKind.StringRepeat or ReduceLoopKind.VStringRepeat
                                     && LoopDTypes[0] is not StringDTypeMeta && LoopDTypes[0] is not VStringDTypeMeta;
     }
 

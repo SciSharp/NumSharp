@@ -310,7 +310,11 @@ namespace NumSharp.Tests.Sorting
             bool ascending = true;
             for (int i = 1; i < n - 5 && ascending; i++)
                 ascending = idx[i] > idx[i - 1];
-            ascending.Should().BeTrue();
+            // With SIMD disabled or the edge limit below five, this same
+            // seeded input takes quickselect and scatters the other indices.
+            bool disabled = int.TryParse(Environment.GetEnvironmentVariable("NS_EDGE_SELECT_MAX"), out int max)
+                            && max is >= 0 and < 5;
+            ascending.Should().Be(System.Numerics.Vector.IsHardwareAccelerated && !disabled);
             AssertArgPartition<float>(a, g, n - 5);
         }
     }

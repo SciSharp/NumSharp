@@ -242,6 +242,30 @@ namespace NumSharp.Tests.Logic
         }
 
         /// <summary>
+        ///     What replaces a number is not replaced again: a NaN filled with an infinity stays one, and a +inf filled with -inf keeps
+        ///     it, because NumPy finds the three masks before the first fill.
+        /// </summary>
+        /// <remarks>Printed by NumPy 2.5.4. The masks were found between the fills until 2026-12-23, so an array of fills holding an
+        ///     infinity gave the largest number instead.</remarks>
+        [TestMethod]
+        public void nan_to_num_AFillThatIsAnInfinity_StaysOne()
+        {
+            using var x = np.array(new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, 1.0 });
+            using var infinities = np.array(new[] { double.PositiveInfinity, 1, 2, 3 });
+            using var negatives = np.array(new[] { double.NegativeInfinity, double.NegativeInfinity, 0, 0 });
+            double[] Of(object nan, object posinf = null, object neginf = null)
+            {
+                using var r = np.nan_to_num(x, nan: nan, posinf: posinf, neginf: neginf);
+                return r.ToArray<double>();
+            }
+
+            Of(infinities).Should().Equal(double.PositiveInfinity, double.MaxValue, -double.MaxValue, 1);
+            Of(negatives, neginf: 5.0).Should().Equal(double.NegativeInfinity, double.MaxValue, 5, 1);
+            Of(0.0, negatives, 9.0).Should().Equal(0, double.NegativeInfinity, 9, 1);
+            Of(double.PositiveInfinity, 1.5).Should().Equal(double.PositiveInfinity, 1.5, -double.MaxValue, 1);
+        }
+
+        /// <summary>
         ///     A complex fill is refused as text is (complex -> float is not same_kind): NumPy's TypeError text for a float64
         ///     destination (NumPy names complex64 for a float32 / float16 one; NumSharp has one complex width). A char fill
         ///     is NumSharp's uint16 code unit, which NumPy's uint16 scalar fills as its value. Probed against numpy 2.4.2.

@@ -30,6 +30,7 @@ namespace NumSharp.Tests.Build.Analyzer
         private const string Prelude = @"
 using System;
 using NumSharp;
+using NumSharp.Backends.Iteration;
 /// <summary>The compiled proof snippet: one assignment per case, never run.</summary>
 public static class Calls
 {
@@ -45,6 +46,7 @@ public static class Calls
         int? nax = 1;
         int[] arr = { 0, 2 };
         NDAxis ndx = (0, 2);
+        NDExpr e = NDExpr.Arr(a) * 2;
         object sink;
 ";
 
@@ -97,6 +99,16 @@ public static class Calls
             ("np.linalg.vector_norm(a, (0, 2))", "NDAxis?"), ("np.linalg.vector_norm(a)", "NDAxis?"),
             ("np.apply_over_axes(f, a, 1)", "int"), ("np.apply_over_axes(f, a, new[] { 0, 2 })", "int[]"),
             ("np.apply_over_axes(f, a, (0, 2))", "NDAxis"),
+            // The reductions of an expression (np.*'s signatures less out=): over an expression, and over an array that
+            // converts to one. Var's second argument is the axis, as np.var's is.
+            ("NDExpr.Sum(e)", "NDAxis?"), ("NDExpr.Sum(e, 1)", "int"), ("NDExpr.Sum(a, 1)", "int"), ("NDExpr.Sum(e, nax)", "NDAxis?"),
+            ("NDExpr.Sum(e, null)", "int[]"), ("NDExpr.Sum(e, arr)", "int[]"), ("NDExpr.Sum(e, (0, 2))", "NDAxis?"),
+            ("NDExpr.Sum(a, keepdims: true)", "NDAxis?"), ("NDExpr.Sum(e, 1, np.float64, true, 3, a > 2)", "int"),
+            ("NDExpr.Mean(e, where: e > 0)", "NDAxis?"), ("NDExpr.Var(e, 1)", "int"), ("NDExpr.Var(e, ddof: 1)", "NDAxis?"),
+            ("NDExpr.Std(a, (0, 1), mean: NDExpr.Mean(a, (0, 1), keepdims: true))", "NDAxis?"), ("NDExpr.Max(e, 1, true)", "int"),
+            ("NDExpr.Any(e, null)", "int[]"), ("NDExpr.CountNonzero(e, 0)", "int"), ("NDExpr.ArgMax(e, 1)", "int?"),
+            ("NDExpr.ArgMax(e, null)", "int?"), ("NDExpr.ArgMin(e, (0, 1))", "NDAxis?"), ("NDExpr.ArgMin(e)", "NDAxis?"),
+            ("NDExpr.Average(e, 1, a)", "int"), ("NDExpr.Average(e, weights: a)", "NDAxis?"), ("NDExpr.Average(a, (0, 1), a)", "NDAxis?"),
         };
 
         /// <summary>The spellings that must NOT bind (each a compile error code).</summary>
@@ -104,6 +116,9 @@ public static class Calls
         {
             ("np.sum(a, default)", "CS0121"), ("np.mean(a, axis: default)", "CS0121"), ("np.fft.fftshift(a, default)", "CS0121"),
             ("np.linalg.norm(a, null, default)", "CS0121"), ("np.sum(a, 1L)", "CS1503"),
+            // The argument orders the expression factories had before 2026-12-22 fail to compile; none binds to another meaning.
+            ("NDExpr.Sum(e, true)", "CS1503"), ("NDExpr.Sum(e, 0, true)", "CS1503"), ("NDExpr.Var(e, true, 1)", "CS1503"),
+            ("NDExpr.Var(e, 0, false, 1)", "CS1503"), ("NDExpr.Average(e, a)", "CS1503"), ("NDExpr.Average(e, a, 0)", "CS1503"),
         };
 
         /// <summary>

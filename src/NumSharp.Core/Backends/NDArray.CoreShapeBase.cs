@@ -276,9 +276,12 @@ namespace NumSharp
         /// <exception cref="InvalidCastException">An array that does not cast to the result dtype (np.concatenate's
         ///     refusal).</exception>
         /// <remarks>It sees plain arrays only: the woven public function hands it the plain view of a subclass operand
-        ///     and answers for the class itself (NDSubclass). The trailing underscore is NumPy's convention for a name
+        ///     and answers for the class itself (NDSubclass). Scoped by <c>[NDScoped]</c>: the atleast_2d views are
+        ///     released on return, so an input's buffer is freed by its own <c>Dispose</c>; an input that is 2-d already
+        ///     passes through as itself and is never disposed. The trailing underscore is NumPy's convention for a name
         ///     already taken (D18): <see cref="vstack(NDArray[])"/> is the array object's public instance method that
         ///     stacks the array with others.</remarks>
+        [NDScoped]
         [GetSubType("tup")]
         internal static NDArray vstack_(NDArray[] tup, DType dtype = null, string casting = "same_kind")
         {
@@ -307,9 +310,11 @@ namespace NumSharp
         /// <exception cref="IncorrectShapeException">Ranks or extents that np.concatenate refuses.</exception>
         /// <exception cref="InvalidCastException">An array that does not cast to the result dtype.</exception>
         /// <remarks>It sees plain arrays only: the woven public function hands it the plain view of a subclass operand
-        ///     and answers for the class itself (NDSubclass). The trailing underscore is NumPy's convention for a name
-        ///     already taken (D18): <see cref="hstack(NDArray[])"/> is the array object's public instance method that
-        ///     stacks the array with others.</remarks>
+        ///     and answers for the class itself (NDSubclass). Scoped by <c>[NDScoped]</c>: the atleast_1d view of a 0-d
+        ///     input is released on return, and every other input passes through as itself and is never disposed. The
+        ///     trailing underscore is NumPy's convention for a name already taken (D18): <see cref="hstack(NDArray[])"/>
+        ///     is the array object's public instance method that stacks the array with others.</remarks>
+        [NDScoped]
         [GetSubType("tup")]
         internal static NDArray hstack_(NDArray[] tup, DType dtype = null, string casting = "same_kind")
         {
@@ -347,7 +352,10 @@ namespace NumSharp
         /// <exception cref="ArgumentException">Both <paramref name="out"/> and <paramref name="dtype"/> (np.concatenate's
         ///     refusal; NumPy's TypeError, the same pin).</exception>
         /// <remarks>It sees plain arrays only: the woven public function hands it the plain view of a subclass operand
-        ///     and answers for the class itself (NDSubclass).</remarks>
+        ///     and answers for the class itself (NDSubclass). Scoped by <c>[NDScoped]</c>: the expanded views are released
+        ///     on return, exceptions included, so an input's buffer is freed by its own <c>Dispose</c>;
+        ///     <paramref name="out"/> was made by the caller and is never disposed.</remarks>
+        [NDScoped]
         [GetSubType("arrays")]
         internal static NDArray stack(NDArray[] arrays, int axis, NDArray @out = null, DType dtype = null,
             string casting = "same_kind")
@@ -484,6 +492,10 @@ namespace NumSharp
         /// <exception cref="TypeError">A tuple anywhere in the nesting.</exception>
         /// <exception cref="IncorrectShapeException">Blocks whose ranks or extents np.concatenate refuses.</exception>
         /// <exception cref="InvalidCastException">A block that does not cast to the result dtype.</exception>
+        /// <remarks>Scoped by <c>[NDScoped]</c>: the leaves' padded views (<see cref="AtLeastNdView"/>) and the arrays made of
+        ///     C# scalars are released on return, exceptions included; a leaf that needs no padding is the caller's own array
+        ///     and is never disposed.</remarks>
+        [NDScoped]
         private static NDArray BlockCore(object arrays, out bool tookSlicingRoute)
         {
             var (normalized, listNdim, resultNdim, finalSize) = _block_setup(arrays);

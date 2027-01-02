@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Utilities;
@@ -11,8 +13,8 @@ namespace NumSharp.Backends.Sorting
 {
     /// <summary>
     /// Along-axis partition / argpartition, structured exactly like NumPy's
-    /// <c>PyArray_Partition</c> / <c>PyArray_ArgPartition</c> (item_selection.c): the SAME
-    /// <see cref="AxisSort.DriveAllButAxis"/> NDIter drive hands one 1-D line per call to an
+    /// <c>PyArray_Partition</c> / <c>PyArray_ArgPartition</c> (item_selection.c): each call hands one
+    /// 1-D line (via <see cref="AxisSort.DriveAllButAxis"/> for ranks above two) to an
     /// introselect kernel (<see cref="QuickSelect"/> — the primitive already backing
     /// median/percentile/quantile), around the caller's pre-validated, pre-sorted kth list.
     ///
@@ -25,7 +27,7 @@ namespace NumSharp.Backends.Sorting
     /// (<see cref="QuickSelect"/>'s exact port): a float line holding NaN under NumPy's NaN-aware order (the NaNs take
     /// part in the swaps and end the line with their own bits), a complex line under CDOUBLE_LT, so ties and NaNs land
     /// where NumPy puts them. A single kth (x86-simd-sort's in NumPy for the 32- and 64-bit types, an arrangement no
-    /// select reproduces) keeps the select it always ran: the edge selection, the single-kth select
+    /// select reproduces) uses the edge selection, the packed and block single-kth select
     /// (<see cref="QuickSelect.SelectSingleKth{T}(T*, long, long)"/>), and for the floats the NaN compaction (original
     /// NaN bit patterns preserved in the tail, in encounter order — the same policy as <see cref="AxisSort"/>'s argsort
     /// NaN tail); complex keeps its CDOUBLE_LT comparator select, whose NaN ordering is NOT a compactable "any-NaN-part
@@ -33,9 +35,38 @@ namespace NumSharp.Backends.Sorting
     /// </summary>
     internal static unsafe class AxisPartition
     {
+        private static NDArray PartitionCopy(NDArray a, int axis, long[] kth)
+        {
+            if (AxisSort.HasRepeatedLines(a, axis))
+            {
+                using var first = AxisSort.CopyLine(a, axis);
+                PartitionInPlaceCore(first, 0, kth);
+                return AxisSort.RepeatLine(a, axis, first, indices: false);
+            }
+            var result = a.copy('K');
+            PartitionInPlaceCore(result, axis, kth);
+            return result;
+        }
+
+        private static NDArray PartitionIndices(NDArray a, int axis, long[] kth)
+        {
+            if (AxisSort.HasRepeatedLines(a, axis))
+            {
+                using var first = AxisSort.CopyLine(a, axis);
+                using var indices = new NDArray(NPTypeCode.Int64, Shape.Vector(first.size), false);
+                ArgPartitionInto(first, indices, 0, kth);
+                return AxisSort.RepeatLine(a, axis, indices, indices: true);
+            }
+            // The line kernel already gathers by the source stride. A full
+            // contiguous temporary would copy each element a second time.
+            var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
+            ArgPartitionInto(a, ret, axis, kth);
+            return ret;
+        }
+
         // ============================ public entry points ============================
 
-        /// <summary>np.partition: fresh C-contiguous partitioned copy (axis=null flattens first).</summary>
+        /// <summary>np.partition: fresh keep-order copy (axis=null flattens in C order first).</summary>
         /// <param name="a">The array.</param>
         /// <param name="kth">The element index (or indices) to put in sorted position.</param>
         /// <param name="axis">The axis, or null for the flattened array.</param>
@@ -57,16 +88,14 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.ravel().copy('C');
+                var flat = a.flatten();
                 PartitionInPlaceCore(flat, 0, WidenKth(kth));
                 return flat;
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
             // NumPy partition = copy(order='K') + in-place (fromnumeric.partition verbatim):
             // an F input keeps F layout, strided/negative come back C (probed 2.4.2).
-            var res = a.copy('K');
-            PartitionInPlaceCore(res, ax, WidenKth(kth));
-            return res;
+            return PartitionCopy(a, ax, WidenKth(kth));
         }
 
         /// <summary>np.partition with an NDArray kth — NumPy's array form, which is what makes its
@@ -94,15 +123,13 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.ravel().copy('C');
+                var flat = a.flatten();
                 PartitionInPlaceCore(flat, 0, ExtractKthValues(kth));
                 return flat;
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
             // NumPy partition = copy(order='K') + in-place — same rule as the scalar-kth overload.
-            var res = a.copy('K');
-            PartitionInPlaceCore(res, ax, ExtractKthValues(kth));
-            return res;
+            return PartitionCopy(a, ax, ExtractKthValues(kth));
         }
 
         /// <summary>ndarray.partition: partitions <paramref name="a"/> in place along the axis
@@ -200,16 +227,13 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.Shape.IsContiguous ? a.reshape(a.size) : a.ravel().copy('C');
+                using var flat = a.ravel();
                 var outFlat = new NDArray(NPTypeCode.Int64, Shape.Vector(a.size), false);
                 ArgPartitionInto(flat, outFlat, 0, WidenKth(kth));
                 return outFlat;
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
-            var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgPartitionInto(src, ret, ax, WidenKth(kth));
-            return ret;
+            return PartitionIndices(a, ax, WidenKth(kth));
         }
 
         /// <summary>np.argpartition with an NDArray kth (staged validation — see the np.partition form).</summary>
@@ -238,16 +262,13 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.Shape.IsContiguous ? a.reshape(a.size) : a.ravel().copy('C');
+                using var flat = a.ravel();
                 var outFlat = new NDArray(NPTypeCode.Int64, Shape.Vector(a.size), false);
                 ArgPartitionInto(flat, outFlat, 0, ExtractKthValues(kth));
                 return outFlat;
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
-            var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgPartitionInto(src, ret, ax, ExtractKthValues(kth));
-            return ret;
+            return PartitionIndices(a, ax, ExtractKthValues(kth));
         }
 
         // ============================ validation (NumPy's order) ============================
@@ -456,30 +477,24 @@ namespace NumSharp.Backends.Sorting
                 nKth = ks.Length,
             };
 
-            // per-call scratch, reused across every line (the AxisSort buffer policy): the value
-            // gather buffer always, the NaN stash only for the float dtypes that compact. UNMANAGED
-            // so a line may exceed int.MaxValue (a managed byte[] element count caps at ~2^31), and
-            // POOLED: a fresh C-allocator buffer is first-touch page faults on every call (see
-            // AxisSort.ArgSortInto). Every Return passes the size its Take got.
+            // Strided lines gather values. A long Decimal line uses the
+            // same space for its keys and payload. Float lines rent a NaN
+            // stash lazily, only if single-kth compaction needs one.
             long lineBytes = N * elsize;
-            void* ps = null, pn = null;
             try
             {
-                ps = (void*)SizeBucketedBufferPool.Take(lineBytes);
-                if (NeedsNanTail(tc)) pn = (void*)SizeBucketedBufferPool.Take(lineBytes);
+                if (ctx.inStride != elsize || (tc == NPTypeCode.Decimal && N >= DecimalKeyMin))
+                    ctx.scratch = (byte*)SizeBucketedBufferPool.Take(lineBytes);
                 fixed (long* pk = ks)
                 {
-                    ctx.scratch = (byte*)ps;
-                    ctx.nanTail = (byte*)pn;
                     ctx.kth = pk;
-                    NDInnerLoopFunc kern = GetPartitionKernel(tc);
-                    AxisSort.DriveAllButAxis(new[] { target }, new[] { NDIterPerOpFlags.READWRITE }, axis, kern, &ctx);
+                    Drive(target, null, axis, elsize, GetPartitionKernel(tc), &ctx);
                 }
             }
             finally
             {
-                if (ps != null) SizeBucketedBufferPool.Return((IntPtr)ps, lineBytes);
-                if (pn != null) SizeBucketedBufferPool.Return((IntPtr)pn, lineBytes);
+                if (ctx.scratch != null) SizeBucketedBufferPool.Return((IntPtr)ctx.scratch, lineBytes);
+                if (ctx.nanTail != null) SizeBucketedBufferPool.Return((IntPtr)ctx.nanTail, lineBytes);
             }
         }
 
@@ -500,34 +515,55 @@ namespace NumSharp.Backends.Sorting
                 nKth = ks.Length,
             };
 
-            // argpartition always gathers (the source is read-only); idx is the answer column. Both
-            // are UNMANAGED so a line may exceed int.MaxValue (the int64 idx column would otherwise
-            // cap at ~2^31 elements), and POOLED (see PartitionInPlaceCore).
+            // The input is read-only. Its private work column holds values
+            // or exact keys. A unit-stride result is itself the index column.
             long lineBytes = N * elsize, idxBytes = N * sizeof(long);
-            void* ps = null; long* pi = null;
             try
             {
-                ps = (void*)SizeBucketedBufferPool.Take(lineBytes);
-                pi = (long*)SizeBucketedBufferPool.Take(idxBytes);
+                ctx.scratch = (byte*)SizeBucketedBufferPool.Take(lineBytes);
+                if (ctx.outStride != sizeof(long))
+                    ctx.idx = (long*)SizeBucketedBufferPool.Take(idxBytes);
                 fixed (long* pk = ks)
                 {
-                    ctx.scratch = (byte*)ps;
-                    ctx.idx = pi;
                     ctx.kth = pk;
-                    NDInnerLoopFunc kern = GetArgPartitionKernel(tc);
-                    AxisSort.DriveAllButAxis(new[] { src, dst },
-                        new[] { NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY }, axis, kern, &ctx);
+                    Drive(src, dst, axis, elsize, GetArgPartitionKernel(tc), &ctx);
                 }
             }
             finally
             {
-                if (ps != null) SizeBucketedBufferPool.Return((IntPtr)ps, lineBytes);
-                if (pi != null) SizeBucketedBufferPool.Return((IntPtr)pi, idxBytes);
+                if (ctx.scratch != null) SizeBucketedBufferPool.Return((IntPtr)ctx.scratch, lineBytes);
+                if (ctx.idx != null) SizeBucketedBufferPool.Return((IntPtr)ctx.idx, idxBytes);
             }
         }
 
-        private static bool NeedsNanTail(NPTypeCode tc)
-            => tc is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double;
+        private static void Drive(NDArray src, NDArray dst, int axis, int width, NDInnerLoopFunc kernel, PartCtx* ctx)
+        {
+            // A vector is one line. A matrix has just one outer stride.
+            // The line kernels use the byte strides in ctx even for reversed views.
+            if (src.ndim <= 2)
+            {
+                int outer = 1 - axis;
+                long count = src.ndim == 1 ? 1 : src.Shape.dimensions[outer];
+                long step = count == 1 ? 0 : src.Shape.strides[outer] * width;
+                long outStep = count == 1 || dst is null ? 0 : dst.Shape.strides[outer] * sizeof(long);
+                byte* a = (byte*)src.Address + src.Shape.offset * width;
+                byte* b = dst is null ? null : (byte*)dst.Address + dst.Shape.offset * sizeof(long);
+                void** line = stackalloc void*[2];
+                for (long i = 0; i < count; i++)
+                {
+                    line[0] = a + i * step;
+                    line[1] = b + i * outStep;
+                    kernel(line, null, 1, ctx);
+                }
+                GC.KeepAlive(src);
+                GC.KeepAlive(dst);
+            }
+            else if (dst is null)
+                AxisSort.DriveAllButAxis(new[] { src }, new[] { NDIterPerOpFlags.READWRITE }, axis, kernel, ctx);
+            else
+                AxisSort.DriveAllButAxis(new[] { src, dst },
+                    new[] { NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY }, axis, kernel, ctx);
+        }
 
         // line-partition context carried via NDIter auxdata (no per-call captures/allocations)
         private struct PartCtx
@@ -561,6 +597,8 @@ namespace NumSharp.Backends.Sorting
         {
             long n = c->n;
             long s = c->inStride;
+            if (typeof(T) == typeof(decimal) && n >= DecimalKeyMin && SelectDecimal(line, null, c))
+                return;
             if (s == sizeof(T))
             {
                 // A single kth near an end of a long line: one read finds that side's elements and O(m) writes place them
@@ -593,127 +631,75 @@ namespace NumSharp.Backends.Sorting
                 QuickSelect.PartitionAtMany(p, c->n, c->kth, c->nKth);
         }
 
-        /// <summary>Float dtypes around a SINGLE kth: stable NaN-compact (non-NaN prefix keeps encounter order, NaN bit
-        /// patterns stashed verbatim), introselect the prefix with raw compares, NaN tail written back.
-        /// kth entries pointing into the NaN tail are correct by construction (every slot there is NaN,
-        /// which is where a full NaN-last sort would put them). Several kth take <see cref="PartLineFloatMany{T}"/>:
-        /// NumPy's introselect_ in place, as NumPy runs it for several kth on every host (a single kth of a 32- or
-        /// 64-bit type is x86-simd-sort's on AVX2 / AVX-512 hosts, an arrangement no select reproduces).</summary>
-        /// <param name="line">The line's first element.</param>
-        /// <param name="c">The call's context (length, stride, kth list, scratch).</param>
-        private static void PartLineF32(byte* line, PartCtx* c)
+        // Floats with a single kth have a stable NaN tail. The finite
+        // prefix can compact in place because its write cursor never leads
+        // the read cursor. Multiple kth selections keep NaNs in the swaps.
+        private static void PartLineFloat<T>(byte* line, PartCtx* c) where T : unmanaged, IFloatingPointIeee754<T>
         {
-            long n = c->n; long s = c->inStride;
-            if (c->nKth > 1)
-            {
-                PartLineFloatMany<float>(line, c);
+            long n = c->n;
+            bool contiguous = c->inStride == sizeof(T);
+            if (contiguous && c->nKth == 1 && QuickSelect.TryEdgePartition((T*)line, n, c->kth[0]))
                 return;
-            }
-            // A contiguous line around a single kth near an end skips the compaction and the quickselect; the edge
-            // selection declines a line holding a NaN before it moves anything, and the compaction below handles it.
-            if (s == sizeof(float) && c->nKth == 1 && QuickSelect.TryEdgePartition((float*)line, n, c->kth[0]))
-                return;
-            float* buf = (float*)c->scratch; float* nans = (float*)c->nanTail;
-            long m = 0, q = 0;
-            for (long i = 0; i < n; i++) { float v = *(float*)(line + i * s); if (float.IsNaN(v)) nans[q++] = v; else buf[m++] = v; }
-            QuickSelect.SelectSingleKth(buf, m, c->kth[0]);
-            for (long i = 0; i < m; i++) *(float*)(line + i * s) = buf[i];
-            for (long i = 0; i < q; i++) *(float*)(line + (m + i) * s) = nans[i];
-        }
-
-        /// <summary>float64 lines: <see cref="PartLineF32"/>'s routes (several kth in place, a single kth compacted).</summary>
-        /// <param name="line">The line's first element.</param>
-        /// <param name="c">The call's context.</param>
-        private static void PartLineF64(byte* line, PartCtx* c)
-        {
-            long n = c->n; long s = c->inStride;
-            if (c->nKth > 1)
-            {
-                PartLineFloatMany<double>(line, c);
-                return;
-            }
-            // The edge selection first, as in PartLineF32 (a NaN line falls through to the compaction).
-            if (s == sizeof(double) && c->nKth == 1 && QuickSelect.TryEdgePartition((double*)line, n, c->kth[0]))
-                return;
-            double* buf = (double*)c->scratch; double* nans = (double*)c->nanTail;
-            long m = 0, q = 0;
-            for (long i = 0; i < n; i++) { double v = *(double*)(line + i * s); if (double.IsNaN(v)) nans[q++] = v; else buf[m++] = v; }
-            QuickSelect.SelectSingleKth(buf, m, c->kth[0]);
-            for (long i = 0; i < m; i++) *(double*)(line + i * s) = buf[i];
-            for (long i = 0; i < q; i++) *(double*)(line + (m + i) * s) = nans[i];
-        }
-
-        /// <summary>float16 lines: <see cref="PartLineF32"/>'s routes (several kth in place, a single kth compacted; no
-        /// edge selection, float16 has no vector lanes).</summary>
-        /// <param name="line">The line's first element.</param>
-        /// <param name="c">The call's context.</param>
-        private static void PartLineF16(byte* line, PartCtx* c)
-        {
-            long n = c->n; long s = c->inStride;
-            if (c->nKth > 1)
-            {
-                PartLineFloatMany<Half>(line, c);
-                return;
-            }
-            Half* buf = (Half*)c->scratch; Half* nans = (Half*)c->nanTail;
-            long m = 0, q = 0;
-            for (long i = 0; i < n; i++) { Half v = *(Half*)(line + i * s); if (Half.IsNaN(v)) nans[q++] = v; else buf[m++] = v; }
-            QuickSelect.SelectSingleKth(buf, m, c->kth[0]);
-            for (long i = 0; i < m; i++) *(Half*)(line + i * s) = buf[i];
-            for (long i = 0; i < q; i++) *(Half*)(line + (m + i) * s) = nans[i];
-        }
-
-        /// <summary>
-        ///     A float line around SEVERAL kth: NumPy's introselect_ over the whole line in place, under its raw order when
-        ///     the line holds no NaN and its NaN-aware order (DOUBLE_LT / FLOAT_LT / HALF_LT) when it does, so equal values
-        ///     (±0) and the NaNs (each with its own bits) land where NumPy's partition puts them.
-        /// </summary>
-        /// <typeparam name="T"><see cref="float"/>, <see cref="double"/> or <see cref="Half"/>.</typeparam>
-        /// <param name="line">The line's first element.</param>
-        /// <param name="c">The call's context (a strided line is gathered into its scratch and scattered back).</param>
-        /// <remarks>
-        ///     The NaN test is one read of the line; the NaN-aware order costs more per comparison, so only a line that
-        ///     holds a NaN pays it (under the raw order a NaN would break the unguarded scans' sentinels).
-        /// </remarks>
-        private static void PartLineFloatMany<T>(byte* line, PartCtx* c) where T : unmanaged, IComparable<T>
-        {
-            long n = c->n; long s = c->inStride;
-            bool contiguous = s == sizeof(T);
-            T* p = contiguous ? (T*)line : (T*)c->scratch;
-            if (!contiguous)
-                for (long i = 0; i < n; i++) p[i] = *(T*)(line + i * s);
-            if (HasNaN(p, n))
+            T* p = Gather<T>(line, c, contiguous);
+            if (!HasNaN(p, n))
+                SelectLine(p, c);
+            else if (c->nKth > 1)
                 QuickSelect.PartitionAtManyNaN(p, n, c->kth, c->nKth);
             else
-                QuickSelect.PartitionAtMany(p, n, c->kth, c->nKth);
+            {
+                if (c->nanTail == null)
+                    c->nanTail = (byte*)SizeBucketedBufferPool.Take(n * sizeof(T));
+                T* tail = (T*)c->nanTail;
+                long m = 0, q = 0;
+                for (long i = 0; i < n; i++)
+                {
+                    T value = p[i];
+                    if (T.IsNaN(value)) tail[q++] = value;
+                    else p[m++] = value;
+                }
+                QuickSelect.SelectSingleKth(p, m, c->kth[0]);
+                Buffer.MemoryCopy(tail, p + m, q * sizeof(T), q * sizeof(T));
+            }
             if (!contiguous)
-                for (long i = 0; i < n; i++) *(T*)(line + i * s) = p[i];
+                for (long i = 0; i < n; i++) *(T*)(line + i * c->inStride) = p[i];
         }
 
-        /// <summary>Whether a float line holds a NaN (any sign or payload).</summary>
-        /// <typeparam name="T"><see cref="float"/>, <see cref="double"/> or <see cref="Half"/>.</typeparam>
-        /// <param name="p">The line's first element (contiguous).</param>
-        /// <param name="n">The line's length.</param>
-        /// <returns>True when some element is NaN.</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool HasNaN<T>(T* p, long n) where T : unmanaged
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool HasNaN<T>(T* p, long n) where T : unmanaged, IFloatingPointIeee754<T>
         {
-            // x != x is true exactly for NaN; the typeof tests fold per instantiation.
-            if (typeof(T) == typeof(double))
+            long i = 0;
+            if (typeof(T) == typeof(double) && Avx.IsSupported)
             {
-                var d = (double*)p;
-                for (long i = 0; i < n; i++) if (d[i] != d[i]) return true;
+                for (; i <= n - 16; i += 16)
+                {
+                    double* start = (double*)p + i;
+                    var a = Avx.LoadVector256(start);
+                    var b = Avx.LoadVector256(start + 4);
+                    var c = Avx.LoadVector256(start + 8);
+                    var d = Avx.LoadVector256(start + 12);
+                    var left = Avx.CompareUnordered(a, b);
+                    var right = Avx.CompareUnordered(c, d);
+                    if (Avx.MoveMask(Avx.Or(left, right)) != 0) return true;
+                }
             }
-            else if (typeof(T) == typeof(float))
+            if (Vector256.IsHardwareAccelerated)
             {
-                var f = (float*)p;
-                for (long i = 0; i < n; i++) if (f[i] != f[i]) return true;
+                if (typeof(T) == typeof(Half))
+                {
+                    var mag = Vector256.Create((short)0x7fff);
+                    var inf = Vector256.Create((short)0x7c00);
+                    for (; i <= n - 16; i += 16)
+                        if (Vector256.GreaterThanAny(Vector256.Load((short*)p + i) & mag, inf))
+                            return true;
+                }
+                else
+                    for (; i <= n - Vector256<T>.Count; i += Vector256<T>.Count)
+                    {
+                        var x = Vector256.Load(p + i);
+                        if (!Vector256.EqualsAll(x, x)) return true;
+                    }
             }
-            else if (typeof(T) == typeof(Half))
-            {
-                var h = (ushort*)p;
-                for (long i = 0; i < n; i++) if ((h[i] & 0x7FFF) > 0x7C00) return true;
-            }
+            for (; i < n; i++) if (T.IsNaN(p[i])) return true;
             return false;
         }
 
@@ -744,146 +730,147 @@ namespace NumSharp.Backends.Sorting
         private static void SelectComplexLine(Complex* p, PartCtx* c)
         {
             if (c->nKth == 1)
-                QuickSelect.PartitionAtMany(p, c->n, c->kth, c->nKth, ComplexLess);
+                QuickSelect.SelectComplex(p, null, c->n, c->kth[0], ComplexLess);
             else
                 QuickSelect.PartitionAtManyComplex(p, c->n, c->kth, c->nKth);
         }
 
-        // ============================ argpartition line kernels ============================
+        private const int DecimalKeyMin = 256;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        // One Decimal slot holds the 64-bit key plus the 32-bit coefficient
+        // and flags. Carry those bits through the swaps instead of following
+        // random permutation cycles. The index form carries positions instead.
+        // No write reaches the input until every value has qualified.
+        private static bool SelectDecimal(byte* line, long* indices, PartCtx* c)
+        {
+            ulong* keys = (ulong*)c->scratch;
+            long* payload = indices != null ? indices : (long*)(keys + c->n);
+            if (!AxisSort.TryDecimalKeys(line, c->inStride, c->n, keys, payload,
+                    canonicalOnly: false, keepBits: indices == null))
+                return false;
+            if (c->nKth == 1)
+                QuickSelect.SelectSingleKth(keys, payload, c->n, c->kth[0]);
+            else
+                QuickSelect.PartitionAtMany(keys, payload, c->n, c->kth, c->nKth);
+            if (indices == null)
+            {
+                for (long i = 0; i < c->n; i++)
+                {
+                    long bits = payload[i];
+                    *(decimal*)(line + i * c->inStride) = new decimal(unchecked((int)bits), 0, 0,
+                        bits < 0, (byte)((bits >> 48) & 255));
+                }
+            }
+            return true;
+        }
+
+        private static T* Gather<T>(byte* line, PartCtx* c, bool inPlace = false) where T : unmanaged
+        {
+            if (inPlace) return (T*)line;
+            T* p = (T*)c->scratch;
+            long stride = c->inStride;
+            if (stride == sizeof(T))
+                Buffer.MemoryCopy(line, p, c->n * sizeof(T), c->n * sizeof(T));
+            else
+                for (long i = 0; i < c->n; i++) p[i] = *(T*)(line + i * stride);
+            return p;
+        }
+
+        private static long* Indices(byte* output, PartCtx* c)
+        {
+            long* idx = c->idx != null ? c->idx : (long*)output;
+            QuickSelect.FillIota((byte*)idx, sizeof(long), 0, 0, c->n);
+            return idx;
+        }
+
+        private static void ScatterIndices(byte* output, PartCtx* c)
+        {
+            if (c->idx != null)
+                for (long i = 0; i < c->n; i++) *(long*)(output + i * c->outStride) = c->idx[i];
+        }
+
         private static void ArgPartLine<T>(byte* inLine, byte* outLine, PartCtx* c) where T : unmanaged, IComparable<T>
         {
-            long n = c->n; long si = c->inStride, so = c->outStride;
-            // A single kth near an end of a long contiguous line: one read selects that side and the permutation is written
-            // straight to the output (QuickSelect.TryEdgeArgPartition), with no gather, index column or scatter; every
-            // other line, or one it declines, takes the quickselect.
-            if (si == sizeof(T) && c->nKth == 1 && QuickSelect.TryEdgeArgPartition((T*)inLine, n, c->kth[0], outLine, so))
+            if (typeof(T) == typeof(decimal) && c->nKth != 0 && c->n >= DecimalKeyMin &&
+                SelectDecimal(inLine, c->idx != null ? c->idx : (long*)outLine, c))
+            {
+                ScatterIndices(outLine, c);
                 return;
-            T* buf = (T*)c->scratch; long* idx = c->idx;
-            for (long i = 0; i < n; i++) { buf[i] = *(T*)(inLine + i * si); idx[i] = i; }
-            // Several kth: NumPy's introselect_; one kth: the single-kth select (see SelectLine).
+            }
+            if (c->inStride == sizeof(T) && c->nKth == 1 &&
+                QuickSelect.TryEdgeArgPartition((T*)inLine, c->n, c->kth[0], outLine, c->outStride))
+                return;
+
+            T* buf = Gather<T>(inLine, c);
+            if (c->inStride != sizeof(T) && c->nKth == 1 &&
+                QuickSelect.TryEdgeArgPartition(buf, c->n, c->kth[0], outLine, c->outStride))
+                return;
+            long* idx = Indices(outLine, c);
             if (c->nKth == 1)
-                QuickSelect.SelectSingleKth(buf, idx, n, c->kth[0]);
+                QuickSelect.SelectSingleKth(buf, idx, c->n, c->kth[0]);
             else
-                QuickSelect.PartitionAtMany(buf, idx, n, c->kth, c->nKth);
-            for (long i = 0; i < n; i++) *(long*)(outLine + i * so) = idx[i];
+                QuickSelect.PartitionAtMany(buf, idx, c->n, c->kth, c->nKth);
+            ScatterIndices(outLine, c);
         }
 
-        /// <summary>Float argpartition around a SINGLE kth: NaN indices go to the tail in encounter order — the exact
-        /// policy of <see cref="AxisSort"/>'s ArgLineF32/F64 argsort kernels. Several kth take
-        /// <see cref="ArgPartLineFloatMany{T}"/> (NumPy's introselect_ over the whole line, NaNs in place).</summary>
-        /// <param name="inLine">The source line's first element (only read).</param>
-        /// <param name="outLine">The int64 output line's first element.</param>
-        /// <param name="c">The call's context.</param>
-        private static void ArgPartLineF32(byte* inLine, byte* outLine, PartCtx* c)
+        private static void ArgPartLineFloat<T>(byte* inLine, byte* outLine, PartCtx* c)
+            where T : unmanaged, IFloatingPointIeee754<T>
         {
-            long n = c->n; long si = c->inStride, so = c->outStride;
-            if (c->nKth > 1)
+            long n = c->n;
+            if (c->inStride == sizeof(T) && c->nKth == 1 &&
+                QuickSelect.TryEdgeArgPartition((T*)inLine, n, c->kth[0], outLine, c->outStride))
+                return;
+
+            T* p = Gather<T>(inLine, c);
+            if (c->inStride != sizeof(T) && c->nKth == 1 &&
+                QuickSelect.TryEdgeArgPartition(p, n, c->kth[0], outLine, c->outStride))
+                return;
+            bool nan = HasNaN(p, n);
+            if (c->nKth == 1 && nan)
             {
-                ArgPartLineFloatMany<float>(inLine, outLine, c);
-                return;
+                // Build both halves of the index column while compacting
+                // the values. Reverse just the NaN tail to restore encounter
+                // order. This avoids a second read of a possibly strided view.
+                long* idx = c->idx != null ? c->idx : (long*)outLine;
+                long m = 0, q = n;
+                for (long i = 0; i < n; i++)
+                {
+                    T value = p[i];
+                    if (T.IsNaN(value))
+                        idx[--q] = i;
+                    else
+                    {
+                        p[m] = value;
+                        idx[m++] = i;
+                    }
+                }
+                for (long lo = q, hi = n - 1; lo < hi; lo++, hi--)
+                    (idx[lo], idx[hi]) = (idx[hi], idx[lo]);
+                QuickSelect.SelectSingleKth(p, idx, m, c->kth[0]);
             }
-            // The edge selection first (see ArgPartLine); it declines a line holding a NaN before writing anything, so the
-            // NaN tail below keeps its encounter order.
-            if (si == sizeof(float) && c->nKth == 1 && QuickSelect.TryEdgeArgPartition((float*)inLine, n, c->kth[0], outLine, so))
-                return;
-            float* buf = (float*)c->scratch; long* idx = c->idx;
-            long m = 0;
-            for (long i = 0; i < n; i++) { float v = *(float*)(inLine + i * si); if (!float.IsNaN(v)) { buf[m] = v; idx[m] = i; m++; } }
-            QuickSelect.SelectSingleKth(buf, idx, m, c->kth[0]);
-            for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = idx[i];
-            long q = m;
-            for (long i = 0; i < n; i++) if (float.IsNaN(*(float*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
-        }
-
-        /// <summary>float64 argpartition: <see cref="ArgPartLineF32"/>'s routes (several kth in place, a single kth with
-        /// the encounter-order NaN tail).</summary>
-        /// <param name="inLine">The source line's first element (only read).</param>
-        /// <param name="outLine">The int64 output line's first element.</param>
-        /// <param name="c">The call's context.</param>
-        private static void ArgPartLineF64(byte* inLine, byte* outLine, PartCtx* c)
-        {
-            long n = c->n; long si = c->inStride, so = c->outStride;
-            if (c->nKth > 1)
-            {
-                ArgPartLineFloatMany<double>(inLine, outLine, c);
-                return;
-            }
-            // The edge selection first, as in ArgPartLineF32.
-            if (si == sizeof(double) && c->nKth == 1 && QuickSelect.TryEdgeArgPartition((double*)inLine, n, c->kth[0], outLine, so))
-                return;
-            double* buf = (double*)c->scratch; long* idx = c->idx;
-            long m = 0;
-            for (long i = 0; i < n; i++) { double v = *(double*)(inLine + i * si); if (!double.IsNaN(v)) { buf[m] = v; idx[m] = i; m++; } }
-            QuickSelect.SelectSingleKth(buf, idx, m, c->kth[0]);
-            for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = idx[i];
-            long q = m;
-            for (long i = 0; i < n; i++) if (double.IsNaN(*(double*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
-        }
-
-        /// <summary>float16 argpartition: <see cref="ArgPartLineF32"/>'s routes (several kth in place, a single kth with
-        /// the encounter-order NaN tail; no edge selection).</summary>
-        /// <param name="inLine">The source line's first element (only read).</param>
-        /// <param name="outLine">The int64 output line's first element.</param>
-        /// <param name="c">The call's context.</param>
-        private static void ArgPartLineF16(byte* inLine, byte* outLine, PartCtx* c)
-        {
-            long n = c->n; long si = c->inStride, so = c->outStride;
-            if (c->nKth > 1)
-            {
-                ArgPartLineFloatMany<Half>(inLine, outLine, c);
-                return;
-            }
-            Half* buf = (Half*)c->scratch; long* idx = c->idx;
-            long m = 0;
-            for (long i = 0; i < n; i++) { Half v = *(Half*)(inLine + i * si); if (!Half.IsNaN(v)) { buf[m] = v; idx[m] = i; m++; } }
-            QuickSelect.SelectSingleKth(buf, idx, m, c->kth[0]);
-            for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = idx[i];
-            long q = m;
-            for (long i = 0; i < n; i++) if (Half.IsNaN(*(Half*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
-        }
-
-        /// <summary>
-        ///     A float argpartition around SEVERAL kth: the values and their indices gathered, then NumPy's introselect_ over
-        ///     the whole line (raw order without NaN, NumPy's NaN-aware order with), so a tie and every NaN index land where
-        ///     NumPy's <c>introselect_&lt;arg = true&gt;</c> puts them.
-        /// </summary>
-        /// <typeparam name="T"><see cref="float"/>, <see cref="double"/> or <see cref="Half"/>.</typeparam>
-        /// <param name="inLine">The source line's first element (only read).</param>
-        /// <param name="outLine">The int64 output line's first element.</param>
-        /// <param name="c">The call's context.</param>
-        private static void ArgPartLineFloatMany<T>(byte* inLine, byte* outLine, PartCtx* c) where T : unmanaged, IComparable<T>
-        {
-            long n = c->n; long si = c->inStride, so = c->outStride;
-            T* buf = (T*)c->scratch; long* idx = c->idx;
-            for (long i = 0; i < n; i++) { buf[i] = *(T*)(inLine + i * si); idx[i] = i; }
-            if (HasNaN(buf, n))
-                QuickSelect.PartitionAtManyNaN(buf, idx, n, c->kth, c->nKth);
             else
-                QuickSelect.PartitionAtMany(buf, idx, n, c->kth, c->nKth);
-            for (long i = 0; i < n; i++) *(long*)(outLine + i * so) = idx[i];
+            {
+                long* idx = Indices(outLine, c);
+                if (c->nKth == 1)
+                    QuickSelect.SelectSingleKth(p, idx, n, c->kth[0]);
+                else if (nan)
+                    QuickSelect.PartitionAtManyNaN(p, idx, n, c->kth, c->nKth);
+                else
+                    QuickSelect.PartitionAtMany(p, idx, n, c->kth, c->nKth);
+            }
+            ScatterIndices(outLine, c);
         }
 
-        /// <summary>Complex argpartition: NumPy's introselect_ under CDOUBLE_LT with the index column for several kth; a
-        /// single kth keeps the comparator select it always ran.</summary>
-        /// <param name="inLine">The source line's first element (only read).</param>
-        /// <param name="outLine">The int64 output line's first element.</param>
-        /// <param name="c">The call's context.</param>
         private static void ArgPartLineComplex(byte* inLine, byte* outLine, PartCtx* c)
         {
-            long n = c->n; long si = c->inStride, so = c->outStride;
-            Complex* buf = (Complex*)c->scratch; long* idx = c->idx;
-            for (long i = 0; i < n; i++) { buf[i] = *(Complex*)(inLine + i * si); idx[i] = i; }
-            // Several kth: NumPy's introselect_; one kth: the comparator select it always ran.
+            Complex* buf = Gather<Complex>(inLine, c);
+            long* idx = Indices(outLine, c);
             if (c->nKth == 1)
-                QuickSelect.PartitionAtMany(buf, idx, n, c->kth, c->nKth, ComplexLess);
+                QuickSelect.SelectComplex(buf, idx, c->n, c->kth[0], ComplexLess);
             else
-                QuickSelect.PartitionAtManyComplex(buf, idx, n, c->kth, c->nKth);
-            for (long i = 0; i < n; i++) *(long*)(outLine + i * so) = idx[i];
+                QuickSelect.PartitionAtManyComplex(buf, idx, c->n, c->kth, c->nKth);
+            ScatterIndices(outLine, c);
         }
-
-        // ============================ dtype dispatch (one type-switch each) ============================
 
         private static NDInnerLoopFunc GetPartitionKernel(NPTypeCode tc) => tc switch
         {
@@ -897,9 +884,9 @@ namespace NumSharp.Backends.Sorting
             NPTypeCode.UInt32 => static (p, s, c, a) => PartLine<uint>((byte*)p[0], (PartCtx*)a),
             NPTypeCode.Int64 => static (p, s, c, a) => PartLine<long>((byte*)p[0], (PartCtx*)a),
             NPTypeCode.UInt64 => static (p, s, c, a) => PartLine<ulong>((byte*)p[0], (PartCtx*)a),
-            NPTypeCode.Single => static (p, s, c, a) => PartLineF32((byte*)p[0], (PartCtx*)a),
-            NPTypeCode.Double => static (p, s, c, a) => PartLineF64((byte*)p[0], (PartCtx*)a),
-            NPTypeCode.Half => static (p, s, c, a) => PartLineF16((byte*)p[0], (PartCtx*)a),
+            NPTypeCode.Single => static (p, s, c, a) => PartLineFloat<float>((byte*)p[0], (PartCtx*)a),
+            NPTypeCode.Double => static (p, s, c, a) => PartLineFloat<double>((byte*)p[0], (PartCtx*)a),
+            NPTypeCode.Half => static (p, s, c, a) => PartLineFloat<Half>((byte*)p[0], (PartCtx*)a),
             NPTypeCode.Complex => static (p, s, c, a) => PartLineComplex((byte*)p[0], (PartCtx*)a),
             NPTypeCode.Decimal => static (p, s, c, a) => PartLine<decimal>((byte*)p[0], (PartCtx*)a),
             _ => throw new NotSupportedException($"partition not supported for dtype {tc}"),
@@ -917,9 +904,9 @@ namespace NumSharp.Backends.Sorting
             NPTypeCode.UInt32 => static (p, s, c, a) => ArgPartLine<uint>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
             NPTypeCode.Int64 => static (p, s, c, a) => ArgPartLine<long>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
             NPTypeCode.UInt64 => static (p, s, c, a) => ArgPartLine<ulong>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
-            NPTypeCode.Single => static (p, s, c, a) => ArgPartLineF32((byte*)p[0], (byte*)p[1], (PartCtx*)a),
-            NPTypeCode.Double => static (p, s, c, a) => ArgPartLineF64((byte*)p[0], (byte*)p[1], (PartCtx*)a),
-            NPTypeCode.Half => static (p, s, c, a) => ArgPartLineF16((byte*)p[0], (byte*)p[1], (PartCtx*)a),
+            NPTypeCode.Single => static (p, s, c, a) => ArgPartLineFloat<float>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
+            NPTypeCode.Double => static (p, s, c, a) => ArgPartLineFloat<double>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
+            NPTypeCode.Half => static (p, s, c, a) => ArgPartLineFloat<Half>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
             NPTypeCode.Complex => static (p, s, c, a) => ArgPartLineComplex((byte*)p[0], (byte*)p[1], (PartCtx*)a),
             NPTypeCode.Decimal => static (p, s, c, a) => ArgPartLine<decimal>((byte*)p[0], (byte*)p[1], (PartCtx*)a),
             _ => throw new NotSupportedException($"argpartition not supported for dtype {tc}"),

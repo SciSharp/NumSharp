@@ -22,20 +22,20 @@ namespace NumSharp.Tests
     public partial class OpenBugs
     {
         // ------------------------------------------------------------------
-        // QB-01 — complex np.sign divides by np.absolute's magnitude, not by npy_hypot
+        // QB-01 — complex np.sign divided by np.absolute's magnitude, not by npy_hypot
+        // (FIXED 2026-12-24: a regression pin now)
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     NumPy 2.4.2's <c>CDOUBLE_sign</c> (loops.c.src) computes <c>in1abs = npy_hypot(re, im)</c> and returns
-        ///     <c>(re / in1abs, im / in1abs)</c>; on win-amd64 <c>npy_hypot</c> is the UCRT <c>hypot</c>, which NumSharp
-        ///     already models exactly (<c>np.hypot</c>, parity QA-25). The complex branch of
-        ///     <c>DirectILKernelGenerator.EmitSignCall</c> divides by <c>NDComplexMath.Abs</c> instead — np.absolute's
-        ///     SIMD kernel, <c>larger * sqrt(fma(ratio, ratio, 1))</c> — which rounds differently: 4,552 of 20,000
-        ///     log-uniform complex values differ by 1–2 ULP in a part. The oracle's "complex unary within 3 ULP" excuse
-        ///     (written for the transcendental npy_c* ports) hides it, although this op has no transcendental step.
-        ///     <c>np.real(z) / np.hypot(re, im)</c> computed with NumSharp's own kernels matches NumPy on all 20,000.
+        ///     Regression pin (QB-01, fixed 2026-12-24: <c>NDComplexMath.Sign</c> divides by the C library's hypot). NumPy's
+        ///     <c>CDOUBLE_sign</c> (loops.c.src) computes <c>in1abs = npy_hypot(re, im)</c> and returns <c>(re / in1abs, im / in1abs)</c>;
+        ///     on win-amd64 <c>npy_hypot</c> is the UCRT <c>hypot</c>, which NumSharp models exactly (<c>np.hypot</c>, parity QA-25). It
+        ///     pinned: the complex kernel divided by <c>NDComplexMath.Abs</c>, np.absolute's SIMD kernel
+        ///     <c>larger * sqrt(fma(ratio, ratio, 1))</c>, which rounds differently: 4,552 of 20,000 log-uniform complex values were
+        ///     1–2 ULP away in a part, and the oracle's "complex unary within 3 ULP" excuse hid it. <c>sign</c> is in the oracle's
+        ///     byte-exact set since; <c>SignDtypeTests.Sign_Complex_DividesByTheHypot</c> covers every size of number.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB01")]
+        [TestMethod]
         public void ParityQb_QB01_ComplexSign_DividesByNpyHypot()
         {
             using var z = np.array(new[] { new Complex(-2, 7), new Complex(1e-300, 1e-300) });
@@ -216,21 +216,19 @@ namespace NumSharp.Tests
 
         // ------------------------------------------------------------------
         // QB-07 — a binary / comparison result over a reversed or stepped C-ordered view and an F array is F-ordered
+        // (FIXED 2026-12-23: a regression pin now; every pair of layouts is in UfuncResultLayoutTests)
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     NumPy 2.4.2 allocates the result of <c>np.add(a[::-1], f)</c> (a C-ordered but non-contiguous view, and an
-        ///     F-contiguous array of the same shape) through NpyIter's K order, whose axis sort compares |strides| and lets
-        ///     C order win a conflict between operands (<c>npyiter_find_best_axis_ordering</c>): the result is C-contiguous,
-        ///     strides <c>(32, 8)</c>. NumSharp's float64 binary routes and the comparison routes end with the legacy
-        ///     "looser-F preservation" step (<c>ShouldProduceFContigOutput</c> in <c>DefaultEngine.BinaryOp.cs</c> and
-        ///     <c>DefaultEngine.CompareOp.cs</c>): some operand strictly F and none strictly C → <c>result.copy('F')</c>. A
-        ///     reversed or stepped view is neither, so it does not count, and the C result is copied to F (strides
-        ///     <c>(8, 24)</c>). The K-order plan of the same routes (<c>IsKOrderCVoter</c>, which counts such a view as a C
-        ///     voter) already gets it right; the int64 route matches NumPy. Visible through strides and flags, through
-        ///     <c>ravel('K')</c> / <c>flatten('K')</c> (another element order) and as an extra copy.
+        ///     Regression pin (QB-07, fixed 2026-12-23: the routes lost the step that copied their result to F after its order
+        ///     had been decided). NumPy 2.4.2 allocates the result of <c>np.add(a[::-1], f)</c> (a C-ordered but
+        ///     non-contiguous view, and an F-contiguous array of the same shape) through NpyIter's K order, whose axis sort
+        ///     compares |strides| and lets C order win a conflict between operands (<c>npyiter_find_best_axis_ordering</c>):
+        ///     the result is C-contiguous, strides <c>(32, 8)</c>. NumSharp's was F-contiguous, strides <c>(8, 24)</c>, for every
+        ///     dtype and most functions of two operands: visible through strides and flags, through <c>ravel('K')</c> /
+        ///     <c>flatten('K')</c> (another element order), in the last bits of a sum, and as an extra copy.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB07")]
+        [TestMethod]
         public void ParityQb_QB07_BinaryOfAReversedViewAndAnFArray_IsCOrdered()
         {
             using var basis = np.arange(12.0).reshape(3, 4);
@@ -546,39 +544,35 @@ namespace NumSharp.Tests
         }
 
         // ------------------------------------------------------------------
-        // QB-18 — signalling NaNs through the quantile family, one-element products and scans: the quiet bit differs
+        // QB-18 — signalling NaNs through one-element products, scans and float16's cube root: the quiet bit differs
         // ------------------------------------------------------------------
 
         /// <summary>
         ///     Three places where NumPy 2.4.2 and NumSharp disagree only on a signalling NaN's quiet bit (sign and payload
-        ///     survive):
+        ///     survive). A fourth, the quantile family over float32 and float16, was fixed 2026-12-23
+        ///     (<c>np_quantile_family_QKinds_Tests.NaNOfTheData_KeepsItsBits</c>):
         ///     <list type="bullet">
-        ///         <item>float32 / float16 <c>np.median</c>, <c>np.percentile</c> and <c>np.quantile</c> (every method, the
-        ///         selecting <c>lower</c> / <c>nearest</c> included, flat and per axis) return a slice's NaN quieted; NumPy
-        ///         returns it untouched (<c>_median_nancheck</c>'s <c>data.take(-1)</c>, <c>_quantile</c>'s <c>arr[-1]</c>).
-        ///         float64 already keeps it.</item>
         ///         <item><c>np.prod</c> of one element (flat, or along a length-1 axis) copies a signalling NaN; NumPy's
         ///         reduction multiplies it by the identity 1, which quiets it (the real-dtype face of
-        ///         <c>OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement</c>).</item>
+        ///         <c>OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement</c>, fixed for complex128
+        ///         2026-12-22).</item>
         ///         <item><c>np.cumsum</c> / <c>np.cumprod</c> quiet a signalling NaN in the first position; NumPy's accumulate
         ///         copies the first element (the root cause of
         ///         <c>OpenBugsReductionTests.CumSum_Flat_KeepsFirstNegativeZero_LikeNumPysAccumulate</c> and
         ///         <c>CumProd_Complex_CopiesTheFirstElement</c>, visible for real cumprod only through a signalling NaN).</item>
+        ///         <item>float16 <c>np.cbrt</c>, <c>np.arcsinh</c>, <c>np.arccosh</c> and <c>np.arctanh</c> quiet it.</item>
         ///     </list>
         /// </summary>
         [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB18")]
-        public void ParityQb_QB18_SignallingNaN_ThroughQuantilesProductsAndScans()
+        public void ParityQb_QB18_SignallingNaN_ThroughProductsAndScans()
         {
-            using var f32 = np.array(new[] { unchecked((int)0xff800789) }).view(np.float32);
             using var f64 = np.array(new[] { unchecked((long)0xfff0000000000789UL) }).view(np.float64);
             using var lead = np.array(new[] { unchecked((long)0xfff0000000000789UL), 0x3ff0000000000000L, 0x4000000000000000L }).view(np.float64);
 
-            using var median = np.median(f32).view(np.int32);
             using var prod = np.prod(f64).view(np.int64);
             using var cumsum = np.cumsum(lead).view(np.int64);
 
-            // NumPy 2.4.2: the median keeps it signalling, the product quiets it, cumsum's first element is a copy
-            median.GetInt32().Should().Be(unchecked((int)0xff800789));
+            // NumPy 2.4.2: the product quiets it, cumsum's first element is a copy
             prod.GetInt64().Should().Be(unchecked((long)0xfff8000000000789UL));
             cumsum.GetInt64(0).Should().Be(unchecked((long)0xfff0000000000789UL));
 
@@ -860,16 +854,17 @@ namespace NumSharp.Tests
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     C#'s better-conversion rule prefers <c>float</c> over <c>double</c> (and over a user-defined conversion to
-        ///     <c>NDArray</c>) for an <c>int</c> / <c>long</c> / <c>uint</c> / <c>short</c> / <c>byte</c> argument, so the
-        ///     <c>float</c> overloads <c>np.mod(NDArray, float)</c> and <c>np.remainder(NDArray, float)</c> capture every
-        ///     integer literal: <c>np.mod(np.array([7, -7]), 3)</c> is float64 <c>[1.0, 2.0]</c> (NumPy: int64 <c>[1, 2]</c>,
-        ///     the Python int is weak); int8 / uint8 / bool arrays give float32; <c>np.mod([5], 0)</c> is NaN (NumPy's integer
-        ///     loop: 0); <c>np.mod([16777217, 33554435], 16777217)</c> is <c>[1.0, 3.0]</c> (NumPy <c>[0, 1]</c>: the divisor
-        ///     rounded to 16777216f). The <c>%</c> operator is right. (np.arange's float overload is QB-02; np.linspace has
+        ///     Regression pin (fixed 2026-12-25): <c>np.mod(NDArray, float)</c> and <c>np.remainder(NDArray, float)</c> are gone, one
+        ///     NumPy signature each. C#'s better-conversion rule prefers <c>float</c> over <c>double</c> (and over a user-defined
+        ///     conversion to <c>NDArray</c>) for an <c>int</c> / <c>long</c> / <c>uint</c> / <c>short</c> / <c>byte</c> argument, so
+        ///     they captured every integer literal: <c>np.mod(np.array([7, -7]), 3)</c> was float64 <c>[1.0, 2.0]</c> (NumPy: int64
+        ///     <c>[1, 2]</c>, the Python int is weak); int8 / uint8 / bool arrays gave float32; <c>np.mod([5], 0)</c> was NaN (NumPy's
+        ///     integer loop: 0); <c>np.mod([16777217, 33554435], 16777217)</c> was <c>[1.0, 3.0]</c> (NumPy <c>[0, 1]</c>: the divisor
+        ///     rounded to 16777216f). The <c>%</c> operator was right. (np.arange's float overload was QB-02; np.linspace has
         ///     no float overload, so its integer literals stay exact Python ints: <c>np_linspace_ArrayBounds_Test</c>.)
+        ///     More of it: <c>NumbersWithoutAnArrayTests.Mod_TakesAnInteger</c>.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB29")]
+        [TestMethod]
         public void ParityQb_QB29_IntegerLiterals_DoNotBindTheFloatOverloads()
         {
             using var a = np.array(new long[] { 7, -7 });
@@ -974,34 +969,30 @@ namespace NumSharp.Tests
         // QB-35 pin was removed here.
 
         // ------------------------------------------------------------------
-        // QB-36 — the strides of LENGTH-1 axes differ from NumPy's (newaxis, (1, 1) slices, results over broadcasts)
+        // QB-36 — the strides of LENGTH-1 axes differ from NumPy's (newaxis, (1, 1) slices)
         // ------------------------------------------------------------------
 
         /// <summary>
         ///     A length-1 axis can carry any stride without changing what an array addresses, so NumPy's values there are
         ///     a matter of its construction rules, visible through <c>.strides</c>: <c>np.newaxis</c> inserts stride 0
         ///     (<c>a[:, np.newaxis, :]</c> of a (3, 4) int64 array has strides (32, 0, 8)); a slice keeps its parent's stride
-        ///     on every axis (<c>a[1:2, 2:3]</c> is (32, 8)); a ufunc allocates its result fresh (<c>np.negative</c> of
-        ///     <c>np.broadcast_to(np.arange(3), (1, 3))</c> has strides (24, 8)). NumSharp gives (32, 32, 8), (8, 8) and (0, 8):
-        ///     the computed C stride on the new axis, re-derived strides for an all-length-1 slice, and the input's stride
-        ///     array reused by the elementwise result. Flags and values are unaffected (a length-1 axis is ignored by the
-        ///     contiguity tests); the zero-size cases are the EmptyStrides pins, and broadcast_to's own extent-1 stride is a
-        ///     documented divergence (ufuncs.md, np.clip).
+        ///     on every axis (<c>a[1:2, 2:3]</c> is (32, 8)). NumSharp gives (32, 32, 8) and (8, 8): the computed C stride on
+        ///     the new axis, and re-derived strides for an all-length-1 slice. Flags and values are unaffected (a length-1 axis
+        ///     is ignored by the contiguity tests); the zero-size cases are the EmptyStrides pins, and broadcast_to's own
+        ///     extent-1 stride is a documented divergence (ufuncs.md, np.clip).
         /// </summary>
+        /// <remarks>The third part, a ufunc result that reused its operand's length-1 strides, was fixed 2026-12-22:
+        ///     <c>UfuncResultLayoutTests.OperandsLengthOneStrides_AreNotInherited</c>.</remarks>
         [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB36")]
         public void ParityQb_QB36_LengthOneAxes_TakeNumPysStrides()
         {
             using var a = np.arange(12).reshape(3, 4);
             using var withAxis = a[":, np.newaxis, :"];
             using var oneOne = a["1:2, 2:3"];
-            using var row = np.arange(3);
-            using var broadcast = np.broadcast_to(row, new Shape(1, 3));
-            using var negated = np.negative(broadcast);
 
-            // NumPy 2.4.2: (32, 0, 8), (32, 8), (24, 8)
+            // NumPy 2.4.2: (32, 0, 8), (32, 8)
             withAxis.strides.Should().Equal(32L, 0L, 8L);
             oneOne.strides.Should().Equal(32L, 8L);
-            negated.strides.Should().Equal(24L, 8L);
         }
 
         // ------------------------------------------------------------------

@@ -88,7 +88,8 @@ public abstract partial class TensorEngine
   complex products: a real-only CBLAS declines back to the managed complex kernel.
 - Every other dtype uses the managed kernels: integer and bool products are exact by construction (modular addition is
   associative, so summation order cannot change the result).
-- The BLAS path is also faster than the managed GEMM on large products.
+- Speed is a reason for large products only: since the managed ones run over panels (`kernels.md`) both take about the same time for small
+  and medium matrices on one thread. At 1000 x 1000 OpenBLAS needs a quarter less in float32 and a third less in float64, and it has threads.
 
 ## The bundled binary
 

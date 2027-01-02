@@ -9,7 +9,7 @@ namespace NumSharp.Tests.Logic
     /// instead of the <c>np.all(a == b)</c> composition. These tests target the edges the fast path could
     /// get wrong: the NaN / signed-zero traps (a raw-byte scan would mis-handle both, so float/complex
     /// use IEEE value comparison), the both-F-contiguous layout, early-exit correctness, and the
-    /// Half/Decimal fallback. Every expected value equals what the composition (and NumPy 2.4.2) produce.
+    /// Decimal fallback. Every expected value equals what the composition (and NumPy 2.4.2) produce.
     /// </summary>
     [TestClass]
     public class np_array_equal_FastPath_Test
@@ -90,12 +90,12 @@ namespace NumSharp.Tests.Logic
         [TestMethod]
         public void FastPath_AllFastDtypes_Contiguous()
         {
-            // Every dtype the fast path handles (all but Half/Decimal): equal → true, one diff → false.
+            // Every dtype the fast path handles (all but Decimal): equal → true, one diff → false.
             foreach (var tc in new[]
             {
                 NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16,
                 NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Char,
-                NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex
+                NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex
             })
             {
                 var a = np.arange(1, 13).astype(tc).reshape(3, 4);
@@ -109,12 +109,11 @@ namespace NumSharp.Tests.Logic
         }
 
         [TestMethod]
-        public void Fallback_HalfAndDecimal_StillCorrect()
+        public void HalfEqualityAndDecimalFallback()
         {
-            // Half and Decimal are NOT eligible for the fast path (fall back to the composition) — still correct.
             Assert.IsTrue(np.array_equal(np.array(new[] { (Half)1, (Half)2 }), np.array(new[] { (Half)1, (Half)2 })));
             Assert.IsFalse(np.array_equal(np.array(new[] { (Half)1, (Half)2 }), np.array(new[] { (Half)1, (Half)9 })));
-            // Half NaN still not equal (equal_nan=False), via the composition.
+            // Half NaN is unequal even to itself by default.
             Assert.IsFalse(np.array_equal(np.array(new[] { (Half)1, Half.NaN }), np.array(new[] { (Half)1, Half.NaN })));
             Assert.IsTrue(np.array_equal(np.array(new decimal[] { 1m, 2m }), np.array(new decimal[] { 1m, 2m })));
             Assert.IsFalse(np.array_equal(np.array(new decimal[] { 1m, 2m }), np.array(new decimal[] { 1m, 9m })));

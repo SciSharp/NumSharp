@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using NumSharp.Utilities;
 
 namespace NumSharp.Backends.Iteration
 {
@@ -198,7 +199,7 @@ namespace NumSharp.Backends.Iteration
             long stride = strides[0];
             Complex acc = prod;
             for (long i = 0; i < count; i++)
-                acc *= *(Complex*)(p + i * stride);
+                acc = NDComplexMath.TextbookMultiply(acc, *(Complex*)(p + i * stride));
             prod = acc;
             return true;
         }

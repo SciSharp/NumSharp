@@ -85,11 +85,13 @@ NUPKG="$FEED/NumSharp.Interop.OnnxRuntime.$VERSION.nupkg"
 echo "ok"
 
 step "2. package shape: lib per TFM, no native asset, the dependency groups"
-# The listing and the nuspec are read with the SDK's own tools only (unzip is not on every runner):
-# a throwaway C# script would need a restore, so the nupkg is unpacked with `tar`, which reads zip
-# archives on Windows (bsdtar) and is standard elsewhere; fall back to `unzip` when tar cannot.
+# Git Bash can shadow Windows' ZIP-capable bsdtar with GNU tar and may lack unzip.
+ARCHIVER=tar
+if command -v cygpath > /dev/null 2>&1; then
+    ARCHIVER="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+fi
 X="$WORK/x"; mkdir -p "$X"
-( cd "$X" && { tar -xf "$NUPKG" 2> /dev/null || unzip -q "$NUPKG"; } ) || fail "cannot unpack $NUPKG"
+( cd "$X" && { "$ARCHIVER" -xf "$NUPKG" 2> /dev/null || unzip -q "$NUPKG"; } ) || fail "cannot unpack $NUPKG"
 for tfm in net8.0 net10.0; do
     for f in NumSharp.Interop.OnnxRuntime.dll NumSharp.Interop.OnnxRuntime.xml; do
         [ -f "$X/lib/$tfm/$f" ] || fail "lib/$tfm/$f is not in the package"

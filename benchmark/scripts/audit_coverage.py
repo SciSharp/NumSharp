@@ -253,6 +253,7 @@ def make_outputs() -> tuple[list[dict], dict, list[dict]]:
     summary = {
         "schema_version": 1,
         "api_inventory": relative(API_INVENTORY),
+        "numpy_version": inventory["numpy_version"],
         "total_available_or_partial": len(rows),
         "measured_or_aliased": measured,
         "excluded": status_counts["excluded"],
@@ -271,7 +272,7 @@ def render_markdown(rows: list[dict], summary: dict, unmatched: list[dict]) -> s
     lines = [
         "# NumSharp benchmark API coverage",
         "",
-        "Generated from the compiled NumPy 2.4.2 API inventory and the official benchmark sources.",
+        f"Generated from the compiled NumPy {summary['numpy_version']} API inventory and the official benchmark sources.",
         "A covered alias shares the exact compiled NumSharp target with a directly measured API.",
         "",
         f"Headline benchmark coverage: **{summary['coverage_percent']:.1f}%** "

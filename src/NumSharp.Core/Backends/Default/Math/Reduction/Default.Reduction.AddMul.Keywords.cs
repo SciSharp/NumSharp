@@ -53,7 +53,7 @@ namespace NumSharp.Backends
         /// <param name="where">The caller's mask, or null.</param>
         /// <returns>True for a 0-d bool true mask; false for null, a mask with dimensions, a false or a non-bool one (the
         ///     reduce prologue still checks a non-bool 0-d mask's dtype).</returns>
-        internal static bool IsTrueScalarMask(NDArray where)
+        private static bool IsTrueScalarMask(NDArray where)
             => where is not null && where.ndim == 0 && where.GetTypeCode == NPTypeCode.Boolean && where.GetAtIndex<bool>(0);
 
         /// <summary>
@@ -90,7 +90,7 @@ namespace NumSharp.Backends
         ///     the engine members reach this method without a scope of their own; the weaver roots the operands until it
         ///     returns, so a caller's temporary operand or mask cannot be collected under the loop.</remarks>
         [NDAnchored]
-        internal unsafe NDArray AddMulNumPy(NDArray arr, NDAxis? axis, bool keepdims, DType dtype, NDArray @out, object initial,
+        private unsafe NDArray AddMulNumPy(NDArray arr, NDAxis? axis, bool keepdims, DType dtype, NDArray @out, object initial,
             NDArray @where, bool multiply)
         {
             if (arr is null)
@@ -248,14 +248,29 @@ namespace NumSharp.Backends
                 // (npyiter_new_temp_array). raw_array_assign_scalar then sets every output to the start value, cast from the
                 // loop dtype into the result's (an int8 out of an int16 loop holds the initial wrapped, as NumPy's does).
                 result = @out ?? NewArray(loop, it.ResultDims.Length == 0 ? Shape.Scalar : new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
-                using (var init = NewArray(loop, Shape.Scalar, false))
+                // A plain sum from zero over many dense float32 or float64 rows: eight at a time, each in the order of the loops
+                // below (NumPyRowReduce.cs).
+                if (multiply || @out is not null || mask is not null || inT != loop || *(long*)seed != 0
+                    || !(NumPyRowReduce.TrySum(input, result, flags, keepdims) || NumPySlabReduce.TrySum(input, result, flags, keepdims)))
                 {
-                    Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
-                    UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    // Several axes from zero, where one after the other gives the same: Default.Reduction.Add.Stages.cs.
+                    if (!multiply && @out is null && mask is null && *(long*)seed == 0 && TrySumInStages(input, result, flags, keepdims, loop))
+                    {
+                        var staged = result;
+                        result = null;   // handed to the caller: not disposed below
+                        return staged.ndim == 0 ? staged.PyArray_Return() : staged;
+                    }
+
+                    using (var init = NewArray(loop, Shape.Scalar, false))
+                    {
+                        Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
+                        UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    }
+
+                    // Every output starts from a value, so no element is skipped (NumPy's skip_first_count is 0).
+                    RunAddMul(it, result, input, mask, loop, multiply);
                 }
 
-                // Every output starts from a value, so no element is skipped (NumPy's skip_first_count is 0).
-                RunAddMul(it, result, input, mask, loop, multiply);
                 if (@out is not null)
                     return @out;
                 var r = result;
@@ -357,7 +372,7 @@ namespace NumSharp.Backends
     ///     the same elements gives the same bits: the forms fold whole calls, masked ones included, in whatever order is
     ///     fastest.
     /// </summary>
-    internal static unsafe class NumPyIntegerAddMulLoops
+    file static unsafe class NumPyIntegerAddMulLoops
     {
         /// <summary>The add loop (<c>@TYPE@_add</c>): all five call forms.</summary>
         /// <typeparam name="T">The integer type.</typeparam>

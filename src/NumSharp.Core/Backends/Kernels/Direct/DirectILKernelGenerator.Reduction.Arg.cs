@@ -5,6 +5,8 @@ using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+using System.Runtime.CompilerServices;
 
 // =============================================================================
 // DirectILKernelGenerator.Reduction.Arg.cs - ArgMax/ArgMin Reductions
@@ -58,7 +60,7 @@ namespace NumSharp.Backends.Kernels
             }
             else if (key.InputType == NPTypeCode.Complex)
             {
-                // Complex uses magnitude comparison.
+                // Complex uses NumPy's lexicographic ordering.
                 helperMethod = GetHelper(isMax ? nameof(ArgMaxComplexHelper) : nameof(ArgMinComplexHelper));
                 isGeneric = false;
             }
@@ -79,6 +81,109 @@ namespace NumSharp.Backends.Kernels
             // Result (long) is already on stack
         }
 
+        // Keep the second pass local to the first block attaining the extreme. The
+        // four independent accumulators break the long min/max dependency chain.
+        // Each block is int sized, but the absolute input position is always long.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long ArgBlockExtreme<T, TOp>(T* src, long n)
+            where T : unmanaged, IComparable<T> where TOp : struct, ITypedReductionOp<T>
+        {
+            bool max = typeof(TOp) == typeof(MaxOp<T>);
+            bool floating = typeof(T) == typeof(float) || typeof(T) == typeof(double);
+            int lanes = Vector256<T>.Count;
+            int group = 4 * lanes;
+            TOp op = default;
+            T best = src[0];
+            long winner = 0;
+            int winnerSize = 0;
+
+            // A byte extreme often occurs near the start and can never be beaten.
+            if (sizeof(T) == 1)
+            {
+                T limit = max ? MaxValueOf<T>() : MinValueOf<T>();
+                int first = new ReadOnlySpan<byte>(src, (int)Math.Min(n, 1024)).IndexOf(*(byte*)&limit);
+                if (first >= 0) return first;
+            }
+
+            for (long start = 0; start < n;)
+            {
+                // The last block may be slightly larger to leave no short remainder.
+                int length = n - start < 4096 + group ? (int)(n - start) : 4096;
+                T* p = src + start;
+                var a = Vector256.Create(*p);
+                var b = a;
+                var c = a;
+                var d = a;
+                for (int i = 0; i < length; i += group)
+                {
+                    // The final group can overlap its predecessor. Both min and max
+                    // are idempotent, and we search for the winning index in order.
+                    int at = Math.Min(i, length - group);
+                    var x0 = Vector256.Load(p + at);
+                    var x1 = Vector256.Load(p + at + lanes);
+                    var x2 = Vector256.Load(p + at + 2 * lanes);
+                    var x3 = Vector256.Load(p + at + 3 * lanes);
+                    if (floating)
+                    {
+                        // Check for unordered lanes before using native min/max,
+                        // which could discard a NaN. Stop at the first such group.
+                        var ordered = (Vector256.Equals(x0, x0) & Vector256.Equals(x1, x1)) &
+                                      (Vector256.Equals(x2, x2) & Vector256.Equals(x3, x3));
+                        if (Vector256.ExtractMostSignificantBits(ordered) != (1u << lanes) - 1)
+                        {
+                            for (int j = 0; j < group; j += lanes)
+                            {
+                                var x = Vector256.Load(p + at + j);
+                                uint bits = Vector256.ExtractMostSignificantBits(~Vector256.Equals(x, x));
+                                if (bits != 0) return start + at + j + BitOperations.TrailingZeroCount(bits);
+                            }
+                        }
+                    }
+                    a = FoldArg(a, x0, op);
+                    b = FoldArg(b, x1, op);
+                    c = FoldArg(c, x2, op);
+                    d = FoldArg(d, x3, op);
+                }
+                var v = op.Combine256(op.Combine256(a, b), op.Combine256(c, d));
+                var h = op.Combine128(v.GetLower(), v.GetUpper());
+                h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 8).As<byte, T>());
+                if (sizeof(T) <= 4) h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 4).As<byte, T>());
+                if (sizeof(T) <= 2) h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 2).As<byte, T>());
+                if (sizeof(T) == 1) h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 1).As<byte, T>());
+                T value = h.ToScalar();
+                if (start == 0 || (max ? value.CompareTo(best) > 0 : value.CompareTo(best) < 0))
+                {
+                    best = value;
+                    winner = start;
+                    winnerSize = length;
+                    if (!floating && value.CompareTo(max ? MaxValueOf<T>() : MinValueOf<T>()) == 0)
+                        break;
+                }
+                start += length;
+            }
+            var target = Vector256.Create(best);
+            for (int j = 0; j < winnerSize; j += lanes)
+            {
+                int at = Math.Min(j, winnerSize - lanes);
+                var x = Vector256.Load(src + winner + at);
+                uint bits = Vector256.ExtractMostSignificantBits(Vector256.Equals(x, target));
+                if (bits != 0) return winner + at + BitOperations.TrailingZeroCount(bits);
+            }
+            return winner;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<T> FoldArg<T, TOp>(Vector256<T> a, Vector256<T> b, TOp op)
+            where T : unmanaged where TOp : struct, ITypedReductionOp<T>
+        {
+            bool max = typeof(TOp) == typeof(MaxOp<T>);
+            if (typeof(T) == typeof(float))
+                return (max ? Avx.Max(a.AsSingle(), b.AsSingle()) : Avx.Min(a.AsSingle(), b.AsSingle())).As<float, T>();
+            if (typeof(T) == typeof(double))
+                return (max ? Avx.Max(a.AsDouble(), b.AsDouble()) : Avx.Min(a.AsDouble(), b.AsDouble())).As<double, T>();
+            return op.Combine256(a, b);
+        }
+
         /// <summary>
         /// SIMD helper for ArgMax reduction.
         /// Returns the index of the maximum element.
@@ -87,6 +192,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMaxSimdHelper<T>(void* input, long totalSize) where T : unmanaged, IComparable<T>
         {
+            if (Avx2.IsSupported && totalSize >= (sizeof(T) <= 2 ? 512 : sizeof(T) == 4 ? 4096 : 16384))
+                return ArgBlockExtreme<T, MaxOp<T>>((T*)input, totalSize);
+
             // 64-bit lanes take NumPy's single-pass tournament (see ArgMaxInt64Tournament): Vector256.Max<long>/<ulong>
             // below would be emulated. Only where 256-bit SIMD is accelerated — elsewhere (ARM64) the tournament would
             // run its scalar loop, while the Vector128 two-pass path below still vectorizes. Every test here folds per
@@ -232,6 +340,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMinSimdHelper<T>(void* input, long totalSize) where T : unmanaged, IComparable<T>
         {
+            if (Avx2.IsSupported && totalSize >= (sizeof(T) <= 2 ? 512 : sizeof(T) == 4 ? 4096 : 16384))
+                return ArgBlockExtreme<T, MinOp<T>>((T*)input, totalSize);
+
             // 64-bit lanes take NumPy's single-pass tournament (see ArgMinInt64Tournament): Vector256.Min<long>/<ulong>
             // below would be emulated. Only where 256-bit SIMD is accelerated — elsewhere (ARM64) the tournament would
             // run its scalar loop, while the Vector128 two-pass path below still vectorizes. Every test here folds per
@@ -388,9 +499,8 @@ namespace NumSharp.Backends.Kernels
         // (it blocks the JIT from streaming), so — like NumPy's own repeat
         // macro — the compare direction is baked per method.
         //
-        // Half stays scalar below (no Vector256<Half> arithmetic in the BCL,
-        // and NumPy's f16 argmax is scalar too); integer types keep the
-        // generic ArgMaxSimdHelper<T> two-pass path.
+        // Half uses the raw-bit min/max kernels and searches the winning block.
+        // Integers keep the generic ArgMaxSimdHelper<T> two-pass path.
 
         /// <summary>
         /// ArgMax helper for float — SIMD tournament, first-NaN-wins (NumPy simd_argmax_f32).
@@ -398,6 +508,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMaxFloatNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 4096)
+                return ArgBlockExtreme<float, MaxOp<float>>((float*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -500,6 +613,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMinFloatNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 4096)
+                return ArgBlockExtreme<float, MinOp<float>>((float*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -599,6 +715,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMaxDoubleNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 4096)
+                return ArgBlockExtreme<double, MaxOp<double>>((double*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -695,6 +814,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMinDoubleNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 4096)
+                return ArgBlockExtreme<double, MinOp<double>>((double*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -819,7 +941,7 @@ namespace NumSharp.Backends.Kernels
         /// accumulator moves, lowest-index horizontal reduce).
         /// </remarks>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static unsafe long ArgMaxInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
+        private static unsafe long ArgMaxInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
         {
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
@@ -896,7 +1018,7 @@ namespace NumSharp.Backends.Kernels
         /// <returns>The first index of the minimum; -1 for an empty input, 0 for a single element.</returns>
         /// <remarks>Same tie rule as <see cref="ArgMaxInt64Tournament{T}"/>.</remarks>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static unsafe long ArgMinInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
+        private static unsafe long ArgMinInt64Tournament<T>(T* ip, long totalSize) where T : unmanaged, IBinaryInteger<T>
         {
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
@@ -963,56 +1085,78 @@ namespace NumSharp.Backends.Kernels
             return bestIdx;
         }
 
-        /// <summary>
-        /// ArgMax helper for Half with NaN awareness.
-        /// NumPy behavior: first NaN always wins (considered "maximum").
-        /// </summary>
         internal static unsafe long ArgMaxHalfNaNHelper(void* input, long totalSize)
+            => HalfArgExtreme((Half*)input, totalSize, 1, isMax: true);
+
+        internal static unsafe long ArgMinHalfNaNHelper(void* input, long totalSize)
+            => HalfArgExtreme((Half*)input, totalSize, 1, isMax: false);
+
+        /// <summary>
+        /// NumPy's HALF_argmax / HALF_argmin. The first NaN wins in either direction.
+        /// The half min/max kernels keep the first zero's sign and the first NaN's payload,
+        /// so the first raw match in the winning block is exactly the required index.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static unsafe long HalfArgExtreme(Half* src, long n, long stride, bool isMax)
         {
-            if (totalSize == 0) return -1;
-            if (totalSize == 1) return 0;
+            if (n == 0) return -1;
+            if (Half.IsNaN(*src) || stride == 0) return 0;
+            if (stride == 1 && n >= Vector256<ushort>.Count && Avx2.IsSupported && Sse41.IsSupported)
+                return HalfArgContiguous((ushort*)src, n, isMax);
 
-            Half* src = (Half*)input;
-            Half bestValue = src[0];
-            long bestIndex = 0;
-
-            for (long i = 1; i < totalSize; i++)
+            // Short, strided or non-AVX2 rows. Flip the sign to turn min into max.
+            // HalfKeyScalar complements negative words. Adding their sign bit maps
+            // -0 to the same key as +0 (0x8000) and preserves every other ordering.
+            ushort* words = (ushort*)src;
+            int flip = isMax ? 0 : 0x8000;
+            ushort first = (ushort)(words[0] ^ flip);
+            int best = HalfKeyScalar(first) + (first >> 15);
+            long index = 0;
+            for (long i = 1; i < n; i++)
             {
-                Half val = src[i];
-                // NumPy: first NaN always wins
-                if (val > bestValue || (Half.IsNaN(val) && !Half.IsNaN(bestValue)))
+                ushort bits = (ushort)(words[i * stride] ^ flip);
+                if ((bits & 0x7fff) > 0x7c00) return i;
+                int key = HalfKeyScalar(bits) + (bits >> 15);
+                if (key > best)
                 {
-                    bestValue = val;
-                    bestIndex = i;
+                    best = key;
+                    index = i;
                 }
             }
-            return bestIndex;
+            return index;
         }
 
-        /// <summary>
-        /// ArgMin helper for Half with NaN awareness.
-        /// NumPy behavior: first NaN always wins (considered "minimum").
-        /// </summary>
-        internal static unsafe long ArgMinHalfNaNHelper(void* input, long totalSize)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long HalfArgContiguous(ushort* bits, long n, bool isMax)
         {
-            if (totalSize == 0) return -1;
-            if (totalSize == 1) return 0;
+            // NumPy stops at the first NaN. Check the first vector before scanning a block.
+            uint mask = HalfNaNMask(bits);
+            if (mask != 0) return BitOperations.TrailingZeroCount(mask) >> 1;
 
-            Half* src = (Half*)input;
-            Half bestValue = src[0];
-            long bestIndex = 0;
-
-            for (long i = 1; i < totalSize; i++)
+            // Bound the work after an early NaN and keep the second scan local. Only the
+            // block size is int-sized. The position in the original array is always long.
+            const int blockSize = 4096;
+            long winner = 0;
+            ushort bestBits = 0;
+            float extreme = 0;
+            for (long start = 0; start < n; start += blockSize)
             {
-                Half val = src[i];
-                // NumPy: first NaN always wins
-                if (val < bestValue || (Half.IsNaN(val) && !Half.IsNaN(bestValue)))
+                int length = (int)Math.Min(n - start, blockSize);
+                ushort candidate = HalfMinMaxBitsCore(bits + start, length, isMin: !isMax, reverse: false);
+                if ((candidate & 0x7fff) > 0x7c00)
+                    return start + new ReadOnlySpan<ushort>(bits + start, length).IndexOf(candidate);
+
+                // Compare in float so opposite signed zeros tie even across blocks.
+                float value = (float)BitConverter.UInt16BitsToHalf(candidate);
+                if (start == 0 || (isMax ? value > extreme : value < extreme))
                 {
-                    bestValue = val;
-                    bestIndex = i;
+                    winner = start;
+                    bestBits = candidate;
+                    extreme = value;
                 }
             }
-            return bestIndex;
+            int count = (int)Math.Min(n - winner, blockSize);
+            return winner + new ReadOnlySpan<ushort>(bits + winner, count).IndexOf(bestBits);
         }
 
         #endregion
@@ -1092,57 +1236,11 @@ namespace NumSharp.Backends.Kernels
 
         #region Complex ArgMax/ArgMin Helpers
 
-        /// <summary>
-        /// ArgMax helper for Complex arrays.
-        /// NumPy: argmax uses magnitude |z| = sqrt(real² + imag²) for comparison.
-        /// On tie (equal magnitudes), returns first occurrence.
-        /// </summary>
         internal static unsafe long ArgMaxComplexHelper(void* input, long totalSize)
-        {
-            if (totalSize == 0) return -1;
-            if (totalSize == 1) return 0;
+            => ArgReduceAxisComplex((Complex*)input, totalSize, 1, ReductionOp.ArgMax);
 
-            Complex* src = (Complex*)input;
-            double bestMagnitude = Complex.Abs(src[0]);
-            long bestIndex = 0;
-
-            for (long i = 1; i < totalSize; i++)
-            {
-                double mag = Complex.Abs(src[i]);
-                if (mag > bestMagnitude)
-                {
-                    bestMagnitude = mag;
-                    bestIndex = i;
-                }
-            }
-            return bestIndex;
-        }
-
-        /// <summary>
-        /// ArgMin helper for Complex arrays.
-        /// NumPy: argmin uses magnitude |z| = sqrt(real² + imag²) for comparison.
-        /// On tie (equal magnitudes), returns first occurrence.
-        /// </summary>
         internal static unsafe long ArgMinComplexHelper(void* input, long totalSize)
-        {
-            if (totalSize == 0) return -1;
-            if (totalSize == 1) return 0;
-
-            Complex* src = (Complex*)input;
-            double bestMagnitude = Complex.Abs(src[0]);
-            long bestIndex = 0;
-
-            for (long i = 1; i < totalSize; i++)
-            {
-                double mag = Complex.Abs(src[i]);
-                if (mag < bestMagnitude)
-                {
-                    bestMagnitude = mag;
-                    bestIndex = i;
-                }
-            }
-            return bestIndex;
-        }
+            => ArgReduceAxisComplex((Complex*)input, totalSize, 1, ReductionOp.ArgMin);
 
         #endregion
     }

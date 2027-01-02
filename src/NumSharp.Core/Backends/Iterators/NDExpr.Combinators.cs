@@ -25,11 +25,11 @@ using System.Globalization;
 //     nodes have (blend, hardware min/max, lane arithmetic) is used unchanged;
 //     nothing here forces the scalar path that a Call node would.
 //
-// DELIBERATELY ABSENT — reserved for Phase 4 as first-class (vectorizable) ufunc
-// nodes, NOT composed here so this file never collides with them when P4 lands:
-// fmax/fmin, copysign, nextafter, logaddexp, the shifts, and the np.select /
-// np.clip nodes (docs/plans/ndexpr-evaluate.md §0.1, "P4 coverage"). The multi-way
-// selector below is therefore named Switch, and one-sided clamps ride Min/Max.
+// NOT HERE, because they are NumPy's own functions and not compositions: fmax/fmin,
+// copysign, nextafter, logaddexp and the shifts are ufunc nodes (NDExpr.cs), and so
+// are np.select and np.clip (NDExpr.Select.cs, NDExpr.Clip.cs). Switch and Clamp
+// below look like the last two and are plain np.where / np.maximum / np.minimum
+// chains: their dtype is promoted two operands at a time.
 //
 // NEP50 note that bites here: `bool + bool` is logical OR, not a count. Anything
 // that COUNTS (Bucketize) must sum integer Where(cond, 1, 0) values, never bools.
@@ -56,8 +56,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Inlined ternary: <paramref name="a"/> where <paramref name="cond"/> is nonzero, else
-        /// <paramref name="b"/> (== <c>cond ? a : b</c>, per element). An alias of
-        /// <see cref="Where"/> spelled as an if — the readable name for the most common selector.
+        /// <paramref name="b"/>, per element. An alias of <see cref="Where"/> spelled as an if — the readable name for the
+        /// most common selector. Unlike C#'s <c>cond ? a : b</c> it computes both values for every element, as np.where
+        /// does: one that raises does so although it is not chosen.
         /// </summary>
         /// <param name="cond">Selector; any nonzero value is "true" (NumPy nonzero-test at the condition's own dtype).</param>
         /// <param name="a">Value chosen where <paramref name="cond"/> is true.</param>
@@ -94,9 +95,10 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Multi-way switch: the value of the FIRST case whose condition is true, else
-        /// <paramref name="default"/> (np.select semantics). Folds to nested <see cref="Where"/> nodes
-        /// with case 0 outermost, so earlier cases win ties. Named Switch, not Select, because Phase 4
-        /// reserves an <c>NDExpr.Select</c> for the condlist/choicelist form.
+        /// <paramref name="default"/>. Folds to nested <see cref="Where"/> nodes with case 0 outermost, so it
+        /// is <c>np.where(c0, v0, np.where(c1, v1, default))</c>: a condition may be a number, a literal has to
+        /// fit the dtype, and that is promoted two values at a time. <see cref="Select"/> is np.select, which
+        /// differs in all three.
         /// </summary>
         /// <param name="default">Fallback when no case matches.</param>
         /// <param name="cases">Ordered (condition, value) pairs; the first true condition wins.</param>
@@ -208,7 +210,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Logistic sigmoid: <c>1 / (1 + exp(-x))</c>.</summary>
         /// <param name="x">Input.</param><returns>A fused reciprocal-of-one-plus-exp node.</returns>
-        public static NDExpr Sigmoid(NDExpr x) => Const(1.0) / (Const(1.0) + Exp(-x));
+        public static NDExpr Sigmoid(NDExpr x)
+            // Reuse the rounded output. Differentiating the exponential directly can multiply infinity by zero.
+            => WithGradient(Const(1.0) / (Const(1.0) + Exp(-x)), (x, static (g, y) => g * (1.0 - y) * y));
 
         /// <summary>SiLU / Swish: <c>x * sigmoid(x)</c>.</summary>
         /// <param name="x">Input.</param><returns>A fused product of <paramref name="x"/> and its sigmoid.</returns>
@@ -224,7 +228,15 @@ namespace NumSharp.Backends.Iteration
         /// (large <c>|x|</c>), exactly where that whole term is dominated by <c>max(x,0)</c>.
         /// </summary>
         /// <param name="x">Input.</param><returns>A fused, vectorizable stable-softplus node.</returns>
-        public static NDExpr Softplus(NDExpr x) => Max(x, Const(0.0)) + Log(Const(1.0) + Exp(-Abs(x)));
+        public static NDExpr Softplus(NDExpr x)
+            => WithGradient(Max(x, Const(0.0)) + Log(Const(1.0) + Exp(-Abs(x))), (x, (g, _) =>
+            {
+                // Softplus is smooth at zero even though the two terms used to compute it have corners.
+                // Keep the exponential at most one and take the same branch at zero in both factors.
+                var negative = IsNegative(x);
+                var t = Exp(Where(negative, x, -x));
+                return g * Where(negative, t, 1.0) / (1.0 + t);
+            }));
 
         /// <summary>
         /// GELU, the tanh approximation: <c>0.5·x·(1 + tanh(√(2/π)·(x + 0.044715·x³)))</c> (the form
@@ -282,19 +294,6 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Integral value: <c>floor(x) == x</c> (NaN is never equal → false; ±inf → false, since floor(inf) is inf and inf==inf, so document: ±inf reads as integral — matches <c>np.floor(x)==x</c>).</summary>
         /// <param name="x">Value tested.</param><returns>A fused bool node.</returns>
         public static NDExpr IsInteger(NDExpr x) => Equal(Floor(x), x);
-
-        /// <summary>
-        /// Approximate equality, the np.isclose relation with <c>equal_nan=False</c>:
-        /// <c>|a-b| &lt;= atol + rtol·|b|</c> for finite operands, and exact equality otherwise (so
-        /// <c>inf</c> is close to <c>inf</c>, NaN is close to nothing). Asymmetric in <paramref name="b"/>, like NumPy.
-        /// </summary>
-        /// <param name="a">First value.</param><param name="b">Reference value (the rtol scale).</param>
-        /// <param name="rtol">Relative tolerance.</param><param name="atol">Absolute tolerance.</param>
-        /// <returns>A fused bool node.</returns>
-        public static NDExpr IsClose(NDExpr a, NDExpr b, NDExpr rtol, NDExpr atol)
-            => Where(IsFinite(a) & IsFinite(b),
-                     LessEqual(Abs(a - b), atol + rtol * Abs(b)),
-                     Equal(a, b));
 
         /// <summary>
         /// Same sign: both negative, or both non-negative. Uses <c>(a&lt;0) == (b&lt;0)</c>, so +0 groups

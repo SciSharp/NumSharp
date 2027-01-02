@@ -388,6 +388,8 @@ namespace NumSharp.Tests.Math
                     var oneBuffer = Describe(call());
                     int before = DefaultEngine.VarStdChunkedRuns;
                     DefaultEngine.VarStdChunkBytesTestOverride = 64;
+                    // Dense float rows are reduced in one pass, without deviations in memory to cut into chunks.
+                    NumPyRowReduce.Disabled = true;
                     string chunked;
                     try
                     {
@@ -396,6 +398,7 @@ namespace NumSharp.Tests.Math
                     finally
                     {
                         DefaultEngine.VarStdChunkBytesTestOverride = 0;
+                        NumPyRowReduce.Disabled = false;
                     }
                     chunked.Should().Be(oneBuffer, name);
                     DefaultEngine.VarStdChunkedRuns.Should().BeGreaterThan(before, $"{name}: the chunked route must have run");

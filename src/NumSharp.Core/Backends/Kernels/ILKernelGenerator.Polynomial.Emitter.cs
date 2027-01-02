@@ -80,7 +80,7 @@ namespace NumSharp.Backends.Kernels
         ///     cannot be relied on. Requires AVX2 (callers gate on it).
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector256<float> PolyHalfArith8(Vector256<float> fa, Vector256<float> fb, int op)
+        private static Vector256<float> PolyHalfArith8(Vector256<float> fa, Vector256<float> fb, int op)
         {
             Vector256<float> r = (BinaryOp)op switch
             {
@@ -116,7 +116,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
         /// <returns>The naive product.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex PolyNaiveComplexMultiply(Complex a, Complex b)
+        private static Complex PolyNaiveComplexMultiply(Complex a, Complex b)
             => new Complex(a.Real * b.Real - a.Imaginary * b.Imaginary, a.Real * b.Imaginary + a.Imaginary * b.Real);
 
         /// <summary>

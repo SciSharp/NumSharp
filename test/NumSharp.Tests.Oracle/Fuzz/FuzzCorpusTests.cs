@@ -203,6 +203,92 @@ namespace NumSharp.Tests.Fuzz
         [TestCategory("FuzzMatrix")]
         public void Evaluate() => RunHostLibmCorpus("evaluate.jsonl");
 
+        /// <summary>
+        ///     np.evaluate over what is not one ufunc's loop: the functions of NumPy that other nodes compute (np.sinc, np.i0,
+        ///     np.nan_to_num, np.isreal, np.modf's and np.frexp's parts, np.float_power, np.ldexp) and np.isin, which runs as a statement
+        ///     of its own, over every dtype, in four layouts and between other nodes; reductions and functions over whole arrays inside an
+        ///     expression, in the formulas one writes with them and anywhere in random ones, whose refusals have to come in NumPy's order;
+        ///     and several expressions in one call, which share parts and are written anywhere, over their operands too.
+        /// </summary>
+        /// <remarks>
+        ///     A corpus of its own for its size only: the grammar, the evaluator and the four ways of replaying it are
+        ///     <see cref="Evaluate"/>'s. Complex np.sinc and complex np.float_power are left out: their bits are the C library's
+        ///     <c>csin</c> and <c>cpow</c>.
+        /// </remarks>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void EvaluateStatements() => RunHostLibmCorpus("evaluate_statements.jsonl");
+
+        /// <summary>
+        ///     The evaluate tiers again with every tree written over positional operands: the case's operands from the last to the
+        ///     first, behind one that no leaf names. The answers, their layouts and the texts of the refusals are the same
+        ///     cells, because a leaf only says where its array comes from.
+        /// </summary>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void EvaluateOverPositionalOperands()
+        {
+            OpRegistry.EvaluatesPositionally.Value = true;
+            try
+            {
+                RunHostLibmCorpus("evaluate.jsonl");
+                RunHostLibmCorpus("evaluate_statements.jsonl");
+            }
+            finally
+            {
+                OpRegistry.EvaluatesPositionally.Value = false;
+            }
+        }
+
+        /// <summary>
+        ///     The evaluate tiers again with every part that a call repeats evaluated first (<c>NDExprRepeats</c>), which over the
+        ///     corpus' small operands the engine finds cheaper to repeat. How an expression is divided never shows in its answer,
+        ///     its layout or its refusals.
+        /// </summary>
+        /// <remarks>The limit is the process's own: a tier that replays at the same time divides its expressions too, to the same
+        ///     answers.</remarks>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void EvaluateInParts()
+        {
+            long limit = NumSharp.Backends.Iteration.NDExprRepeats.WorthAnEvaluation;
+            NumSharp.Backends.Iteration.NDExprRepeats.WorthAnEvaluation = 0;
+            try
+            {
+                RunHostLibmCorpus("evaluate.jsonl");
+                RunHostLibmCorpus("evaluate_statements.jsonl");
+            }
+            finally
+            {
+                NumSharp.Backends.Iteration.NDExprRepeats.WorthAnEvaluation = limit;
+            }
+        }
+
+        /// <summary>
+        ///     The evaluate tiers twice more: with every expression divided by the ways of its nodes (<c>NDExprRoutes</c>), the engine's
+        ///     loops beside vector and element kernels, and with every one computed element by element. The planner takes the first
+        ///     for long loops where it pays and the second for short ones, which most of the corpus' operands are; neither may show
+        ///     in an answer, its layout or its refusal.
+        /// </summary>
+        /// <param name="kernels">The <see cref="NumSharp.Backends.Iteration.NDExprKernels"/>, by name.</param>
+        /// <exception cref="AssertFailedException">A case differs from NumPy's answer.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        [DataRow("Divided"), DataRow("ByElement")]
+        public void EvaluateWith(string kernels)
+        {
+            OpRegistry.EvaluatesWith.Value = Enum.Parse<NumSharp.Backends.Iteration.NDExprKernels>(kernels);
+            try
+            {
+                RunHostLibmCorpus("evaluate.jsonl");
+                RunHostLibmCorpus("evaluate_statements.jsonl");
+            }
+            finally
+            {
+                OpRegistry.EvaluatesWith.Value = default;
+            }
+        }
+
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void Where() => RunCorpus("where.jsonl");
@@ -565,6 +651,33 @@ namespace NumSharp.Tests.Fuzz
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void NanScan() => RunCorpus("nanscan.jsonl");
+
+        /// <summary>
+        ///     The long-run tier (<c>gen_oracle.py long_runs</c>): binary arithmetic and comparisons over 37 dtype pairs, the
+        ///     bitwise ops, every reduction with its NaN form (axes included), the scans, clip and all 169 casts, over
+        ///     operands long enough to run every vector body, remainder and scalar tail at 512, 256 and 128 bits — and
+        ///     matmul across each of SimdMatMul's blocking edges, the gemv route and long 1-D inner products.
+        /// </summary>
+        /// <remarks>
+        ///     The rest of the corpus is 97 % under 32 elements, so without this tier the CPU-profile replays
+        ///     (<c>Fuzz/Cpu/</c>) would mostly prove each width's scalar tail. Rows hold 5 * 64 bytes + 7 elements (int8 327,
+        ///     float32 87, float64 47, complex128 27), with the extremes planted late and tied, and late NaNs. The matmul
+        ///     operands are small integers, so every summation order (blocked or not, FMA or not, NumPy's BLAS) gives the
+        ///     same exact bits.
+        /// </remarks>
+        /// <exception cref="AssertFailedException">A case diverged from NumPy without a registered excuse.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void LongRuns() => RunCorpus("long_runs.jsonl");
+
+        /// <summary>
+        ///     The long-run tier's libm-backed half: every unary ufunc over the long rows and divmod / power over the long
+        ///     pairs, pinned to the reference host's libm like the <c>unary</c> and <c>divmod_power</c> tiers.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A case diverged from NumPy without a registered excuse.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void LongRunsHost() => RunHostLibmCorpus("long_runs_host.jsonl");
 
         // np.unwrap: the phase-unwrapping composition (diff -> fused mod/where -> cumsum), swept over
         // the scan layouts x every dtype x {default period, float period, discont, integer period
@@ -1357,9 +1470,10 @@ namespace NumSharp.Tests.Fuzz
             ["errors.jsonl"] = 8,
             ["errors_full.jsonl"] = 720,   // +87: curated §B1 recipes (reshape/expand_dims/flip/take/put/partition/linalg/fft), 50 distinct messages
             ["evaluate.jsonl"] = 11800,   // np.evaluate fused-tree tier (14,742 at 2026-09-08)
+            ["evaluate_statements.jsonl"] = 21000,   // np.evaluate over functions other nodes compute and np.isin (S1), reductions inside an expression (S2), functions over whole arrays (S3), several expressions in one call (S4), np.isclose (S5), neighbours and recurrences (S6): 22,024 at 2026-12-24
             ["fft.jsonl"] = 1700,
             ["groupa.jsonl"] = 590,   // 364 before the complex convolve / correlate section: infinities / NaNs (zdotu's C99 result) and one-element operands with their own strides (CDOUBLE_dot's plain loop) — 601
-            ["iter.jsonl"] = 4400,
+            ["iter.jsonl"] = 5800,
             ["logic.jsonl"] = 2959,   // +873: iscomplex/isreal widened to ALL dtypes (complex128) × EVERY layout; +452 pp_fbcast_* (X3) - 4227
             ["manip.jsonl"] = 13397,
             ["matmul.jsonl"] = 769,
@@ -1376,6 +1490,8 @@ namespace NumSharp.Tests.Fuzz
             ["nanreduce.jsonl"] = 8300,   // + nanpercentile/nanquantile integer/bool degenerate lanes (dtype-spread gate)
             ["half_minmax.jsonl"] = 5800, // float16 max/min/nanmax/nanmin/ptp, distinct NaN payloads + ±0 ties x 45 layouts — 5,900 at delivery (2026-10-03; 1,180 per op)
             ["nanscan.jsonl"] = 525,   // nancumsum all 13 dtypes; nancumprod carves complex128 (host-FMA multiply)
+            ["long_runs.jsonl"] = 10500,       // the CPU-profile long-run tier: 13,230 with the logic / shift families (2026-12-17)
+            ["long_runs_host.jsonl"] = 3000,   // its host-libm half: 3,781 at delivery
             ["numpy_f32_kernels.jsonl"] = 140,
             ["numpy_f64_kernels.jsonl"] = 24,
             ["reduce_start.jsonl"] = 8300,   // reduction start rules through the sign of a zero result (2026-10-04): 7,942 at delivery (the uncarved 9,448-cell probe minus 1,506 carved cells); 8,586 once the identity-seeded add reduction fixed the sum / mean / nan-family / trapezoid / evaluate rules (862 carved cells left, pinned in NumSharp.Tests/OpenBugs.Reductions.cs)
@@ -1505,8 +1621,41 @@ namespace NumSharp.Tests.Fuzz
             var failures = new List<string>();
             var documented = new Dictionary<string, int>();   // intended divergence reason -> count
 
+            // These portable tiers include complex tangent. NumPy uses
+            // glibc ctan on Linux x64, including a different imaginary part
+            // for tan(inf + 0i). Keep the full bit comparison on both hosts.
+            // test/oracle/gen_ctan_linux.py replays the same views in NumPy.
+            Dictionary<string, string> ctan = null;
+            if ((file is "specials.jsonl" or "matrix_operand.jsonl" or "relayout.jsonl" or "random_smoke.jsonl") &&
+                System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64")
+            {
+                string path = System.IO.Path.Combine(AppContext.BaseDirectory, "Fuzz", "ctan.linux-x64.json");
+                ctan = JsonSerializer.Deserialize<Dictionary<string, string>>(System.IO.File.ReadAllText(path))
+                    ?? throw new InvalidOperationException("Missing Linux complex tangent references.");
+            }
+
+            // gen_libm_linux.py runs NumPy itself over the committed operands.
+            // Only differing host bytes are stored. Dtype, shape, exceptions,
+            // tolerances and all other cases retain the original contract.
+            Dictionary<string, string> libm = null;
+            if ((file is "unary.jsonl" or "specials.jsonl" or "logic.jsonl" or "matrix_operand.jsonl"
+                or "relayout.jsonl" or "random_smoke.jsonl" or "tail.jsonl") &&
+                System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64")
+            {
+                string path = System.IO.Path.Combine(AppContext.BaseDirectory, "Fuzz", "libm.linux-x64.json");
+                libm = JsonSerializer.Deserialize<Dictionary<string, string>>(System.IO.File.ReadAllText(path))
+                    ?? throw new InvalidOperationException("Missing Linux math references.");
+            }
+
             foreach (var c in cases)
+            {
+                if (libm != null && c.Op is "sqrt" or "logaddexp" or "logaddexp2" &&
+                    libm.TryGetValue(c.Id, out string expectedBytes))
+                    c.Expected.Buffer = expectedBytes;
+                if (ctan != null && c.Op == "tan" && c.Operands[0].Dtype == "complex128")
+                    c.Expected.Buffer = ctan[c.Id];
                 ReplayOne(c, failures, documented);
+            }
 
             // Never silent: surface documented (intended) divergences even when the test passes.
             if (documented.Count > 0)

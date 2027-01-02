@@ -604,6 +604,114 @@ namespace NumSharp.Tests.Documentation
             np.array(md).shape.Should().Equal(new long[] { 2, 2 });
         }
 
+        /// <summary>
+        ///     The page's explicit-cast block, line for line (each commented result, a decimal's exact text and its exact
+        ///     parse back included), plus the claims of the paragraph under it: no range check for numbers, astype's
+        ///     truthiness for text, the rank refusal, and null in, null out.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A documented result differs.</exception>
+        [TestMethod]
+        public void Interop_ExplicitArrayCasts()
+        {
+            var m = np.array(new[,] { { 1, 2 }, { 3, 4 } });
+
+            int[][] rows = (int[][])m;
+            rows[0].Should().Equal(1, 2);
+            rows[1].Should().Equal(3, 4);
+
+            float[][] cols = (float[][])m.T;
+            cols[0].Should().Equal(1f, 3f);
+            cols[1].Should().Equal(2f, 4f);
+
+            string[] text = (string[])np.array(new[] { 1.5, 2.0 });
+            text.Should().Equal("1.5", "2.0");
+
+            int[] parsed = (int[])np.array(new[] { "12", "-3" });
+            parsed.Should().Equal(12, -3);
+
+            string[] money = (string[])np.array(new[] { 1.50m, 0.3m });
+            money.Should().Equal("1.50", "0.3");
+            decimal[] back = (decimal[])np.array(money);
+            back.Should().Equal(1.50m, 0.3m);
+            back[0].ToString(System.Globalization.CultureInfo.InvariantCulture).Should().Be("1.50", "the scale survives the round trip");
+
+            char[][] board = (char[][])np.array(new[,] { { "#", "." }, { ".", "#" } });
+            board[0].Should().Equal('#', '.');
+            board[1].Should().Equal('.', '#');
+
+            byte[][] ascii = (byte[][])np.array(new[] { "ab", "c" });
+            ascii[0].Should().Equal((byte)97, (byte)98);
+            ascii[1].Should().Equal((byte)99);
+
+            object[] list = (object[])m;
+            list[0].Should().BeOfType<object[]>().Which.Should().Equal(1, 2);
+            list[1].Should().BeOfType<object[]>().Which.Should().Equal(3, 4);
+
+            ((byte[])np.array(new[] { 300 })).Should().Equal((byte)44);
+            ((bool[])np.array(new[] { "False" })).Should().Equal(true);
+            new Action(() => _ = (int[])m).Should().Throw<InvalidCastException>();
+            ((int[])(NDArray)null).Should().BeNull();
+        }
+
+        /// <summary>
+        ///     The page's list and span blocks, line for line, plus the claims around them: a list per row, astype's
+        ///     conversion, <c>tolist()</c> as <c>List&lt;object&gt;</c>, an interface cast that always throws, and a span
+        ///     that IS the buffer (a write lands in the array; a slice views its own elements without a copy).
+        /// </summary>
+        /// <exception cref="AssertFailedException">A documented result differs.</exception>
+        [TestMethod]
+        public void Interop_ListAndSpanCasts()
+        {
+            var m = np.array(new[,] { { 1, 2 }, { 3, 4 } });
+
+            List<List<int>> table = (List<List<int>>)m;
+            table[0].Should().Equal(1, 2);
+            table[1].Should().Equal(3, 4);
+            List<double> values = (List<double>)np.arange(3);
+            values.Should().Equal(0.0, 1.0, 2.0);
+            List<string> names = (List<string>)np.array(new[] { "a", "b" });
+            names.Should().Equal("a", "b");
+            List<object> py = (List<object>)m;
+            ((List<object>)py[1]).Should().Equal(3, 4);
+            new Action(() => _ = (IList<int>)np.array(new[] { 1 })).Should().Throw<InvalidCastException>();
+
+            var a = np.arange(6);
+            Span<long> view = (Span<long>)a;
+            view[0] = 100;
+            ((long)a[0]).Should().Be(100L);
+            ReadOnlySpan<long> middle = (ReadOnlySpan<long>)a["2:5"];
+            middle.ToArray().Should().Equal(2L, 3L, 4L);
+            new Action(() => _ = ((Span<int>)a).Length).Should().Throw<InvalidCastException>("a view never converts");
+            GC.KeepAlive(a);
+        }
+
+        /// <summary>
+        ///     The page's split block, line for line: <c>(NDArray[])t</c> gives the row VIEWS (a write into one lands in
+        ///     the array) and <c>(NDArray[,])t</c> the 0-d cell views; the scalar cast of a disposed view reads it unchecked
+        ///     while every other cast refuses it, as the paragraph after the block states.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A documented result differs.</exception>
+        [TestMethod]
+        public void Interop_SplitCasts()
+        {
+            var t = np.arange(6).reshape(2, 3);
+            NDArray[] pieces = (NDArray[])t;
+            pieces.Should().HaveCount(2);
+            pieces[1][0] = 30;
+            ((long)t[1, 0]).Should().Be(30L);
+            NDArray[,] cells = (NDArray[,])t;
+            new[] { cells.GetLength(0), cells.GetLength(1) }.Should().Equal(2, 3);
+            cells[1, 2].ndim.Should().Be(0);
+            ((long)cells[1, 2]).Should().Be(5L);
+
+            // A disposed piece of the live t: its memory is still t's, so the exemption is observable deterministically.
+            var cell = cells[0, 2];
+            cell.Dispose();
+            new Action(() => _ = (long[])cell).Should().Throw<ObjectDisposedException>("every cast but the scalar ones refuses");
+            ((long)cell).Should().Be(2L, "a scalar cast reads without the disposal check");
+            t.IsDisposed.Should().BeFalse();
+        }
+
         // ── When Two Arrays Are "The Same" ─────────────────────────────────────────────────────────
 
         [TestMethod]

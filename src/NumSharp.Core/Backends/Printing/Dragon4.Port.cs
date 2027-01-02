@@ -138,7 +138,7 @@ namespace NumSharp.Backends.Printing
         ///     it bounds the digits Dragon4 generates and the padding the formatters add, and decides where NumPy raises
         ///     <c>RuntimeError: Float formatting result too large</c>.
         /// </summary>
-        internal const int ReprBufferSize = 16384;
+        private const int ReprBufferSize = 16384;
 
         /// <summary>
         ///     Extra characters behind <see cref="ReprBufferSize"/> in the scratch: FormatScientific's zero padding does not

@@ -1021,7 +1021,7 @@ public class NanMinMaxExactScheduleTests
     {
         var x = np.zeros(new Shape(3, 7));
         x[2] = NDArray.Scalar(NegZero);
-        var flat = np.evaluate(NDExpr.NanMax((NDExpr)x * 2.0, true));
+        var flat = np.evaluate(NDExpr.NanMax((NDExpr)x * 2.0, keepdims: true));
         CollectionAssert.AreEqual(new long[] { 1, 1 }, flat.shape);
         CollectionAssert.AreEqual(new[] { N0 }, Bits64(flat));
         var ax = np.evaluate(NDExpr.NanMax((NDExpr)x * 2.0, 0, keepdims: true));

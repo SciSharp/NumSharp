@@ -953,10 +953,10 @@ namespace NumSharp
         private readonly struct SliceSet
         {
             /// <summary>Every output's ids, back to back.</summary>
-            internal readonly long[] Ids;
+            private readonly long[] Ids;
 
             /// <summary>Output o's ids start at <c>Bounds[o]</c>; <c>Bounds[Count]</c> is the end of the last.</summary>
-            internal readonly long[] Bounds;
+            private readonly long[] Bounds;
 
             /// <summary>Creates the set.</summary>
             /// <param name="ids">The ids.</param>
@@ -2244,7 +2244,7 @@ namespace NumSharp
         /// <param name="id">Receives the list's id.</param>
         /// <returns>False when the value is not a list.</returns>
         /// <exception cref="NotSupportedException">A sequence of str and bytes pieces, or of other items.</exception>
-        internal static bool TryPythonList(object value, char kind, out NDListHeap heap, out long id)
+        private static bool TryPythonList(object value, char kind, out NDListHeap heap, out long id)
         {
             heap = null;
             id = -1;

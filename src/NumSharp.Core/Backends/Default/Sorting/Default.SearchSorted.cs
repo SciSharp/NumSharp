@@ -6,6 +6,9 @@ namespace NumSharp.Backends
 {
     public partial class DefaultEngine
     {
+        /// <summary>The keys that the emitted searchsorted kernel gets at a time: with their places they fill half of a first-level cache.</summary>
+        private const long KeysAtATime = 1024;
+
         /// <inheritdoc/>
         /// <remarks>
         ///     NumPy's <c>PyArray_SearchSorted</c> for a Python int key: a StringDType haystack searches Python objects (no
@@ -133,9 +136,20 @@ namespace NumSharp.Backends
                 void* keyPtr = (void*)((byte*)vTyped.Address + vTyped.Shape.offset * elemSize);
                 void* sorterPtr = sorterTyped is null ? null : (void*)((long*)sorterTyped.Address + sorterTyped.Shape.offset);
                 long* retPtr = (long*)output.Address;
-                // The kernel stops at the first sorter entry outside the haystack it reaches (argbinsearch's -1).
-                if (kernel(arrPtr, aP.size, arrStride, keyPtr, vTyped.size, sorterPtr, retPtr) < 0)
-                    throw new ValueError("Sorter index out of range.");
+                // Several keys at a time where the haystack is dense and there is no sorter (SortedSearch.cs).
+                if (contigA && sorter is null && SortedSearch.TryRun(common, leftSide, arrPtr, aP.size, keyPtr, vTyped.size, retPtr))
+                    return output;
+
+                // The kernel goes over its keys once per halving, so it gets as many at a time as stay in the cache; each key's search is its
+                // own. It stops at the first sorter entry outside the haystack it reaches (argbinsearch's -1), also when there is no key.
+                long done = 0;
+                do
+                {
+                    long now = Math.Min(vTyped.size - done, KeysAtATime);
+                    if (kernel(arrPtr, aP.size, arrStride, (byte*)keyPtr + done * elemSize, now, sorterPtr, retPtr + done) < 0)
+                        throw new ValueError("Sorter index out of range.");
+                    done += now;
+                } while (done < vTyped.size);
             }
 
             return output;

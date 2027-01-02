@@ -129,9 +129,9 @@ namespace NumSharp.Backends
             // simd_cmul (an imaginary part one ULP apart: parity QA-10); HALF_multiply's reduce form multiplies one call in
             // float32 and narrows once, its elementwise form narrows every product (inf against a finite float16: QA-16). So
             // which calls NumPy makes, and where its buffer cuts a cast loop, is part of the answer, and the iterator ports
-            // exactly that. The size-1 shortcuts below keep their copying routes: the complex identity they skip is a
-            // separate pin (OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement), and for float16
-            // the identity is exact.
+            // exactly that. A complex loop takes it for ONE element per output too (0-d, one element, a length-1 axis): the
+            // product is then (1+0j) * x, and that is not x where a part is -0.0 (1 * -0.0 - 0 * -0.0 is +0.0). For every
+            // other dtype the identity is exact, so their size-1 shortcuts below copy the element.
             // float32 / float64 take it too (the owner's decision of 2026-11-12, reversing D24 / NL3 "Keep SIMD lanes"):
             // NumPy's FLOAT / DOUBLE_multiply reduce is sequential (`acc *= *src`, multiply is not pairwise), so only its
             // own order gives its last bits, and an overflow before a zero is NaN as in NumPy. A C- or F-contiguous product
@@ -140,7 +140,9 @@ namespace NumSharp.Backends
             // and every cast loop takes the iterator here.
             NPTypeCode productLoop = typeCode ?? arr.GetTypeCode.GetAccumulatingType();
             bool sequentialFloat = SequentialFloatProductApplies(arr, axis_, productLoop);
-            if ((productLoop == NPTypeCode.Complex || productLoop == NPTypeCode.Half
+            if (productLoop == NPTypeCode.Complex && !shape.IsEmpty && shape.size > 0)
+                return AddMulNumPy(arr, axis_, keepdims, dtype, null, null, null, multiply: true);
+            if ((productLoop == NPTypeCode.Half
                  || ((productLoop == NPTypeCode.Single || productLoop == NPTypeCode.Double) && !sequentialFloat))
                 && !shape.IsEmpty && shape.size > 0
                 && !shape.IsScalar && !(shape.size == 1 && shape.NDim == 1)
@@ -209,7 +211,7 @@ namespace NumSharp.Backends
 
             if (sequentialFloat)
                 return SequentialFloatProductAlong(arr, axis2, keepdims, outputType);
-            return ExecuteAxisReduction(arr, axis2, keepdims, outputType, null, ReductionOp.Prod);
+            return ExecuteAxisReduction(arr, axis2, keepdims, outputType, ReductionOp.Prod);
         }
 
         /// <summary>

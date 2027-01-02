@@ -41,7 +41,16 @@ namespace NumSharp.Tests.Fuzz
             var target = Arg("out");
             DType dtype = p.TryGetValue("dtype", out var dt) ? (DType)FuzzCorpus.DtypeToTC(dt.GetString()) : null;
 
-            var returned = np.clip(a, aMin, aMax, target, dtype, min, max, where);
+            NDArray returned = null;
+            try
+            {
+                returned = np.clip(a, aMin, aMax, target, dtype, min, max, where);
+            }
+            finally
+            {
+                // On success the target is what was returned, and stays; after an error it is one more argument.
+                DisposeMade(ops, returned, a, aMin, aMax, min, max, where, target);
+            }
             if (target is null)
                 return new[] { returned };
 
@@ -80,13 +89,14 @@ namespace NumSharp.Tests.Fuzz
         /// </summary>
         /// <param name="x">The array the steps start from.</param>
         /// <param name="dsl">The steps.</param>
-        /// <returns>The view (shares <paramref name="x"/>'s buffer).</returns>
+        /// <returns>The view (shares <paramref name="x"/>'s buffer); the views between the steps are disposed.</returns>
         /// <exception cref="NotSupportedException">An unknown step.</exception>
         private static NDArray ClipUfuncView(NDArray x, string dsl)
         {
             var v = x;
             foreach (var step in dsl.Split('|'))
             {
+                var before = v;
                 if (step == "T")
                     v = v.T;
                 else if (step.StartsWith("reshape(", StringComparison.Ordinal))
@@ -95,6 +105,8 @@ namespace NumSharp.Tests.Fuzz
                     v = v[step[1..^1]];
                 else
                     throw new NotSupportedException($"clip_ufunc: unknown view step '{step}'");
+                if (!ReferenceEquals(before, x) && !ReferenceEquals(before, v))
+                    before.Dispose();
             }
             return v;
         }

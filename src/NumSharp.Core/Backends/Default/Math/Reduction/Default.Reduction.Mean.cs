@@ -230,7 +230,7 @@ namespace NumSharp.Backends
                 // count division only changes a complex loop (NumPy's complex division by 1+0j).
                 result2 = SumOverLengthOneAxis(arr, axis2, keepdims, outputType2, null, divideByCount: true);
             else
-                result2 = ExecuteAxisReduction(arr, axis2, keepdims, outputType2, null, ReductionOp.Mean);
+                result2 = ExecuteAxisReduction(arr, axis2, keepdims, outputType2, ReductionOp.Mean);
 
             if (needsCast)
             {

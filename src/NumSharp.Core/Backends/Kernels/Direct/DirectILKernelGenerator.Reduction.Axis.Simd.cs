@@ -57,7 +57,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="ndim">Number of input dimensions</param>
         /// <param name="outputSize">Total number of output elements</param>
         /// <param name="op">Reduction operation</param>
-        internal static unsafe void AxisReductionSimdHelper<T>(
+        private static unsafe void AxisReductionSimdHelper<T>(
             T* input, T* output,
             long* inputStrides, long* inputShape, long* outputStrides,
             int axis, long axisSize, int ndim, long outputSize,
@@ -1793,14 +1793,14 @@ namespace NumSharp.Backends.Kernels
             throw new NotSupportedException();
         }
 
-        internal readonly struct AddOp<T> : ITypedReductionOp<T> where T : unmanaged
+        private readonly struct AddOp<T> : ITypedReductionOp<T> where T : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector256<T> Combine256(Vector256<T> a, Vector256<T> b) => Vector256.Add(a, b);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector128<T> Combine128(Vector128<T> a, Vector128<T> b) => Vector128.Add(a, b);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public T CombineScalar(T a, T b) => AddScalar(a, b);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public T Identity() => default;
         }
-        internal readonly struct MulOp<T> : ITypedReductionOp<T> where T : unmanaged
+        private readonly struct MulOp<T> : ITypedReductionOp<T> where T : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector256<T> Combine256(Vector256<T> a, Vector256<T> b) => Vector256.Multiply(a, b);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector128<T> Combine128(Vector128<T> a, Vector128<T> b) => Vector128.Multiply(a, b);
@@ -1823,7 +1823,7 @@ namespace NumSharp.Backends.Kernels
         //
         // Identity is `default` for Add (0) and `1` for Mul; the typed scalar
         // CombineScalar matches AddOp/MulOp.
-        internal readonly struct AddOpFloat : ITypedReductionOp<float>
+        private readonly struct AddOpFloat : ITypedReductionOp<float>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public Vector256<float> Combine256(Vector256<float> a, Vector256<float> b)
@@ -1839,7 +1839,7 @@ namespace NumSharp.Backends.Kernels
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public float Identity() => 0f;
         }
 
-        internal readonly struct AddOpDouble : ITypedReductionOp<double>
+        private readonly struct AddOpDouble : ITypedReductionOp<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public Vector256<double> Combine256(Vector256<double> a, Vector256<double> b)
@@ -1855,7 +1855,7 @@ namespace NumSharp.Backends.Kernels
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public double Identity() => 0.0;
         }
 
-        internal readonly struct MulOpFloat : ITypedReductionOp<float>
+        private readonly struct MulOpFloat : ITypedReductionOp<float>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public Vector256<float> Combine256(Vector256<float> a, Vector256<float> b)
@@ -1871,7 +1871,7 @@ namespace NumSharp.Backends.Kernels
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public float Identity() => 1f;
         }
 
-        internal readonly struct MulOpDouble : ITypedReductionOp<double>
+        private readonly struct MulOpDouble : ITypedReductionOp<double>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public Vector256<double> Combine256(Vector256<double> a, Vector256<double> b)
@@ -1894,14 +1894,14 @@ namespace NumSharp.Backends.Kernels
         // float/double mask is compiled only under #if NET8_0, so net9.0+ keeps the single-
         // instruction path with zero overhead while net8.0 stays NaN-correct. Sum/Prod don't
         // have this issue, so they're wired through the faster Add/Mul typed structs.
-        internal readonly struct MinOp<T> : ITypedReductionOp<T> where T : unmanaged
+        private readonly struct MinOp<T> : ITypedReductionOp<T> where T : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector256<T> Combine256(Vector256<T> a, Vector256<T> b) => NaNAwareMinMax256(a, b, isMax: false);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector128<T> Combine128(Vector128<T> a, Vector128<T> b) => NaNAwareMinMax128(a, b, isMax: false);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public T CombineScalar(T a, T b) => MinScalar(a, b);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public T Identity() => MaxValueOf<T>();
         }
-        internal readonly struct MaxOp<T> : ITypedReductionOp<T> where T : unmanaged
+        private readonly struct MaxOp<T> : ITypedReductionOp<T> where T : unmanaged
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector256<T> Combine256(Vector256<T> a, Vector256<T> b) => NaNAwareMinMax256(a, b, isMax: true);
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)] public Vector128<T> Combine128(Vector128<T> a, Vector128<T> b) => NaNAwareMinMax128(a, b, isMax: true);

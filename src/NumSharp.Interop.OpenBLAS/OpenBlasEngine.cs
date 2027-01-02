@@ -599,9 +599,30 @@ namespace NumSharp.Interop.OpenBLAS
         ///     Casts an operand to the common dtype when needed. NumPy does this up front with
         ///     <c>PyArray_FromAny(op, typec, …)</c>, which likewise yields a fresh C-contiguous array.
         /// </summary>
+        /// <param name="a">The operand.</param>
+        /// <param name="common">The product's dtype.</param>
+        /// <returns><paramref name="a"/> itself when it has that dtype, else a new C-contiguous array: hand it to
+        ///     <see cref="Release"/> after the native call that reads it.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static NDArray AsCommon(NDArray a, NPTypeCode common)
             => a.GetTypeCode == common ? a : a.astype(common, copy: true, order: 'C');
+
+        /// <summary>
+        ///     Ends the use of what an entry point made of an operand (its cast, its copy, a view of it): called in a
+        ///     <c>finally</c> AFTER the native call that reads its address.
+        /// </summary>
+        /// <param name="made">What the native call read; null when the entry point threw before it was made.</param>
+        /// <param name="operand">The operand it was made of, which belongs to the caller and is never disposed.</param>
+        /// <remarks>It does two things. An array the entry point made is disposed, so its buffer goes back to the pool here
+        ///     and not with a garbage collection. And both arrays are referred to after the native call: BLAS reads a raw
+        ///     address, and an array nothing refers to any more can be collected, its memory freed, while BLAS still reads
+        ///     it.</remarks>
+        internal static void Release(NDArray made, NDArray operand)
+        {
+            if (made is not null && !ReferenceEquals(made, operand))
+                made.Dispose();
+            GC.KeepAlive(operand);
+        }
 
         /// <summary>Builds the <see cref="Mat{T}"/> view of a 1-D or 2-D operand (element units).</summary>
         internal static Mat<T> AsMat<T>(NDArray a) where T : unmanaged

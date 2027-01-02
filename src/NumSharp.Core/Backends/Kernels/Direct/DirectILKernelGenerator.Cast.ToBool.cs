@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -29,7 +30,7 @@ namespace NumSharp.Backends.Kernels
         //   Decimal has no SIMD compare).
         // =====================================================================
 
-        internal static unsafe CastKernel TryGetToBoolKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetToBoolKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Boolean || !Avx2.IsSupported) return null;
             switch (srcType)
@@ -171,12 +172,19 @@ namespace NumSharp.Backends.Kernels
         }
 
         // ---- typed contig kernels: bulk + scalar tail ----
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToBoolContig(void* s, void* d, long n) { float* src = (float*)s; bool* dst = (bool*)d; long i = BulkSingleToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = Converts.ToBoolean(src[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToBoolContig(void* s, void* d, long n) { double* src = (double*)s; bool* dst = (bool*)d; long i = BulkDoubleToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = Converts.ToBoolean(src[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt32ToBoolContig(void* s, void* d, long n) { int* src = (int*)s; bool* dst = (bool*)d; long i = BulkInt32ToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = src[i] != 0; }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt64ToBoolContig(void* s, void* d, long n) { long* src = (long*)s; bool* dst = (bool*)d; long i = BulkInt64ToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = src[i] != 0; }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt16ToBoolContig(void* s, void* d, long n) { short* src = (short*)s; bool* dst = (bool*)d; long i = BulkInt16ToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = src[i] != 0; }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastByteToBoolContig(void* s, void* d, long n) { byte* src = (byte*)s; bool* dst = (bool*)d; long i = BulkByteToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = src[i] != 0; }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToBoolContig(void* s, void* d, long n) { ushort* src = (ushort*)s; bool* dst = (bool*)d; Half* h = (Half*)s; long i = BulkHalfToBool(src, (byte*)dst, n); for (; i < n; i++) dst[i] = Converts.ToBoolean(h[i]); }
 
         // ---- strided via StridedNarrowDriver (dstSize = 1) ----
@@ -389,7 +397,7 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
-        internal static unsafe StridedCastKernel TryGetToBoolStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetToBoolStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Boolean || !Avx2.IsSupported) return null;
             switch (srcType)

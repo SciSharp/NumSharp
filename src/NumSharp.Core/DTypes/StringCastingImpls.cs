@@ -260,7 +260,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="unit">The datetime unit.</param>
         /// <returns>The width in characters.</returns>
-        internal static int GetDatetimeISO8601StrLen(NPY_DATETIMEUNIT unit)
+        private static int GetDatetimeISO8601StrLen(NPY_DATETIMEUNIT unit)
         {
             if (unit == NPY_DATETIMEUNIT.NPY_FR_GENERIC)
                 return 4; /* Generic units can only be used to represent NaT */

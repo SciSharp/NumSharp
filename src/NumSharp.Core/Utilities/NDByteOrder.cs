@@ -124,7 +124,7 @@ namespace NumSharp.Utilities
         /// <param name="p">The group's first byte.</param>
         /// <param name="unit">The group size in bytes.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void ReverseUnit(byte* p, int unit)
+        private static void ReverseUnit(byte* p, int unit)
         {
             for (int lo = 0, hi = unit - 1; lo < hi; lo++, hi--)
             {

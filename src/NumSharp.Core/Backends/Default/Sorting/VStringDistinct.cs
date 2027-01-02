@@ -50,7 +50,7 @@ namespace NumSharp.Backends.Sorting
     internal static unsafe class VStringDistinct
     {
         /// <summary>The fewest elements the hash pass is tried on: below it a sort of every text costs less than the table.</summary>
-        internal const int MinElements = 64;
+        private const int MinElements = 64;
 
         /// <summary>
         ///     The most texts the hash pass reads before it judges the data (an eighth of the array, at least 256): from the
@@ -58,7 +58,7 @@ namespace NumSharp.Backends.Sorting
         ///     and gives up for the sort route when that is more than half the array — the table would then hold most of the
         ///     texts, and sorting its entries would cost almost what sorting every text costs.
         /// </summary>
-        internal const int ProbeTexts = 4096;
+        private const int ProbeTexts = 4096;
 
         /// <summary>
         ///     The estimated number of distinct texts in <paramref name="total"/> texts, from <paramref name="distinct"/>
@@ -86,10 +86,10 @@ namespace NumSharp.Backends.Sorting
         [ThreadStatic] internal static bool Disabled;
 
         /// <summary>Test hook: the hash passes that completed since the process started.</summary>
-        internal static long Runs;
+        private static long Runs;
 
         /// <summary>Test hook: the hash passes that gave up because too many texts were distinct.</summary>
-        internal static long Bailouts;
+        private static long Bailouts;
 
         /// <summary>
         ///     The element indices of NumPy's <c>unique_vstring</c> result over a 1-D <c>StringDType</c> array, in NumPy's
@@ -435,7 +435,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="size">Its size.</param>
         /// <returns>The hash.</returns>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static ulong Hash(byte* buf, long size)
+        private static ulong Hash(byte* buf, long size)
         {
             ulong h = 0x9E3779B97F4A7C15UL ^ (ulong)size;
             long i = 0;
@@ -474,7 +474,7 @@ namespace NumSharp.Backends.Sorting
         /// <remarks>The masks drop the bytes past the text, which a cell may hold stale from an earlier, longer text, and
         ///     byte 15 (the size and flags): <see cref="Hash"/> reads only the text's bytes.</remarks>
         [MethodImpl(MethodImplOptionsConstants.OptimizeAndInline)]
-        internal static ulong HashCellText(byte* cell, long size)
+        private static ulong HashCellText(byte* cell, long size)
         {
             ulong h = 0x9E3779B97F4A7C15UL ^ (ulong)size;
             if (size >= 8)

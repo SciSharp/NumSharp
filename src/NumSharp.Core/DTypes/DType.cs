@@ -470,7 +470,7 @@ namespace NumSharp
         public readonly NPTypeCode typecode;
 
         /// <summary>The NumPy type character as the legacy enum (<see cref="char"/> is the public form).</summary>
-        internal readonly NPY_TYPECHAR TYPECHAR;
+        private readonly NPY_TYPECHAR TYPECHAR;
 
         /// <summary>
         ///     A character code (one of ‘biufcmMOSUV’) identifying the general kind of data:
@@ -1135,7 +1135,7 @@ namespace NumSharp
         ///     a fresh object.
         /// </summary>
         /// <returns>A fresh descriptor equal to this one, reporting <c>isbuiltin == 0</c> for a builtin class.</returns>
-        internal DType Copy() => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, _metadata);
+        public DType Copy() => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, _metadata);
 
         /// <summary>
         ///     A copy of this descriptor carrying <paramref name="metadata"/> instead of its own — the step of NumPy's

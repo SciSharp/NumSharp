@@ -245,7 +245,7 @@ namespace NumSharp.Tests
         ///     6.1-7.4 of 22 runs. The warm-up is BestOfBatches': two rounds of 20 calls with a pause between them, as one
         ///     round only queues the tier-1 compile.
         /// </remarks>
-        private static (double First, double Second) BestOfAlternatingBatches(Action first, Action second)
+        internal static (double First, double Second) BestOfAlternatingBatches(Action first, Action second)
         {
             for (int warm = 0; warm < 2; warm++)
             {

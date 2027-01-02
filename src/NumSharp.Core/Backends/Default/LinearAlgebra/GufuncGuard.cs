@@ -174,7 +174,7 @@ namespace NumSharp.Backends
         /// <param name="required">How many core dimensions the signature gives that input.</param>
         /// <exception cref="ValueError"><paramref name="operand"/> has fewer than <paramref name="required"/>
         ///     dimensions.</exception>
-        internal static void RequireRank(string name, string signature, int operandIndex, NDArray operand, int required)
+        private static void RequireRank(string name, string signature, int operandIndex, NDArray operand, int required)
         {
             if (operand.ndim >= required)
                 return;
@@ -197,7 +197,7 @@ namespace NumSharp.Backends
         /// <param name="actual">The size this operand carries — reported FIRST, as NumPy does.</param>
         /// <param name="expected">The size an earlier operand already fixed for this core dimension.</param>
         /// <exception cref="ValueError">The two sizes differ.</exception>
-        internal static void RequireCoreSize(string name, string signature, int operandIndex, int coreDimension,
+        private static void RequireCoreSize(string name, string signature, int operandIndex, int coreDimension,
             long actual, long expected)
         {
             if (actual == expected)
@@ -775,7 +775,7 @@ namespace NumSharp.Backends
         /// <param name="axes">The <c>axes=</c> list, or null.</param>
         /// <param name="axis">The <c>axis=</c> value, or null.</param>
         /// <exception cref="TypeError">Both are given (<c>cannot specify both 'axis' and 'axes'</c>).</exception>
-        internal static void RejectAxisWithAxes(int[][] axes, int? axis)
+        private static void RejectAxisWithAxes(int[][] axes, int? axis)
         {
             if (axes is not null && axis is not null)
                 throw new TypeError("cannot specify both 'axis' and 'axes'");

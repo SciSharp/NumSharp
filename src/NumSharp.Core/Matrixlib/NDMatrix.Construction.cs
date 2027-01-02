@@ -377,7 +377,7 @@ namespace NumSharp
         ///     (<c>2j</c>); one leading sign; <c>real+imagj</c> / <c>real-imagj</c>; <c>True</c> / <c>False</c>; and
         ///     parentheses around any of them.
         /// </remarks>
-        internal static object EvaluateLiteral(string token)
+        private static object EvaluateLiteral(string token)
         {
             Node node = new LiteralParser(token).Parse();
             object value = ConvertNode(node);

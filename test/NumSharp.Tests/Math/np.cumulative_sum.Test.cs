@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using NumSharp.Tests.APIs;
 
 namespace NumSharp.Tests.Math
 {
@@ -163,7 +164,7 @@ namespace NumSharp.Tests.Math
         {
             foreach (var name in new[] { "cumulative_sum", "cumulative_prod" })
             {
-                var forms = typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == name).ToArray();
+                var forms = typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == name).OverArrays();
                 forms.Should().HaveCount(1, name);
                 forms[0].GetParameters().Select(p => p.Name).Should().Equal(new[] { "x", "axis", "dtype", "out", "include_initial" }, name);
             }

@@ -391,7 +391,7 @@ namespace NumSharp
     ///     names, with the operating system's errno numbering (Windows: the CRT's numbers, with CPython's Winsock values
     ///     for the socket errors; Linux and Android: glibc's; macOS, iOS and FreeBSD: BSD's).
     /// </summary>
-    internal static class ErrnoMap
+    file static class ErrnoMap
     {
         /// <summary>The subclass an errno names.</summary>
         internal enum Kind

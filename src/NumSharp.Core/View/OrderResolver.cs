@@ -18,7 +18,7 @@ namespace NumSharp
     ///     </list>
     ///     For 'A' and 'K' with no source, the resolver defaults to 'C' (NumPy behavior for creation functions).
     /// </remarks>
-    internal static class OrderResolver
+    public static class OrderResolver
     {
         /// <summary>
         ///     Resolves any NumPy order char to a physical storage order ('C' or 'F').
@@ -168,7 +168,7 @@ namespace NumSharp
         /// <param name="order">The converted order (<see cref="OrderResolver.Convert"/>).</param>
         /// <returns>True for C order, false for F order.</returns>
         /// <exception cref="ValueError"><c>'A'</c> or <c>'K'</c> (<c>only 'C' or 'F' order is permitted</c>).</exception>
-        internal static bool RequireCOrFOrder(NPY_ORDER order)
+        public static bool RequireCOrFOrder(NPY_ORDER order)
         {
             if (order == NPY_ORDER.NPY_CORDER)
                 return true;

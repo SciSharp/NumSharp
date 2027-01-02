@@ -13,7 +13,7 @@ namespace NumSharp
     /// Comparer for double that matches NumPy's sorting behavior:
     /// NaN is treated as greater than all other values (placed at end).
     /// </summary>
-    internal sealed class NaNAwareDoubleComparer : IComparer<double>
+    file sealed class NaNAwareDoubleComparer : IComparer<double>
     {
         public static readonly NaNAwareDoubleComparer Instance = new NaNAwareDoubleComparer();
 
@@ -33,7 +33,7 @@ namespace NumSharp
     /// Comparer for float that matches NumPy's sorting behavior:
     /// NaN is treated as greater than all other values (placed at end).
     /// </summary>
-    internal sealed class NaNAwareSingleComparer : IComparer<float>
+    file sealed class NaNAwareSingleComparer : IComparer<float>
     {
         public static readonly NaNAwareSingleComparer Instance = new NaNAwareSingleComparer();
 
@@ -54,7 +54,7 @@ namespace NumSharp
     /// Lexicographic compare (real, then imaginary). NaN in either component is treated
     /// as greater than all non-NaN values (placed at end).
     /// </summary>
-    internal sealed class NaNAwareComplexComparer : IComparer<Complex>
+    file sealed class NaNAwareComplexComparer : IComparer<Complex>
     {
         public static readonly NaNAwareComplexComparer Instance = new NaNAwareComplexComparer();
 

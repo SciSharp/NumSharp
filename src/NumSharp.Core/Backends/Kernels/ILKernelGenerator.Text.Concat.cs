@@ -73,14 +73,14 @@ namespace NumSharp.Backends.Kernels
         ///     The widest text (bytes) the NARROW repetition kernel takes: at most four Vector256 chunks held in locals
         ///     (the chunk plan stays unrolled). A wider text takes the general kernel.
         /// </summary>
-        internal const int NarrowRepeatMaxWidth = 128;
+        private const int NarrowRepeatMaxWidth = 128;
 
         /// <summary>
         ///     The widest output (bytes) the NARROW repetition kernel takes. Its scratch row is zeroed and copied out per
         ///     element, which costs about two passes over the output in L1; past this width that exceeds the general
         ///     kernel's single pass of doubling copies (whose branch misses no longer dominate a long element).
         /// </summary>
-        internal const int NarrowRepeatMaxOutWidth = 512;
+        private const int NarrowRepeatMaxOutWidth = 512;
 
         /// <summary>The identity of a concatenation kernel.</summary>
         /// <param name="Unit">The code-unit size: 1 for <c>S</c>, 4 for <c>U</c>.</param>

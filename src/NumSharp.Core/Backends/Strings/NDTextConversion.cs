@@ -301,6 +301,55 @@ namespace NumSharp.Backends.Strings
         }
 
         /// <summary>
+        ///     <see cref="FormatRun"/>'s twin for .NET strings: formats a run of numbers as each value's NumPy scalar
+        ///     <c>str()</c> - the very <see cref="NDTextFormat.Format"/> calls <see cref="FormatRun"/> stores into text cells -
+        ///     and creates one string per value, with no fixed-width text buffer between. Formatting cannot fail.
+        /// </summary>
+        /// <param name="src">The first number.</param>
+        /// <param name="srcStride">The source byte stride (any sign, 0 for a broadcast source).</param>
+        /// <param name="srcType">The numeric dtype (bool, an integer, float16 / 32 / 64 or complex: a dtype
+        ///     <see cref="NDTextFormat.KindOf"/> formats).</param>
+        /// <param name="dst">The strings, one per value, written in order.</param>
+        /// <remarks>
+        ///     The text equals what <c>astype(str)</c> stores because <see cref="FormatRun"/> is how it stores it, and NumPy
+        ///     sizes that cast's width to hold every value's full text, so its truncation never applies. The cast casts
+        ///     (<c>(string[])nd</c> ...) read numbers through this instead of formatting a <c>U</c> array and reading it back.
+        /// </remarks>
+        internal static void FormatRunToStrings(byte* src, long srcStride, NPTypeCode srcType, Span<string> dst)
+        {
+            var kind = NDTextFormat.KindOf(srcType);
+            var canonType = NDTextFormat.CanonicalType(kind);
+            Span<char> buf = stackalloc char[NDTextFormat.MaxTextLength];
+            long count = dst.Length;
+
+            // A bool, int64, uint64, float or complex source is already its canonical value: format it in place.
+            if (srcType == canonType)
+            {
+                for (int i = 0; i < dst.Length; i++, src += srcStride)
+                {
+                    int n = NDTextFormat.Format(kind, src, buf);
+                    dst[i] = new string(buf.Slice(0, n));
+                }
+                return;
+            }
+
+            // Otherwise widen to the canonical value a block at a time, exactly as FormatRun does.
+            var cast = CastLoop(srcType, canonType);
+            int canonSize = canonType.SizeOf();
+            byte* block = stackalloc byte[BlockSize * CanonicalMaxBytes];
+            for (long done = 0; done < count; done += BlockSize)
+            {
+                int k = (int)Math.Min(BlockSize, count - done);
+                cast(src + done * srcStride, srcStride, block, canonSize, k);
+                for (int j = 0; j < k; j++)
+                {
+                    int n = NDTextFormat.Format(kind, block + j * canonSize, buf);
+                    dst[(int)done + j] = new string(buf.Slice(0, n));
+                }
+            }
+        }
+
+        /// <summary>
         ///     Parses a run of text elements into numbers, in blocks of <see cref="BlockSize"/>: a block is parsed into its
         ///     canonical values and written to the destination only when every element parsed (NumPy's wrapped legacy cast).
         /// </summary>

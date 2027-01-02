@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -9,7 +10,7 @@ namespace NumSharp.Backends.Kernels
         // =====================================================================
         // DirectILKernelGenerator.Cast.ToHalf.cs
         //   X -> Half (float16) contiguous + strided casts for the SIMD-safe sources
-        //   {bool,u8,i8,i16,u16,char,i32,f32}.
+        //   (Boolean has its own normalized kernels in Cast.FromBool.cs).
         //
         //   Phase-0/Wave-7 left f16 as the ONLY losing DST column (geomean ~0.78): every
         //   X->f16 fell to the scalar generic emitter. There is NO F16C in this .NET (no
@@ -132,14 +133,14 @@ namespace NumSharp.Backends.Kernels
         }
         // Scalar ports (the < 16 tail + strided scalar conv); finite |v| < 2^24 so (float) is exact.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static ushort Int64ToHalfBits(long v)
+        private static ushort Int64ToHalfBits(long v)
         {
             if (v >= 65520) return 0x7C00;            // +inf
             if (v <= -65520) return 0xFC00;           // -inf
             return SingleToHalfBits((float)v);
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static ushort UInt64ToHalfBits(ulong v)
+        private static ushort UInt64ToHalfBits(ulong v)
         {
             if (v >= 65520) return 0x7C00;            // +inf (u64 has no -inf)
             return SingleToHalfBits((float)v);
@@ -154,7 +155,7 @@ namespace NumSharp.Backends.Kernels
 
         // round 4 doubles to f32 with round-to-odd (chunk is finite — NaN handled by the caller).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static Vector128<float> RoundToOdd4(Vector256<double> d)
+        private static Vector128<float> RoundToOdd4(Vector256<double> d)
         {
             var f = Avx.ConvertToVector128Single(d);           // RTNE f64->f32
             var bf = Avx.ConvertToVector256Double(f);          // back to f64
@@ -172,7 +173,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static bool AnyNaN(Vector256<double> d)
+        private static bool AnyNaN(Vector256<double> d)
             => Avx.MoveMask(Avx.Compare(d, d, FloatComparisonMode.UnorderedNonSignaling)) != 0;
 
         // Scalar double -> f16 bits, NumPy-faithful (round-to-odd + direct sNaN payload).
@@ -314,7 +315,7 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        private static unsafe long BulkByteToHalf(void* s, void* d, long n)    // zero-extend bool/u8
+        private static unsafe long BulkByteToHalf(void* s, void* d, long n)    // zero-extend u8
         {
             byte* src = (byte*)s; ushort* dst = (ushort*)d; long i = 0;
             for (; i + 16 <= n; i += 16)
@@ -351,37 +352,79 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void ConvDoubleToHalf(void* s, void* d) => *(ushort*)d = DoubleToHalfBits(*(double*)s);
 
         // ---- contiguous kernels: bulk + NumPy-faithful scalar tail ----
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToHalfContig(void* s, void* d, long n)
         { long i = BulkSingleToHalf(s, d, n); float* p = (float*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits(p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt32ToHalfContig(void* s, void* d, long n)
         { long i = BulkInt32ToHalf(s, d, n); int* p = (int*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt16ToHalfContig(void* s, void* d, long n)
         { long i = BulkInt16ToHalf(s, d, n); short* p = (short*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt16ToHalfContig(void* s, void* d, long n)
         { long i = BulkUInt16ToHalf(s, d, n); ushort* p = (ushort*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastByteToHalfContig(void* s, void* d, long n)
         { long i = BulkByteToHalf(s, d, n); byte* p = (byte*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSByteToHalfContig(void* s, void* d, long n)
         { long i = BulkSByteToHalf(s, d, n); sbyte* p = (sbyte*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt32ToHalfContig(void* s, void* d, long n)
         { long i = BulkUInt32ToHalf(s, d, n); uint* p = (uint*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt64ToHalfContig(void* s, void* d, long n)
         { long i = BulkInt64ToHalf(s, d, n); long* p = (long*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = Int64ToHalfBits(p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt64ToHalfContig(void* s, void* d, long n)
         { long i = BulkUInt64ToHalf(s, d, n); ulong* p = (ulong*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = UInt64ToHalfBits(p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToHalfContig(void* s, void* d, long n)
         { long i = BulkDoubleToHalf(s, d, n); double* p = (double*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = DoubleToHalfBits(p[i]); }
 
+        // Every byte or sbyte is exactly representable in binary16. Except for zero,
+        // the exponent is normal and the low 13 mantissa bits are zero. Remove the
+        // bias difference, clamp the zero encoding back to zero and restore the sign.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void BytesToHalf128<T>(void* source, void* output, long n) where T : unmanaged
+        {
+            byte* s = (byte*)source;
+            ushort* d = (ushort*)output;
+            long i = 0;
+            for (; i <= n - 8; i += 8)
+                Sse41.PackUnsignedSaturate(Four(s + i), Four(s + i + 4)).Store(d + i);
+            for (; i < n; i++)
+                d[i] = SingleToHalfBits(typeof(T) == typeof(byte) ? (float)s[i] : (sbyte)s[i]);
+
+            [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+            static Vector128<int> Four(byte* p)
+            {
+                var integers = typeof(T) == typeof(byte)
+                    ? Sse41.ConvertToVector128Int32(p)
+                    : Sse41.ConvertToVector128Int32((sbyte*)p);
+                var bits = Vector128.ConvertToSingle(integers).AsInt32();
+                var magnitude = ((bits & Vector128.Create(int.MaxValue)) >> 13) - Vector128.Create(112 << 10);
+                var half = Sse41.Max(magnitude, Vector128<int>.Zero);
+                return typeof(T) == typeof(byte) ? half : half | ((bits >> 16) & Vector128.Create(0x8000));
+            }
+        }
+
         /// <summary>
-        /// Contiguous <see cref="CastKernel"/> for {bool,u8,i8,i16,u16,char,i32,f32} -&gt; Half,
+        /// Contiguous <see cref="CastKernel"/> for numeric sources other than Boolean to Half,
         /// or null. Bit-exact with NumPy 2.4.2 (Giesen RTNE, sNaN-preserving).
         /// </summary>
-        internal static unsafe CastKernel TryGetXToHalfKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetXToHalfKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
-            if (dstType != NPTypeCode.Half || !Avx2.IsSupported) return null;
+            if (dstType != NPTypeCode.Half) return null;
+            if (!Avx2.IsSupported)
+            {
+                if (Sse41.IsSupported && srcType == NPTypeCode.Byte) return BytesToHalf128<byte>;
+                if (Sse41.IsSupported && srcType == NPTypeCode.SByte) return BytesToHalf128<sbyte>;
+                return null;
+            }
             switch (srcType)
             {
-                case NPTypeCode.Boolean:
                 case NPTypeCode.Byte: return CastByteToHalfContig;
                 case NPTypeCode.SByte: return CastSByteToHalfContig;
                 case NPTypeCode.Int16: return CastInt16ToHalfContig;
@@ -412,14 +455,13 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void StridedDoubleToHalf(void* s, void* d, long* ss, long* ds, long* sh, int nd) => StridedNarrowDriver(s, d, ss, ds, sh, nd, 8, 2, &BulkDoubleToHalf, &ConvDoubleToHalf);
 
         /// <summary>
-        /// Strided <see cref="StridedCastKernel"/> for {bool,u8,i8,i16,u16,char,i32,f32} -&gt; Half, or null.
+        /// Strided <see cref="StridedCastKernel"/> for numeric sources other than Boolean to Half, or null.
         /// </summary>
-        internal static unsafe StridedCastKernel TryGetXToHalfStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetXToHalfStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Half || !Avx2.IsSupported) return null;
             switch (srcType)
             {
-                case NPTypeCode.Boolean:
                 case NPTypeCode.Byte: return StridedByteToHalf;
                 case NPTypeCode.SByte: return StridedSByteToHalf;
                 case NPTypeCode.Int16: return StridedInt16ToHalf;

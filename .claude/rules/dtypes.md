@@ -96,7 +96,9 @@ lane and reports its own type number, character, scalar type and class (`np.dtyp
   class → its default descriptor, or for a parametric class both operands cast to it and `common_instance` taken),
   `CastDescrToDType`, and `ResultType` = NEP 50: every `NDArray` (0-d too), `DType`, `NPTypeCode`, `Type`, dtype string,
   `bool`/`char`/`Half`/`decimal` is STRONG; C# integer / `float` / `double` / `Complex` literals are WEAK
-  (`result_type(int8_dtype, 300)` → int8, `+ 1.5` → float64; a lone literal → int64/float64/complex128).
+  (`result_type(int8_dtype, 300)` → int8, `+ 1.5` → float64; a lone literal → int64/float64/complex128, or uint64 past int64;
+  several ints → int64 whatever their size). `np.result_type`'s NDArray overloads, which C# picks for a number beside an
+  array, read its mark (`Nep50Operand`), so a number is weak in every spelling.
 - The storage builtins' kernel promotion is the frozen `np._nptypemap_arr_arr` table (deferring to the larger type
   number, as NumPy does). `np._FindCommonType(NDArray, NDArray)` (binary-operator promotion: only a literal-marked 0-d
   operand, `NDArray.WasPythonLiteral`, takes the array-scalar table; every other operand, 0-d included, is strong),

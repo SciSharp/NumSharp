@@ -84,7 +84,7 @@ namespace NumSharp.Backends
         /// <exception cref="UnicodeDecodeError">An S → U conversion of non-ASCII bytes.</exception>
         /// <exception cref="InvalidOperationException">Not reached (see <see cref="CovOfText"/>).</exception>
         [NDScopedCovered] // only callers: the [NDScoped] Cov override and CovOfText's parsed-text call, which runs under it
-        internal NDArray CovFunction(NDArray m, NDArray y, bool rowvar, bool bias, int? ddof, NDArray fweights,
+        private NDArray CovFunction(NDArray m, NDArray y, bool rowvar, bool bias, int? ddof, NDArray fweights,
             NDArray aweights, DType dtype)
         {
             // --- Check inputs. NumPy's "ddof must be integer" ValueError is enforced by the int? type. ---

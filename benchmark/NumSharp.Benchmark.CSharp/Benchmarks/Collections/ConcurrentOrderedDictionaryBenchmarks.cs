@@ -8,7 +8,7 @@ namespace NumSharp.Benchmark.CSharp.Benchmarks.Collections;
 
 /// <summary>
 ///     Fair micro-benchmarks for <see cref="ConcurrentOrderedDictionary{TKey,TValue}" /> against its two speed targets
-///     (see <c>src/NumSharp.Core/Collections/Concurrent/ConcurrentOrderedDictionary.TODO.md</c>): <see cref="List{T}" />
+///     (see <c>docs/stale-docs/ConcurrentOrderedDictionary.TODO.md</c>): <see cref="List{T}" />
 ///     for the list-path reads (enumerate, ToArray, index get) and the framework
 ///     <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey,TValue}" /> for the key-path operations
 ///     (get, add, replace, remove). The vendored clone the ordered dict is built on is measured alongside, so a

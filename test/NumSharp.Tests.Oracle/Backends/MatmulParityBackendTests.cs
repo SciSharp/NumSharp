@@ -492,12 +492,18 @@ namespace NumSharp.Tests.Backends
         {
             RequireBlas();
             var before = OpenBlasEngine.Info;
-            var self = typeof(MatmulParityBackendTests).Assembly.Location;
+            var expected = np.dot(Ramp(48, 32), Ramp(32, 48));
+            // Exercise the bind failure on every OS. A managed assembly fails earlier at dlopen on Unix.
+            string native = OperatingSystem.IsWindows()
+                ? Path.Combine(Environment.SystemDirectory, "kernel32.dll")
+                : Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
+                    OperatingSystem.IsMacOS() ? "libSystem.Native.dylib" : "libSystem.Native.so");
 
-            Assert.ThrowsException<EntryPointNotFoundException>(() => OpenBlasEngine.Enable(self));
+            Assert.ThrowsException<EntryPointNotFoundException>(() => OpenBlasEngine.Enable(native));
 
             Assert.IsTrue(OpenBlasEngine.Enabled);
             Assert.AreEqual(before, OpenBlasEngine.Info);
+            AssertBitEqual(expected, np.dot(Ramp(48, 32), Ramp(32, 48)));
         }
 
         [TestMethod]

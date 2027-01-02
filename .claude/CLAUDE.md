@@ -237,7 +237,8 @@ dotnet test --no-build --filter "TestCategory=OpenBugs"                       # 
 dotnet test --no-build --filter "ClassName~BinaryOpTests"                     # one class
 dotnet test --no-build --filter "Name~Add_Int32_SameType"                     # one method
 dotnet test --no-build -v normal                                              # passed tests too
-dotnet test ../NumSharp.Tests.Oracle --filter "TestCategory=FuzzMatrix"       # the NumPy oracle gate
+dotnet test ../NumSharp.Tests.Oracle --filter "TestCategory=FuzzMatrix&TestCategory!=CpuProfileReplay"   # the NumPy oracle gate
+dotnet test ../NumSharp.Tests.Oracle --filter "TestCategory=CpuProfileReplay"  # the gate on every CPU path (minutes, a child per CPU)
 dotnet test --filter "TestCategory=NpyOracle"                                 # the .npy/.npz format gate
 
 dotnet test --no-build 2>&1 | grep -E "^(failed|skipped|Test run|  total:|  failed:|  succeeded:|  skipped:|  duration:)"
@@ -256,6 +257,8 @@ attribute):
 | `HighMemory` | `[HighMemory]` | needs 8 GB+ RAM | excluded |
 | `LargeMemoryTest` | `[LargeMemoryTest]` | memory-heavy non-bugs (OpenBugs + HighMemory) | excluded |
 | `FuzzMatrix` | `[TestCategory("FuzzMatrix")]` | the NumPy differential gate (`oracle.md`) | runs |
+| `CpuProfileReplay` | `[TestCategory("CpuProfileReplay")]` | the oracle re-run as a child per CPU profile the host can reach (AVX2 at 128 bits, AVX-only, SSE4.2, SSE2, no SIMD; AVX-512 / arm64 where present) (`oracle.md`) | runs, in the job `oracle-cpu-profiles` (arm64: in `test (macos-latest)`) |
+| `OwnershipSweep` | `[TestCategory(CpuProfileChild.SweepCategory)]` | the oracle's sweeps of lifetimes, leaks and undisposed temporaries, which compare no number: of the CPU-profile children only `x64-scalar` runs them (`oracle.md`) | runs (with FuzzMatrix) |
 
 Suite speed, the parallel rules, guard pages and the OpenBugs inventory: `tests.md`. CI, packaging and strong naming:
 `ci-release.md`.
@@ -295,6 +298,10 @@ Suite speed, the parallel rules, guard pages and the OpenBugs inventory: `tests.
   `nd.size`, `nd.dtype` (a `DType`; `nd.dtype.type` is the CLR `Type`), `nd.typecode`, `nd.T`, `nd.flat`.
 - A file-based app reuses its cached build, NumSharp.Core included, when the script did not change: pass `--no-cache`
   after editing Core.
+- After an edit of the script alone, `dotnet run` compiles it with `csc` and runs no build target of a package (SDK 10.0.101 and
+  11.0.100, [dotnet/sdk#57738](https://github.com/dotnet/sdk/issues/57738)): a script with `#:package NumSharp.Build` is not woven
+  then, `[NDScoped]` does nothing, and no warning says so. Pass `--no-cache`, or put
+  `#:property FileBasedProgramCanSkipMSBuild=false` into the script.
 
 ## GitHub issues
 
@@ -311,6 +318,10 @@ Create issues on `SciSharp/NumSharp` with `gh issue create` (`GH_TOKEN` through 
 - RyuJIT may swap the operands of a commutative operation, so the IL operand order proves nothing about which NaN wins:
   encode NaN priority explicitly (`kernels.md`). RyuJIT also rewrites `(-a) + b` into `b - a`, which changes a NaN's
   sign.
+- A C# conversion of a `ulong` to `double` / `float` (implicit ones too: `double d = u`, `new Complex(u, 0)`, a `switch`
+  arm) rounds twice on .NET 8 from 2^63 on (2^63 + 1025 → 2^63; NumPy's cast gives 2^63 + 2048), and its float32 one goes
+  through float64: convert through `Converts.ToDouble(ulong)` / `Converts.ToSingle(ulong)` (emitted IL:
+  `CachedMethods.ConvertsUInt64ToDouble`). The routes are pinned by `UInt64RoundOnceRouteTests`.
 - `Environment.SetEnvironmentVariable` does not reach a native `getenv` (.NET keeps its own table): go through the CRT
   (`ucrtbase!_putenv_s` / `libc!setenv`).
 - `/` on an integer NDArray is TRUE division: `(ar / 64 % 2) == 0` is not a run-of-64 mask; use `np.floor_divide`.
@@ -325,6 +336,11 @@ Create issues on `SciSharp/NumSharp` with `gh issue create` (`GH_TOKEN` through 
   `object[]` arm and an `NDArray` arm is typed `NDArray`; a switch expression takes its arms' natural type (cast arms to
   `object`). A lone `object[]` passed to `params object[]` IS the params array.
 - `stackalloc` is zero-filled unless the method carries `[SkipLocalsInit]`.
+- .NET 10.0.0 and 10.0.1 lose an argument (dotnet/runtime #122138, fixed in 10.0.2): when a method's last act is a call that
+  takes the method's own `int` parameter as an `int?` in the same place on the stack (the fifth argument and later on Windows
+  x64, `this` and a returned structure's place counted), the optimized code stores `HasValue` over the value first, and axis 0
+  arrives as axis 1. Hand it over as an `int`, or mark the caller `NoInlining` (the runtime then makes no tail call). Gate:
+  `TailCallArgumentTests`, which reads the IL.
 - Normalize an axis with `Shape.check_and_adjust_axis` / `Shape.normalize_axis_tuple` (test as given, then wrap): a
   `while (axis < 0) axis += ndim` loop never ends on a 0-d input (`axis-arguments.md`).
 - A DynamicMethod whose JIT inline budget is spent inlines nothing more, `AggressiveInlining` included: split large

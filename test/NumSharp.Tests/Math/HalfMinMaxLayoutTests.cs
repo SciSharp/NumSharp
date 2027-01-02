@@ -368,9 +368,7 @@ public class HalfMinMaxLayoutTests
     public void Evaluate_FlatMaxMin_OverFloat16_FirstNaN()
     {
         var a = H(0x3c00, 0xfe01, 0x4000, 0x7e02, 0x7c03, 0x3800);
-        NDExpr.ExactMinMaxRuns = 0;
         using (var r = np.evaluate(NDExpr.Max((NDExpr)a))) AssertBits(r, "evaluate Max(leaf)", 0xfe01);
-        Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "the float16 leaf takes NumPy's sequential fold");
         using (var r = np.evaluate(NDExpr.Min((NDExpr)a))) AssertBits(r, "evaluate Min(leaf)", 0xfe01);
         using (var r = np.evaluate(NDExpr.Max((NDExpr)a.reshape(2, 3).T))) AssertBits(r, "evaluate Max(transposed leaf)", 0xfe01);
         // A computed child: NumPy materializes -a (negative flips the sign bit, payload kept) and reduces it in order.

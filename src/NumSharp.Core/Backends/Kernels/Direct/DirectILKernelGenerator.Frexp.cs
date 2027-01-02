@@ -120,6 +120,47 @@ namespace NumSharp.Backends.Kernels
 
         #endregion
 
+        #region Frexp of one element, for a fused expression (NDExpr.Frexp)
+
+        /// <summary>The mantissa of one element, <c>np.frexp(x)[0]</c>.</summary>
+        /// <param name="x">The number.</param>
+        /// <returns>From 0.5 up to 1 with the sign of <paramref name="x"/>; a 0, an infinity and a NaN are their own.</returns>
+        internal static double MantissaOf(double x) => FrexpStepD(x, out _);
+
+        /// <inheritdoc cref="MantissaOf(double)"/>
+        internal static float MantissaOf(float x) => FrexpStepF(x, out _);
+
+        /// <inheritdoc cref="MantissaOf(double)"/>
+        internal static Half MantissaOf(Half x) => (Half)FrexpStepF((float)x, out _);
+
+        /// <inheritdoc cref="MantissaOf(double)"/>
+        /// <remarks>Through float64, as np.frexp of a decimal array.</remarks>
+        internal static decimal MantissaOf(decimal x) => (decimal)FrexpStepD((double)x, out _);
+
+        /// <summary>The power of two of one element, <c>np.frexp(x)[1]</c>.</summary>
+        /// <param name="x">The number.</param>
+        /// <returns>The exponent beside the mantissa: 0 for a 0, -1 for an infinity and a NaN.</returns>
+        internal static int ExponentOf(double x)
+        {
+            FrexpStepD(x, out int e);
+            return e;
+        }
+
+        /// <inheritdoc cref="ExponentOf(double)"/>
+        internal static int ExponentOf(float x)
+        {
+            FrexpStepF(x, out int e);
+            return e;
+        }
+
+        /// <inheritdoc cref="ExponentOf(double)"/>
+        internal static int ExponentOf(Half x) => ExponentOf((float)x);
+
+        /// <inheritdoc cref="ExponentOf(double)"/>
+        internal static int ExponentOf(decimal x) => ExponentOf((double)x);
+
+        #endregion
+
         #region Frexp kernels (mantissa written in place; exponent to a parallel int32 buffer)
 
         /// <summary>

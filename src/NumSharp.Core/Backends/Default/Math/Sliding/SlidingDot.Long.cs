@@ -98,7 +98,7 @@ namespace NumSharp.Backends
         /// <param name="mid">Fully overlapping positions.</param>
         /// <returns>False (nothing written) when the host lacks AVX/FMA, the kernel is shorter than the vector block, or the
         ///     kernel holds a non-finite value — the caller then runs the per-position kernels.</returns>
-        internal static unsafe bool TrySlidingDoubleLong(double* a, double* k, double* o, long n2, long nLeft, long nRight, long mid)
+        private static unsafe bool TrySlidingDoubleLong(double* a, double* k, double* o, long n2, long nLeft, long nRight, long mid)
         {
             if (!LongProductKernelsSupported || n2 < DdotVectorMin || !AllFinite(k, n2))
                 return false;
@@ -126,7 +126,7 @@ namespace NumSharp.Backends
         /// <param name="nLeft">Left-ramp positions.</param><param name="nRight">Right-ramp positions.</param>
         /// <param name="mid">Fully overlapping positions.</param>
         /// <returns>False (nothing written) when the blocked route does not apply (see <see cref="TrySlidingDoubleLong"/>).</returns>
-        internal static unsafe bool TrySlidingSingleLong(float* a, float* k, float* o, long n2, long nLeft, long nRight, long mid)
+        private static unsafe bool TrySlidingSingleLong(float* a, float* k, float* o, long n2, long nLeft, long nRight, long mid)
         {
             if (!LongProductKernelsSupported || n2 < SdotVectorMin || !AllFinite(k, n2))
                 return false;
@@ -156,7 +156,7 @@ namespace NumSharp.Backends
         /// <param name="nLeft">Left-ramp positions.</param><param name="nRight">Right-ramp positions.</param>
         /// <param name="mid">Fully overlapping positions.</param>
         /// <returns>False (nothing written) when the blocked route does not apply (see <see cref="TrySlidingDoubleLong"/>).</returns>
-        internal static unsafe bool TrySlidingComplexLong(Complex* a, Complex* k, Complex* o, long n2, long nLeft, long nRight, long mid)
+        private static unsafe bool TrySlidingComplexLong(Complex* a, Complex* k, Complex* o, long n2, long nLeft, long nRight, long mid)
         {
             if (!LongProductKernelsSupported || n2 < ZdotuVectorMin || !AllFinite((double*)k, 2 * n2))
                 return false;
@@ -186,7 +186,7 @@ namespace NumSharp.Backends
         /// <param name="mid">Fully overlapping positions.</param>
         /// <returns>False (nothing written) when the host lacks AVX, a house cast kernel is unavailable, or the kernel holds a
         ///     non-finite value — the caller then runs the scalar HALF_dot loop.</returns>
-        internal static unsafe bool TrySlidingHalfExact(Half* a, Half* k, Half* o, long n2, long nLeft, long nRight, long mid)
+        private static unsafe bool TrySlidingHalfExact(Half* a, Half* k, Half* o, long n2, long nLeft, long nRight, long mid)
         {
             if (!Avx.IsSupported)
                 return false;

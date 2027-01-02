@@ -301,8 +301,7 @@ namespace NumSharp.Backends.Kernels
                 case UnaryOp.Sign:
                     // Complex Sign: returns unit vector z / |z|, or 0 if z = 0.
                     // NumPy: sign(1+2j) = (0.447+0.894j), sign(0+0j) = (0+0j).
-                    // EmitSignCall already has inline IL for Complex at Unary.Math.cs — reuse.
-                    EmitSignCall(il, NPTypeCode.Complex);
+                    il.EmitCall(OpCodes.Call, CachedMethods.ComplexSign, null);
                     break;
 
                 case UnaryOp.IsNan:
@@ -461,7 +460,7 @@ namespace NumSharp.Backends.Kernels
         // Log-base-2 conversion constant: 1 / ln(2) = log2(e). Loaded via Ldsfld in the
         // inline IL for UnaryOp.Log2 (Complex branch). Kept at file scope (not inside
         // CachedMethods) because it's a runtime-computed double, not a reflection lookup.
-        internal static readonly double LogE_Inv_Ln2 = 1.0 / System.Math.Log(2.0);
+        private static readonly double LogE_Inv_Ln2 = 1.0 / System.Math.Log(2.0);
 
         #endregion
 
@@ -479,11 +478,21 @@ namespace NumSharp.Backends.Kernels
         /// npy_half negate across normals, ±0, ±inf, and NaN (sign flips, payload preserved).
         /// </summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static Half NegateHalf(Half value)
+        private static Half NegateHalf(Half value)
         {
             ushort bits = BitConverter.HalfToUInt16Bits(value);
             return BitConverter.UInt16BitsToHalf((ushort)(bits ^ 0x8000));
         }
+
+        /// <summary>
+        /// NumPy's float16 absolute: the sign bit cleared (<c>h &amp; 0x7fff</c>), whatever the value. <see cref="Half.Abs"/>
+        /// is that on .NET 10 and a round trip through float on .NET 8, which makes a signaling NaN quiet.
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <returns>Its bits without the sign.</returns>
+        [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        private static Half AbsHalf(Half value)
+            => BitConverter.UInt16BitsToHalf((ushort)(BitConverter.HalfToUInt16Bits(value) & 0x7FFF));
 
         /// <summary>
         /// Emit a Half unary math op computed in <b>float32</b> — NumPy's exact npy_half model
@@ -599,7 +608,7 @@ namespace NumSharp.Backends.Kernels
                     break;
 
                 case UnaryOp.Log:
-                    il.EmitCall(OpCodes.Call, CachedMethods.HalfLog, null);
+                    il.EmitCall(OpCodes.Call, GetHelper(nameof(LogHalfNumPy)), null);
                     break;
 
                 case UnaryOp.Round:
@@ -704,72 +713,16 @@ namespace NumSharp.Backends.Kernels
         /// every other value maps to ±1. Matches NumPy 2.4.2 byte-for-byte over all 65 536 f16 inputs
         /// (the previous form returned the canonical <c>Half.NaN</c>, which diverged on every NaN
         /// input — an excused-but-real difference now closed) and is bit-identical to the SIMD
-        /// <see cref="HalfSignContiguous"/> fast path.
+        /// <see cref="EmitVectorSign"/> fast path.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static Half HalfSignHelper(Half value)
+        private static Half HalfSignHelper(Half value)
         {
             ushort bits = BitConverter.HalfToUInt16Bits(value);
             ushort mag = (ushort)(bits & 0x7fff);
             if (mag > 0x7c00) return value;                     // NaN → input unchanged
             if (mag == 0) return Half.Zero;                     // ±0 → +0
-            return (bits & 0x8000) != 0 ? (Half)(-1.0) : (Half)1.0;
-        }
-
-        /// <summary>
-        /// Whole-array SIMD Half <c>sign</c> — the contiguous fast path (<see cref="UnaryKernel"/>
-        /// signature). np.sign on float16 is defined entirely on the bit pattern, so — unlike every
-        /// other Half math op — it needs <b>no</b> float32 round-trip and vectorizes directly over the
-        /// raw <c>ushort</c> lanes: 16 elements per <c>Vector256&lt;ushort&gt;</c> iteration, a
-        /// branchless <c>NaN → input</c> / <c>±0 → +0</c> / <c>±normal → ±1</c> select chain, scalar
-        /// tail via <see cref="HalfSignHelper"/>. This is the one degraded f16 op that can actually
-        /// beat NumPy (whose speed elsewhere comes from vectorized F16C conversions this runtime does
-        /// not expose): here there is nothing to convert. Byte-identical to NumPy 2.4.2 over all
-        /// 65 536 inputs. Falls back to the scalar helper when SIMD is unavailable.
-        /// </summary>
-        internal static unsafe void HalfSignContiguous(
-            void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
-        {
-            ushort* pi = (ushort*)input;
-            ushort* po = (ushort*)output;
-            long n = totalSize;
-            long i = 0;
-
-            // Direct AVX2 (not the generic Vector256.* API): its unsigned ushort GreaterThan /
-            // ConditionalSelect did NOT lower to single instructions here — the kernel measured ~30×
-            // slower than these intrinsics. `mag` and 0x7c00 are both ≤ 0x7fff, so the signed
-            // CompareGreaterThan is sign-safe; BlendVariable selects per byte on all-ones/all-zeros
-            // lane masks. Same primitive style as the Cast.Half kernels.
-            if (Avx2.IsSupported)
-            {
-                var m7f  = Vector256.Create((short)0x7fff);
-                var m80  = Vector256.Create(unchecked((short)0x8000));
-                var vinf = Vector256.Create((short)0x7c00);              // f16 +inf; mag > it ⇒ NaN
-                var vp1  = Vector256.Create(unchecked((short)0x3c00));   // f16 +1
-                var vn1  = Vector256.Create(unchecked((short)0xbc00));   // f16 -1
-                var vz   = Vector256<short>.Zero;
-                for (; i + 16 <= n; i += 16)
-                {
-                    var b      = Avx.LoadVector256((short*)(pi + i));
-                    var mag    = Avx2.And(b, m7f);
-                    var isNan  = Avx2.CompareGreaterThan(mag, vinf);     // mag,vinf ≤ 0x7fff: sign-safe
-                    var isZero = Avx2.CompareEqual(mag, vz);
-                    var neg    = Avx2.CompareEqual(Avx2.And(b, m80), m80);
-                    var r = Avx2.BlendVariable(vp1.AsByte(), vn1.AsByte(), neg.AsByte());   // ±1
-                    r = Avx2.BlendVariable(r, vz.AsByte(), isZero.AsByte());                // ±0 → +0
-                    r = Avx2.BlendVariable(r, b.AsByte(), isNan.AsByte());                  // NaN → input
-                    Avx.Store((short*)(po + i), r.AsInt16());
-                }
-            }
-
-            for (; i < n; i++)
-            {
-                ushort bits = pi[i];
-                ushort mag = (ushort)(bits & 0x7fff);
-                po[i] = mag > 0x7c00 ? bits
-                      : mag == 0 ? (ushort)0
-                      : (bits & 0x8000) != 0 ? (ushort)0xbc00 : (ushort)0x3c00;
-            }
+            return BitConverter.UInt16BitsToHalf((ushort)((bits & 0x8000) | 0x3c00));
         }
 
         /// <summary>
@@ -780,7 +733,7 @@ namespace NumSharp.Backends.Kernels
         /// bit-flip (used by the strided path) already produced the right value but ran one managed
         /// call per element — the f16 negate cell's ~0.06× floor. Contiguous fast path only.
         /// </summary>
-        internal static unsafe void HalfNegateContiguous(
+        private static unsafe void HalfNegateContiguous(
             void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
         {
             ushort* pi = (ushort*)input;
@@ -803,7 +756,8 @@ namespace NumSharp.Backends.Kernels
         /// <see cref="Half.Abs"/> call (the scalar/strided path keeps it — also a sign-bit mask, same
         /// result). Contiguous fast path only.
         /// </summary>
-        internal static unsafe void HalfAbsContiguous(
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void HalfAbsContiguous(
             void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
         {
             ushort* pi = (ushort*)input;
@@ -813,10 +767,46 @@ namespace NumSharp.Backends.Kernels
             if (Avx2.IsSupported)
             {
                 var m7f = Vector256.Create((short)0x7fff);
+                // On the Linux Xeon, prefetching the two destination cache lines
+                // helps large streams. It costs throughput on cache-sized inputs.
+                const int ahead = 1024;
+                if (OperatingSystem.IsLinux() && n >= 1 << 20)
+                {
+                    for (; i <= n - ahead - 64; i += 64)
+                    {
+                        Sse.Prefetch0(po + i + ahead);
+                        Sse.Prefetch0(po + i + ahead + 32);
+                        Abs64(pi + i, po + i, m7f);
+                    }
+                }
+                for (; i <= n - 64; i += 64)
+                    Abs64(pi + i, po + i, m7f);
                 for (; i + 16 <= n; i += 16)
                     Avx.Store((short*)(po + i), Avx2.And(Avx.LoadVector256((short*)(pi + i)), m7f));
+                if (i + 8 <= n)
+                {
+                    Sse2.Store((short*)(po + i), Sse2.And(Sse2.LoadVector128((short*)(pi + i)), m7f.GetLower()));
+                    i += 8;
+                }
             }
             for (; i < n; i++) po[i] = (ushort)(pi[i] & 0x7fff);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void Abs64(ushort* src, ushort* dst, Vector256<short> m7f)
+            {
+                Avx.Store((short*)dst, Avx2.And(Avx.LoadVector256((short*)src), m7f));
+                Avx.Store((short*)(dst + 16), Avx2.And(Avx.LoadVector256((short*)(src + 16)), m7f));
+                Avx.Store((short*)(dst + 32), Avx2.And(Avx.LoadVector256((short*)(src + 32)), m7f));
+                Avx.Store((short*)(dst + 48), Avx2.And(Avx.LoadVector256((short*)(src + 48)), m7f));
+            }
+        }
+
+        // NumPy HALF_conjugate is a raw copy, including signaling NaNs.
+        private static unsafe void HalfConjugateContiguous(
+            void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        {
+            long bytes = totalSize * sizeof(ushort);
+            Buffer.MemoryCopy(input, output, bytes, bytes);
         }
 
         #endregion

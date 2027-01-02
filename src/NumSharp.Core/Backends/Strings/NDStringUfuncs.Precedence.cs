@@ -50,7 +50,7 @@ namespace NumSharp.Backends.Strings
         ///     dimensions and differ only for a 0-d input — which is exactly where a string input's refusal and an
         ///     AxisError compete.
         /// </summary>
-        internal enum ReduceAxisRule
+        private enum ReduceAxisRule
         {
             /// <summary>
             ///     <c>ufunc.reduce</c> (<c>PyUFunc_GenericReduction</c>): a 0-d input accepts axis 0 and -1 as "every axis"
@@ -361,7 +361,7 @@ namespace NumSharp.Backends.Strings
         ///       resolver's no-loop text.</description></item>
         ///     </list>
         /// </remarks>
-        internal static Exception DTypeLoopError(string ufunc, DType requested, NDArray x1, NDArray x2, NDArray @out, NDArray where)
+        private static Exception DTypeLoopError(string ufunc, DType requested, NDArray x1, NDArray x2, NDArray @out, NDArray where)
         {
             var req = requested.Meta;
             if (x2 is null)
@@ -508,7 +508,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="TypeError">A <c>StringDType</c> <paramref name="out"/>: the cast of its descriptor to the string
         ///     operand's class fails (<c>cannot cast dtype StringDType() to &lt;class 'numpy.dtypes.StrDType'&gt;.</c>,
         ///     NumPy's text, raised by <see cref="DTypePromotion.CastDescrToDType"/>).</exception>
-        internal static Exception MultiplyRepeatAnswer(NDArray x1, NDArray x2, NDArray @out, NDArray where)
+        private static Exception MultiplyRepeatAnswer(NDArray x1, NDArray x2, NDArray @out, NDArray where)
         {
             if (@out is null)
                 return new TypeError("The 'out' kwarg is necessary when using the string multiply ufunc directly. " +
@@ -531,7 +531,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="result">The loop's output descriptor.</param>
         /// <returns>The exception to throw, or null when the call computes (the caller runs the string loop, or reports a
         ///     wiring error when it is a refusal-only guard: <see cref="ComputingLoopMisrouted"/>).</returns>
-        internal static Exception ComputeAnswer(string ufunc, NDArray x1, NDArray x2, NDArray @out, NDArray where, DType result)
+        private static Exception ComputeAnswer(string ufunc, NDArray x1, NDArray x2, NDArray @out, NDArray where, DType result)
         {
             // resolve_descriptors first casts the out= descriptor to the loop's output DType: a StringDType out of a
             // fixed-width string loop has no size to cast to (cannot cast dtype StringDType() to <class '...BytesDType'>.),
@@ -564,7 +564,7 @@ namespace NumSharp.Backends.Strings
         /// <remarks>Only a <c>StringDType</c> out is cast here: every other out of these loops resolves (a fixed-width out
         ///     to a fixed-width class sizes from its own length, a numeric out to a string class from its kind), so the
         ///     same-kind check that follows decides those.</remarks>
-        internal static TypeError OutDescrCastError(NDArray @out, DType result)
+        private static TypeError OutDescrCastError(NDArray @out, DType result)
         {
             if (@out is null || !IsVString(@out) || result.Meta == @out.dtype.Meta)
                 return null;
@@ -682,7 +682,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="op">The NumPy function name.</param>
         /// <returns>The rule.</returns>
-        internal static ReduceAxisRule AxisRuleOf(string op) => op switch
+        private static ReduceAxisRule AxisRuleOf(string op) => op switch
         {
             "mean" or "var" or "std" or "nanmean" or "nanvar" or "nanstd" or "median" or "nanmedian" or "percentile"
                 or "quantile" or "nanpercentile" or "nanquantile" or "sort" or "partition" or "average" => ReduceAxisRule.CountItems,
@@ -908,7 +908,7 @@ namespace NumSharp.Backends.Strings
         ///     The out's SHAPE is checked only after the loop resolved, so it never decides a text refusal; a computing route
         ///     checks it in its own order (<see cref="NDStringRepeatReduction.ReduceNumPy"/>, the <c>StringDType</c> sum).
         /// </remarks>
-        internal static TextOutReduce ReduceIntoOutRoute(string op, NDArray a, int? axis, NDArray @out, DType dtype = null)
+        private static TextOutReduce ReduceIntoOutRoute(string op, NDArray a, int? axis, NDArray @out, DType dtype = null)
             => ReduceIntoOutRoute(op, a, axis, @out, dtype, out _);
 
         /// <summary>
@@ -1076,7 +1076,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="AxisError">An axis is out of bounds.</exception>
         /// <exception cref="TypeError">NumPy's loop refusal.</exception>
         /// <exception cref="InvalidOperationException">A computing <c>StringDType</c> input (a wiring error).</exception>
-        internal static TextOutReduce ReduceIntoOutRoute(string op, NDArray a, int[] axes, NDArray @out, DType dtype = null)
+        private static TextOutReduce ReduceIntoOutRoute(string op, NDArray a, int[] axes, NDArray @out, DType dtype = null)
             => ReduceIntoOutRoute(op, a, axes, @out, dtype, out _);
 
         /// <summary>
@@ -1094,7 +1094,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="AxisError">An axis is out of bounds.</exception>
         /// <exception cref="TypeError">NumPy's loop refusal.</exception>
         /// <exception cref="InvalidOperationException">A computing <c>StringDType</c> input (a wiring error).</exception>
-        internal static TextOutReduce ReduceIntoOutRoute(string op, NDArray a, int[] axes, NDArray @out, DType dtype,
+        private static TextOutReduce ReduceIntoOutRoute(string op, NDArray a, int[] axes, NDArray @out, DType dtype,
             out ReduceLikeResolution resolution)
         {
             resolution = null;
@@ -1601,7 +1601,7 @@ namespace NumSharp.Backends.Strings
         ///     requested</c>, except an <c>int64</c> input, which NumPy's string repeat promoter takes and refuses for a
         ///     missing <c>out=</c>; maximum / minimum name the same signature (probed against 2.4.2).
         /// </remarks>
-        internal static Exception ReduceDTypeLoopError(string op, DType requested, NDArray a)
+        private static Exception ReduceDTypeLoopError(string op, DType requested, NDArray a)
         {
             var req = requested.Meta;
             DType d = a.dtype;

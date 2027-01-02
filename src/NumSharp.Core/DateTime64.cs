@@ -82,13 +82,13 @@ namespace NumSharp
         // ---------------------------------------------------------------------
 
         /// <summary>The minimum legal tick value of a <see cref="System.DateTime"/>.</summary>
-        internal const long DotNetMinTicks = 0L;
+        private const long DotNetMinTicks = 0L;
 
         /// <summary>The maximum legal tick value of a <see cref="System.DateTime"/> (9999-12-31 23:59:59.9999999).</summary>
-        internal const long DotNetMaxTicks = 3_155_378_975_999_999_999L;
+        private const long DotNetMaxTicks = 3_155_378_975_999_999_999L;
 
         /// <summary>NaT sentinel tick value, matching NumPy (<c>long.MinValue</c>).</summary>
-        internal const long NaTTicks = long.MinValue;
+        private const long NaTTicks = long.MinValue;
 
         // NumPy datetime64 boundaries as doubles, for hardened float → int64 cast.
         // (double)long.MinValue is exactly representable; (double)long.MaxValue

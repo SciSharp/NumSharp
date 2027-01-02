@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Reflection;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
@@ -8,7 +9,7 @@ namespace NumSharp.Tests.Backends.Iterators
     /// <summary>
     /// np.evaluate's hoisted parameters (ndexpr-evaluate.md 3.3, NDExpr.Params.cs): a 0-d input is
     /// copied into the kernel's aux block once per call and read from a local — one kernel for every
-    /// value (unlike a literal, which bakes one kernel per value) and no per-element cost (unlike a
+    /// value (as for a literal, NDExpr.Literals.cs) and no per-element cost (unlike a
     /// stride-0 iterator operand). These tests pin the semantics that make that substitution invisible:
     /// same values, same dtypes, same NEP50 promotion, every dtype, both kernel paths, reductions,
     /// aliasing, and the guards around it.
@@ -16,6 +17,9 @@ namespace NumSharp.Tests.Backends.Iterators
     [TestClass]
     public class NDEvaluateParamTests
     {
+        private static int ParameterCount(NDExprProgram program)
+            => (int)typeof(NDExprProgram).GetField("ParamCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(program)!;
+
         private static NDArray Vec(params double[] v) => np.array(v);
 
         private static void AssertSameArray(NDArray expected, NDArray actual, string what = null)
@@ -33,9 +37,9 @@ namespace NumSharp.Tests.Backends.Iterators
             var k = NDArray.Scalar(2.5);
             var root = (NDExpr)a * b + k;
 
-            var program = root.GetProgram(null, out var inputs);
+            var program = root.GetProgram(null, out var inputs, out _);
             CollectionAssert.AreEqual(new[] { false, false, true }, program.IsParam, "k is the parameter");
-            Assert.AreEqual(1, program.ParamCount);
+            Assert.AreEqual(1, ParameterCount(program));
             Assert.AreEqual(3, inputs.Length, "the input list still carries every distinct array");
             CollectionAssert.AreEqual(new[] { a, b }, program.IteratorOperands(inputs), "the iterator streams only a and b");
 
@@ -138,7 +142,7 @@ namespace NumSharp.Tests.Backends.Iterators
             AssertSameArray(np.max(a2 * k, 1, keepdims: true), np.evaluate(NDExpr.Max((NDExpr)a2 * k, axis: 1, keepdims: true)));
 
             var program = NDExpr.Sum((NDExpr)a2 * k, axis: 0).GetProgram(null);
-            Assert.AreEqual(1, program.ParamCount);
+            Assert.AreEqual(1, ParameterCount(program));
             Assert.IsNotNull(program.Reduce);
         }
 
@@ -162,7 +166,7 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // A mixed-dtype tree takes the scalar kernel path; the parameter is still hoisted there.
             var program = ((NDExpr)ai * kf).GetProgram(null);
-            Assert.AreEqual(1, program.ParamCount);
+            Assert.AreEqual(1, ParameterCount(program));
         }
 
         [TestMethod]
@@ -196,6 +200,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void ParameterResizedInPlace_IsReResolved_AndACompiledHandleRefuses()
         {
             var a = Vec(1, 2, 3, 4, 5, 6, 7, 8);
@@ -206,7 +211,7 @@ namespace NumSharp.Tests.Backends.Iterators
             AssertSameArray(a * 2.0, np.evaluate(root));
             AssertSameArray(a * 2.0, handle.Evaluate());
             var hoisted = root.GetProgram(null);
-            Assert.AreEqual(1, hoisted.ParamCount);
+            Assert.AreEqual(1, ParameterCount(hoisted));
 
             // The 0-d array becomes a (8,) array in place: the hoisted read would be wrong, so the root
             // re-resolves to a streaming program and the pinned handle refuses.
@@ -231,7 +236,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var k = NDArray.Scalar(1.5);
             AssertSameArray(a * b + 1.5, np.evaluate(expr, new[] { a, b, k }));
             var perCall = expr.GetProgram(new[] { a, b, k });
-            Assert.AreEqual(1, perCall.ParamCount);
+            Assert.AreEqual(1, ParameterCount(perCall));
 
             // A dtype-pinned handle knows no shapes: every operand streams, a 0-d one as a stride-0 operand.
             var handle = expr.Compile(NPTypeCode.Double, NPTypeCode.Double, NPTypeCode.Double);
@@ -257,7 +262,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var p = NDArray.Scalar(10.0);
             var q = NDArray.Scalar(0.25);
             var program = ((NDExpr)a * p + q).GetProgram(null);
-            Assert.AreEqual(2, program.ParamCount);
+            Assert.AreEqual(2, ParameterCount(program));
             AssertSameArray(a * p + q, np.evaluate((NDExpr)a * p + q));
             AssertSameArray(a * q + p, np.evaluate((NDExpr)a * q + p));
         }

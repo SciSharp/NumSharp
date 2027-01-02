@@ -35,10 +35,10 @@ namespace NumSharp.Backends.Sorting
         ///     The fewest elements the hash pass is tried on: below it a sort of every string costs less than building the
         ///     table.
         /// </summary>
-        internal const int MinElements = 64;
+        private const int MinElements = 64;
 
         /// <summary>The least number of distinct strings the pass accepts before it gives up (see <see cref="Limit"/>).</summary>
-        internal const int MinLimit = 256;
+        private const int MinLimit = 256;
 
         /// <summary>
         ///     Test hook: when set on a thread, <see cref="TryDistinct"/> declines every call there, so the caller's sort of

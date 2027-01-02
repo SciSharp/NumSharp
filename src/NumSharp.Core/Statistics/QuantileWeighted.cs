@@ -504,12 +504,13 @@ namespace NumSharp.Statistics
                 : SearchEagerly(cumulative, q, n);
             // `take(arr, indices, axis=0)` of the sorted data: sorted position i holds arr[order[i]]. Without out, the taken
             // array IS the result NumPy builds by `empty_like(arr, shape=q.shape)` and `result[...] = taken` (same dtype,
-            // values and fresh C layout).
+            // values and fresh C layout). A scalar index makes public take return a scalar,
+            // but NumPy's empty_like destination is a writable array even for shape ().
             NDArray picks = np.take(order, indices);
             NDArray taken = np.take(arr, picks, 0);
             NDArray result;
             if (@out is null)
-                result = taken;
+                result = taken.AsArrayResult();
             else
             {
                 @out[Slice.Ellipsis] = taken;
@@ -1000,7 +1001,7 @@ namespace NumSharp.Statistics
             expand[0] = Slice.Ellipsis;
             for (int d = 0; d < nd; d++)
                 expand[1 + d] = reduced is null || Array.IndexOf(reduced, d) >= 0 ? Slice.NewAxis : Slice.All;
-            return r[expand];
+            return r[expand].MarkExplicitZeroDimArray();
         }
 
         /// <summary>Whether two dimension lists are equal (NumPy's tuple comparison of shapes).</summary>

@@ -70,7 +70,7 @@ namespace NumSharp.Backends.Strings
         ///     This is the name for a ufunc of two or more inputs; a ONE-input ufunc marks no operand weak, see
         ///     <see cref="UnaryDispatchClass"/>.
         /// </remarks>
-        internal static string DispatchClass(NDArray x) => UFuncTypeError.DescrRepr(DispatchMeta(x));
+        private static string DispatchClass(NDArray x) => UFuncTypeError.DescrRepr(DispatchMeta(x));
 
         /// <summary>
         ///     The class object <see cref="DispatchClass"/> prints: the <see cref="DTypeMeta"/> of the operand's descriptor,
@@ -110,7 +110,7 @@ namespace NumSharp.Backends.Strings
         ///     mapping is <see cref="NDStringMethods.AsAnyArray"/>'s, NumPy's <c>np.asarray</c> of the Python scalar. (A
         ///     Python int past uint64 is an object array there, <c>ObjectDType</c>; no C# literal holds one.)
         /// </remarks>
-        internal static string UnaryDispatchClass(NDArray x) => UFuncTypeError.DescrRepr(UnaryDispatchMeta(x));
+        private static string UnaryDispatchClass(NDArray x) => UFuncTypeError.DescrRepr(UnaryDispatchMeta(x));
 
         /// <summary>
         ///     The class object <see cref="UnaryDispatchClass"/> prints (the default descriptor's class of a C# number
@@ -135,7 +135,7 @@ namespace NumSharp.Backends.Strings
         /// <summary>The number of outputs of NumPy's ufunc <paramref name="ufunc"/> (2 for <c>frexp</c>, <c>modf</c>, <c>divmod</c>).</summary>
         /// <param name="ufunc">NumPy's ufunc name.</param>
         /// <returns>1 or 2.</returns>
-        internal static int UfuncOutputs(string ufunc) => ufunc is "frexp" or "modf" or "divmod" ? 2 : 1;
+        private static int UfuncOutputs(string ufunc) => ufunc is "frexp" or "modf" or "divmod" ? 2 : 1;
 
         /// <summary>True when <paramref name="loop"/> is a numeric <c>dtype=</c> request (not absent, not a string lane).</summary>
         /// <param name="loop">The requested loop, or null.</param>
@@ -196,7 +196,7 @@ namespace NumSharp.Backends.Strings
         /// <returns><see cref="DType.Boolean"/> for the comparisons, the logical ufuncs and <c>isnan</c>; the
         ///     <c>StringDType</c> result of <c>add</c> / <c>multiply</c> / <c>maximum</c> / <c>minimum</c>; null without a
         ///     loop.</returns>
-        internal static DType VStringLoopOutput(string ufunc, NDArray x1, NDArray x2)
+        private static DType VStringLoopOutput(string ufunc, NDArray x1, NDArray x2)
         {
             bool t1 = IsVString(x1), t2 = IsVString(x2);
             // A Python str (a C# string literal, a 0-d U array) and a U array are StrDType, the class StringDType's
@@ -277,7 +277,7 @@ namespace NumSharp.Backends.Strings
         /// <returns>The exception to throw: <see cref="ValueError"/> for a read-only out, <see cref="ArgumentException"/>
         ///     for a non-bool mask or an output cast the <c>isnan</c> loop refuses, <see cref="TypeError"/> for the refusal;
         ///     null when <c>isnan</c> computes (<see cref="VStringIsNaN"/>).</returns>
-        internal static Exception VStringUnaryAnswer(string ufunc, NDArray x, NPTypeCode? loop, NDArray @out, NDArray where)
+        private static Exception VStringUnaryAnswer(string ufunc, NDArray x, NPTypeCode? loop, NDArray @out, NDArray where)
         {
             var parse = OutWhereError(@out, where);
             if (parse is not null)
@@ -349,7 +349,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="computed">The computing loop's output descriptor when every check passed (the answer is then null and
         ///     the caller computes, or builds an empty result from it when the broadcast is empty); null for a refusal.</param>
         /// <returns>The exception to throw, or null when the call computes (<paramref name="computed"/> is then set).</returns>
-        internal static Exception VStringBinaryAnswer(string ufunc, NDArray x1, NDArray x2, NDArray @out, NPTypeCode? loop,
+        private static Exception VStringBinaryAnswer(string ufunc, NDArray x1, NDArray x2, NDArray @out, NPTypeCode? loop,
             NDArray where, out DType computed)
         {
             computed = null;
@@ -888,7 +888,7 @@ namespace NumSharp.Backends.Strings
         ///     that does not raise (an int repeating the text) builds an object array, which NumSharp does not have: a
         ///     <see cref="NotSupportedException"/>.
         /// </remarks>
-        internal static Exception VStringProductAnswer(NDArray a, NDArray b, NDArray @out)
+        private static Exception VStringProductAnswer(NDArray a, NDArray b, NDArray @out)
         {
             // `np.multiply(ap1, ap2, out)` over the object arrays: the out= parse, its cast from object, then the products.
             if (a.ndim == 0 || b.ndim == 0)
@@ -947,7 +947,7 @@ namespace NumSharp.Backends.Strings
         ///     raise builds Python objects (a <c>str</c> when an int repeats the text, <c>None</c> for no element), which
         ///     NumSharp does not have: a <see cref="NotSupportedException"/>.</para>
         /// </remarks>
-        internal static Exception VStringVdotAnswer(NDArray a, NDArray b)
+        private static Exception VStringVdotAnswer(NDArray a, NDArray b)
         {
             // ap1 = a raveled (its length n resolves the reused dims buffer), ap2 = b reshaped to (n,): a length mismatch is
             // b's reshape error, raised by the reshape itself.

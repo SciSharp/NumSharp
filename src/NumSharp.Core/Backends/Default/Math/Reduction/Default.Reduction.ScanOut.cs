@@ -35,7 +35,7 @@ namespace NumSharp.Backends
         ///     goes through <c>np.copyto</c>, a structural call into the facade that the plan's P6 replaces with an engine
         ///     copy; the up-call ratchet pins it with that reason.
         /// </remarks>
-        internal static NDArray WriteScanToOut(NDArray result, NDArray @out, NDArray arr, int? axis, DType loop)
+        private static NDArray WriteScanToOut(NDArray result, NDArray @out, NDArray arr, int? axis, DType loop)
         {
             if (@out is null)
                 return result;
@@ -73,7 +73,7 @@ namespace NumSharp.Backends
         ///     out untouched), and its iterator wrote the cells it walked of an out it accepted (parity QA-54); a 0-d out on
         ///     its direct path crashed it.
         /// </remarks>
-        internal static IncorrectShapeException MisfitOutError(NDArray @out, NDArray arr, int? axis, DType loop)
+        private static IncorrectShapeException MisfitOutError(NDArray @out, NDArray arr, int? axis, DType loop)
         {
             // PyArray_CheckAxis: axis=None, and any axis of a 0-d input, accumulate the C-order RAVEL, a 1-D array that is a
             // view of a C-contiguous input (its memory, so its alignment and its overlap with the out) and a fresh aligned

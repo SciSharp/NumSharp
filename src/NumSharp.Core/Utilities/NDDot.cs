@@ -103,7 +103,7 @@ namespace NumSharp.Utilities
         }
 
         /// <summary>A run at element stride +1: plain loads.</summary>
-        internal struct Forward : IRunRead
+        private struct Forward : IRunRead
         {
             /// <inheritdoc/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -135,7 +135,7 @@ namespace NumSharp.Utilities
         ///     one load ending at the group's first element, its lanes reversed (a complex pair: its two 128-bit halves
         ///     swapped, each element's parts kept in order). The vector loads need AVX2, which the kernels check.
         /// </summary>
-        internal struct Backward : IRunRead
+        private struct Backward : IRunRead
         {
             /// <inheritdoc/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -166,7 +166,7 @@ namespace NumSharp.Utilities
         }
 
         /// <summary>A run at element stride 0 (a broadcast 1-D operand): every element is element 0.</summary>
-        internal struct Repeat : IRunRead
+        private struct Repeat : IRunRead
         {
             /// <inheritdoc/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -222,7 +222,7 @@ namespace NumSharp.Utilities
 
         /// <summary>zdotu, <c>Σ x·y</c>: <c>(d0 − d1, d2 + d3)</c> - CDOUBLE_dot's, for np.dot, np.correlate and
         ///     np.convolve.</summary>
-        internal struct Dotu : IZdotForm
+        private struct Dotu : IZdotForm
         {
             /// <inheritdoc/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -231,7 +231,7 @@ namespace NumSharp.Utilities
 
         /// <summary>zdotc, <c>Σ conj(x)·y</c>: <c>(d0 + d1, d2 − d3)</c> - CDOUBLE_dotc's and CDOUBLE_vdot's, for np.vecdot
         ///     and np.vdot.</summary>
-        internal struct Dotc : IZdotForm
+        private struct Dotc : IZdotForm
         {
             /// <inheritdoc/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1295,7 +1295,7 @@ namespace NumSharp.Utilities
         /// <remarks>zdotc's result reaches CDOUBLE_dotc and CDOUBLE_vdot the same way: zdot.c builds both forms' results
         ///     with one <c>OPENBLAS_MAKE_COMPLEX_FLOAT</c>, and both add it into a zeroed pair (<see cref="Dotc"/>).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Complex ZdotuResult(double re, double im)
+        private static Complex ZdotuResult(double re, double im)
         {
             double sum0 = 0.0, sum1 = 0.0;   // CDOUBLE_dot's `sum += tmp` over its one chunk
             sum0 += re + im * 0.0;
@@ -1357,7 +1357,7 @@ namespace NumSharp.Utilities
         /// <param name="n">The number of terms; zero or negative gives (+0, +0).</param>
         /// <returns>The conjugated dot product NumPy writes.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe Complex ComplexDotcUnit(Complex* ip1, long is1, Complex* ip2, long is2, long n)
+        private static unsafe Complex ComplexDotcUnit(Complex* ip1, long is1, Complex* ip2, long is2, long n)
         {
             Complex r = ComplexUnitCore<Forward, Forward, Dotc>((double*)ip1, (double*)ip2, n);
             // Only a NaN part depends on which NaN won; NumPy's operation order decides it again (NDDot.NaN.cs).
@@ -1375,7 +1375,7 @@ namespace NumSharp.Utilities
         /// <param name="n">The number of terms; zero or negative gives (+0, +0).</param>
         /// <returns>The conjugated dot product NumPy writes.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe Complex ComplexDotcStrided(Complex* ip1, long is1, Complex* ip2, long is2, long n)
+        private static unsafe Complex ComplexDotcStrided(Complex* ip1, long is1, Complex* ip2, long is2, long n)
         {
             Complex r = ComplexStridedCore<Dotc>((double*)ip1, is1, (double*)ip2, is2, n);
             return HasNaN(r) ? ComplexBlasNaN(ip1, is1, ip2, is2, n, unit: false, conjugate: true) : r;
@@ -1395,7 +1395,7 @@ namespace NumSharp.Utilities
         /// <param name="n">The number of terms; zero or negative gives (+0, +0).</param>
         /// <returns>The conjugated dot product NumPy writes.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe Complex ComplexDotcOwn(Complex* ip1, long is1, Complex* ip2, long is2, long n)
+        private static unsafe Complex ComplexDotcOwn(Complex* ip1, long is1, Complex* ip2, long is2, long n)
         {
             double* xp = (double*)ip1;
             double* yp = (double*)ip2;

@@ -625,7 +625,7 @@ namespace NumSharp.Backends.Kernels
         /// Stack on entry: [div as double]. Stack on exit: [floor(div), or NaN if div was ±inf].
         /// floor(NaN) passes through; floor(finite) = floor(div).
         /// </summary>
-        internal static void EmitFloorWithInfToNaN(ILGenerator il)
+        private static void EmitFloorWithInfToNaN(ILGenerator il)
         {
             var floorMethod = ScalarMethodCache.MathFn1(typeof(double), "Floor");
             var isInfMethod = ScalarMethodCache.Predicate(typeof(double), nameof(double.IsInfinity));

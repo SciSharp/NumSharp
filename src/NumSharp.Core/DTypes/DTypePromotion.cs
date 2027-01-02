@@ -386,6 +386,29 @@ namespace NumSharp
             => type1 == type2 ? type1 : PromoteTypes(DType.From(type1), DType.From(type2)).GetTypeCode();
 
         /// <summary>
+        ///     The dtype two C# numbers promote to with no array among the operands, by NEP 50: <c>int</c>, <c>long</c>,
+        ///     <c>double</c> and <see cref="System.Numerics.Complex"/> are Python's numbers, which take the dtype of a number of
+        ///     another type, the NumPy scalar of that type; two of Python's give its default dtype, int64, float64 or complex128.
+        /// </summary>
+        /// <param name="first">The first number's dtype.</param>
+        /// <param name="second">The second number's dtype.</param>
+        /// <returns>The dtype, <c>np.result_type(np.float32(2.5), 1)</c> for <c>2.5f</c> and <c>1</c>.</returns>
+        /// <remarks>A bool is weaker than every number: beside one it gives the number's own dtype, an int64 for an <c>int</c>.</remarks>
+        public static NPTypeCode CommonNumberType(NPTypeCode first, NPTypeCode second)
+        {
+            // Python has one int, and it is an int64.
+            if (first == NPTypeCode.Int32)
+                first = NPTypeCode.Int64;
+            if (second == NPTypeCode.Int32)
+                second = NPTypeCode.Int64;
+            bool isFirstWeak = NDArray.IsPythonsOwn(first), isSecondWeak = NDArray.IsPythonsOwn(second);
+            // Two of Python's numbers: their default dtypes promote to the default of the higher kind.
+            return isFirstWeak == isSecondWeak ? np._FindCommonScalarType(first, second)
+                : isFirstWeak ? np._FindCommonArrayScalarType(second, first)
+                : np._FindCommonArrayScalarType(first, second);
+        }
+
+        /// <summary>
         ///     NumPy's <c>PyArray_AdaptDescriptorToArray(arr, NULL, descr)</c> (<c>array_coercion.c</c>): the descriptor an
         ///     array is cast, iterated or viewed with when <paramref name="requested"/> is asked for. A sized descriptor is
         ///     used as given; an unsized string descriptor (<c>'S'</c> / <c>'U'</c>, NumPy's legacy parametric instance
@@ -404,7 +427,7 @@ namespace NumSharp
         ///     and numpy.ma's <c>astype</c>. It replaces two identical copies (np.nditer's own and the string astype's,
         ///     which numpy.ma called).
         /// </remarks>
-        internal static DType AdaptDescriptorToArray(DType arrayDescr, DType requested)
+        public static DType AdaptDescriptorToArray(DType arrayDescr, DType requested)
         {
             // descr_is_legacy_parametric_instance: an unsized flexible descriptor stands for its class.
             if (requested.itemsize == 0 && requested.Meta is StringDTypeMeta)
@@ -599,7 +622,7 @@ namespace NumSharp
         /// <exception cref="NotSupportedException">A dtype string or <see cref="Type"/> naming a dtype NumSharp has no class for.</exception>
         /// <exception cref="ValueError">A datetime divisor in a dtype string that is not a multiple of a lower unit.</exception>
         /// <exception cref="ArgumentException"><see cref="NPTypeCode.Empty"/>, which has no class.</exception>
-        internal static void ClassifyOperand(object operand, out DTypeMeta meta, out DType descr)
+        private static void ClassifyOperand(object operand, out DTypeMeta meta, out DType descr)
         {
             switch (operand)
             {
