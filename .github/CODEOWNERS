@@ -1,0 +1,8 @@
+# Nucs reviews every pull request before it can merge. Nucs's own pull requests need no review.
+#
+# The ruleset "Owner review" (Settings > Rules > Rulesets) makes this review mandatory on master,
+# release-* and journey*. Without the ruleset, GitHub only asks for the review.
+#
+# GitHub reads this file from the branch a pull request targets, so a branch without it asks nobody.
+# A later matching line replaces an earlier one: a line added below "*" takes its files away from Nucs.
+* @Nucs
