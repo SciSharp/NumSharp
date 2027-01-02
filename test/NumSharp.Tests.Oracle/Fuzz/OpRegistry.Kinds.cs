@@ -421,6 +421,10 @@ namespace NumSharp.Tests.Fuzz
                         keepdims: p["keepdims"].GetBoolean());
                     return new[] { average, sumOfWeights };
                 }
+                case "intersect1d":
+                    return np.intersect1d(ops[0], ops[1],
+                        assume_unique: p["assume_unique"].GetBoolean(),
+                        return_indices: p["return_indices"].GetBoolean()).ToArray();
                 case "unique_counts":
                     return np.unique_counts(ops[0]).ToArray();
                 case "unique_inverse":

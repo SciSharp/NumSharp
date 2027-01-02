@@ -1,4 +1,5 @@
-﻿using System.Linq;
+﻿using System;
+using System.Linq;
 using NumSharp.Tests.Utilities;
 
 namespace NumSharp.Tests.Selection
@@ -37,6 +38,69 @@ namespace NumSharp.Tests.Selection
             slices.Count.Should().Be(2);
             slices[0].ndim.Should().Be(2);
             slices[0].shape.Should().BeEquivalentTo(new long[] { 3, 2 });
+        }
+
+        [TestMethod]
+        public void Enumerate_EmptySecondAxis_YieldsEmptyRows()
+        {
+            using NDArray array = np.zeros(new Shape(3, 0), np.float32);
+
+            AssertEmptyRows(array, 3, true, 0);
+        }
+
+        [TestMethod]
+        public void Enumerate_ReverseStridedEmptyView_YieldsSlices()
+        {
+            using NDArray source = np.zeros(new Shape(5, 3, 2), np.int16, order: 'F');
+            using NDArray view = source["::-2, :0, :"];
+
+            AssertEmptyRows(view, 3, true, 0, 2);
+        }
+
+        [TestMethod]
+        public void Enumerate_BroadcastEmptyView_PreservesReadOnlyFlag()
+        {
+            using NDArray source = np.zeros(new Shape(1, 0), np.int32);
+            using NDArray view = np.broadcast_to(source, new Shape(3, 0));
+
+            AssertEmptyRows(view, 3, false, 0);
+        }
+
+        [TestMethod]
+        public void Enumerate_EmptyLeadingAxis_YieldsNothing()
+        {
+            using NDArray vector = np.zeros(new Shape(0), np.int32);
+            using NDArray matrix = np.zeros(new Shape(0, 3), np.int32);
+
+            vector.GetEnumerator().MoveNext().Should().BeFalse();
+            matrix.GetEnumerator().MoveNext().Should().BeFalse();
+        }
+
+        [TestMethod]
+        public void Enumerate_ZeroDimensionalArray_Throws()
+        {
+            using NDArray array = np.array(5);
+            Action iterate = () => array.GetEnumerator();
+
+            iterate.Should().Throw<TypeError>().WithMessage("iteration over a 0-d array");
+        }
+
+        private static void AssertEmptyRows(NDArray array, int count, bool writeable, params long[] shape)
+        {
+            int actual = 0;
+            foreach (NDArray row in array)
+            {
+                using (row)
+                {
+                    row.shape.Should().Equal(shape);
+                    row.dtype.Should().Be(array.dtype);
+                    row.size.Should().Be(0);
+                    row.flags.owndata.Should().BeFalse();
+                    row.flags.writeable.Should().Be(writeable);
+                }
+                actual++;
+            }
+            actual.Should().Be(count);
         }
 
         [TestMethod]

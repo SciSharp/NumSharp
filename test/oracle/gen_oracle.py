@@ -7776,8 +7776,7 @@ def gen_groupa():
     # ---- isin + set operations (arraysetops; NumPy _arraysetops_impl.py). --------------------
     # Value-dependent 2-operand ops: element/test (and ar1/ar2) must SHARE values for membership
     # to bite, so the fixtures are explicit overlapping arrays (not the arange-like pools). NaN in
-    # the float set exercises "NaN is never a member". intersect1d(return_indices) returns a tuple
-    # and is unit-tested; here only the single-array forms ride the corpus.
+    # the float set exercises "NaN is never a member". The indexed intersect1d form rides multioutput.
     def _setop_pair(dt):
         d = np.dtype(dt)
         if d.kind in "iu":
@@ -11889,6 +11888,64 @@ def gen_multioutput():
         xd = _trap_vals(12, dt).reshape(2, 2, 3)
         trap_emit(f"err_axis_outside_y/dtype/{dt}", yd, yd.reshape(2, 3), xd, xd, {"axis": -3})
 
+    cases.extend(gen_set_operation_edges())
+    return cases
+
+
+def gen_set_operation_edges():
+    """First-occurrence indices and set results in logical C order, including views and empty axes."""
+    cases = []
+    matrix = np.array([[4, 9, 2, 8], [2, 3, 1, 7], [4, 6, 3, 5]], dtype=np.int32)
+    values = np.array([3, 0, 2, 5, 3, 1], dtype=np.int32)
+    nan_a = np.array([np.nan, 2.5, -1., np.nan, 2.5, np.inf], dtype=np.float64)
+    nan_b = np.array([2.5, np.nan, np.inf, 4.], dtype=np.float64)
+    empty = np.empty((2, 0), dtype=np.int32)
+    distinct = np.array([7, 3, 0, 2], dtype=np.uint8)
+    distinct_other = np.array([6, 2, 3], dtype=np.uint8)
+    disjoint = np.array([20, 21], dtype=np.int64)
+    pairs = [
+        ("duplicates", matrix, matrix, values, values, False),
+        ("transposed_step_and_reverse", matrix, matrix[:, ::2].T, values, values[::-1], False),
+        ("repeated_nan", nan_a, nan_a, nan_b, nan_b, False),
+        ("empty_left", empty, empty, values, values, False),
+        ("empty_right", matrix, matrix, empty, empty, False),
+        ("both_empty", empty, empty, empty, empty, False),
+        ("disjoint_mixed", matrix, matrix, disjoint, disjoint, False),
+        ("assume_unique_unsorted", distinct, distinct, distinct_other, distinct_other, True),
+    ]
+    for tag, a_base, a, b_base, b, assume_unique in pairs:
+        operands = [describe(a_base, a), describe(b_base, b)]
+        params = {"assume_unique": assume_unique}
+        result = np.intersect1d(a, b, assume_unique=assume_unique, return_indices=True)
+        cases.append(_case("intersect1d", {**params, "return_indices": True}, operands,
+                           _tuple_expected(result), tag, "tuple", cid=f"intersect1d/indices/{tag}"))
+        diff = np.setdiff1d(a, b, assume_unique=assume_unique)
+        cases.append(_case("setdiff1d", params, operands, _arr_expected(diff), tag,
+                           "array", cid=f"setdiff1d/edges/{tag}"))
+
+    for dtype in ("int32", "float32", "float64", "complex128"):
+        base = matrix.astype(dtype)
+        if base.dtype.kind == "f":
+            base[0, 0] = base[1, 2] = base[2, 0] = np.nan
+            base[2, 2] = np.inf
+        elif base.dtype.kind == "c":
+            base[:, 2] += 1j
+        empty = np.empty((2, 0), dtype=dtype)
+        layouts = [
+            ("strided_transpose", base, base[:, ::2].T[::-1]),
+            ("reversed", base, base.reshape(-1)[::-2]),
+            ("empty_inner_axis", empty, empty),
+        ]
+        for layout, owner, view in layouts:
+            operands = [describe(owner, view)]
+            for op in (np.unique_all, np.unique_counts, np.unique_inverse):
+                name = op.__name__
+                cases.append(_case(name, {}, operands, _tuple_expected(op(view)), layout,
+                                   "tuple", cid=f"{name}/edges/{layout}/{dtype}"))
+            # NumPy's hash order for unique_values on integer and complex lanes is platform-specific.
+            if view.dtype.kind == "f":
+                cases.append(_case("unique_values", {}, operands, _arr_expected(np.unique_values(view)),
+                                   layout, "array", cid=f"unique_values/edges/{layout}/{dtype}"))
     return cases
 
 

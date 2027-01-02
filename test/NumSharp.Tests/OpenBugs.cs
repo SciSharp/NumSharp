@@ -2602,24 +2602,6 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     NumPy's <c>iter(a)</c> walks the FIRST axis, so an array whose first axis is not empty yields its rows even when a
-        ///     later axis is: <c>list(np.zeros((3, 0)))</c> is three arrays of shape <c>(0,)</c> (NumPy 2.4.2). NumSharp's
-        ///     <c>NDArray.GetEnumerator</c> (and so <c>__iter__</c> and <c>foreach</c>) returns nothing for ANY array of size 0
-        ///     (its first test is <c>Shape.size == 0</c>), so the three rows are lost. NDCharArray's enumerator counts
-        ///     <c>Shape.dimensions[0]</c> and is right. Found by the np.mintypecode port (2026-11-05), which counts the first
-        ///     axis itself (<c>np.mintypecode(np.zeros((3, 0), 'f'))</c> is <c>'f'</c> in both).
-        /// </summary>
-        [TestMethod]
-        [OpenBugs]
-        public void NDArrayIter_EmptySecondAxis_YieldsTheRows()
-        {
-            var a = np.zeros(new Shape(3, 0), np.float32);
-            var rows = a.Cast<NDArray>().ToList();
-            rows.Should().HaveCount(3, "NumPy: list(np.zeros((3, 0))) has 3 rows");
-            rows.Should().OnlyContain(r => r.ndim == 1 && r.size == 0);
-        }
-
-        /// <summary>
         ///     Regression pin (fixed 2026-11-13 by API-parity batch 13: <c>np.array(string)</c> marks its 0-d result an
         ///     explicit array). NumPy's <c>np.array("d")</c> is an explicit 0-d ndarray, not a <c>str</c>:
         ///     <c>isinstance(np.array("d"), str)</c> is False, and <c>np.mintypecode([np.array("d")], typeset="Ud")</c> reads it
