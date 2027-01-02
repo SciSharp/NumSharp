@@ -42,6 +42,29 @@ namespace NumSharp.Tests.Fuzz.RandomApi
         internal static readonly string[] Tiers =
             { "random_api.jsonl", "random_api_host.jsonl", "random_api_mvn.jsonl", "random_api_lp64.jsonl" };
 
+        // These cases invoke a reconstruction recipe and examine both objects, so
+        // they use the dedicated protocol replay. Exact reflected signatures still
+        // have to be present in that committed corpus.
+        private static readonly Lazy<HashSet<string>> ProtocolOverloads = new(ReadProtocolOverloads);
+
+        private static HashSet<string> ReadProtocolOverloads()
+        {
+            const string key = "|sig=\"";
+            HashSet<string> signatures = new(StringComparer.Ordinal);
+            foreach (SurveyFile file in CorpusSurvey.Files)
+                foreach (SurveyCase c in file.Cases)
+                {
+                    if (c.Op != "random_protocol")
+                        continue;
+                    int start = c.ParamSignature.IndexOf(key, StringComparison.Ordinal);
+                    int end = start < 0 ? -1 : c.ParamSignature.IndexOf('"', start + key.Length);
+                    if (end < 0)
+                        throw new InvalidOperationException($"Random protocol case {c.Layout} has no overload signature.");
+                    signatures.Add(c.ParamSignature[(start + key.Length)..end]);
+                }
+            return signatures;
+        }
+
         /// <summary>The five engines (plan §5).</summary>
         internal static readonly string[] Engines = { "MT19937", "PCG64", "PCG64DXSM", "Philox", "SFC64" };
 
@@ -128,6 +151,8 @@ namespace NumSharp.Tests.Fuzz.RandomApi
         {
             if (OverloadExemptions.TryGetValue(m.Sig, out var reason))
                 return reason;
+            if (ProtocolOverloads.Value.Contains(m.Sig))
+                return "directly exercised by the reconstruction and state protocol corpus";
             return IsEngineContract(m) ? EngineContractMembers[m.Name] : null;
         }
 
@@ -264,6 +289,9 @@ namespace NumSharp.Tests.Fuzz.RandomApi
             foreach (var sig in bySig.Keys)
                 if (!inventory.Contains(sig))
                     problems.Add($"{sig}: the corpus names a member the inventory does not have (regenerate the corpus)");
+            foreach (string sig in ProtocolOverloads.Value)
+                if (!inventory.Contains(sig))
+                    problems.Add($"{sig}: the random protocol corpus names an overload missing from the inventory");
             foreach (var sig in OverloadExemptions.Keys)
                 if (!inventory.Contains(sig))
                     problems.Add($"{sig}: exemption for a member that no longer exists");

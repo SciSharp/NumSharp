@@ -261,20 +261,20 @@ namespace NumSharp.Backends
                 return true;
 
             bool asDouble = loop == NPTypeCode.Double;
-            byte* pa = (byte*)lhs.Address + lhs.Shape.offset * lhs.dtypesize;
-            byte* pb = (byte*)rhs.Address + rhs.Shape.offset * rhs.dtypesize;
+            byte* pa = lhs.Storage.DataAddress;
+            byte* pb = rhs.Storage.DataAddress;
             // A 0-d input (the only kind here that may need a cast) is converted once and read from a local with step 0,
             // so the loops below read every input at the loop dtype. float32 bits sit in the low half of the ulong, which
             // a little-endian uint read at its address returns.
             ulong ca = 0, cb = 0;
             if (lhs.ndim == 0)
             {
-                ca = ReadAsLoopBits(pa, lhs.typecode, asDouble);
+                ca = ReadAsLoopBits(pa, lhs.dtype, asDouble);
                 pa = (byte*)&ca;
             }
             if (rhs.ndim == 0)
             {
-                cb = ReadAsLoopBits(pb, rhs.typecode, asDouble);
+                cb = ReadAsLoopBits(pb, rhs.dtype, asDouble);
                 pb = (byte*)&cb;
             }
 
@@ -314,11 +314,11 @@ namespace NumSharp.Backends
             step = 0;
             if (x.ndim == 0)
                 return true;
-            if (x.typecode != loop || !UfuncLoopOperand.IsAligned(x))
+            if (x.typecode != loop || !x.dtype.isnative || !UfuncLoopOperand.IsAligned(x))
                 return false;
             if (x.ndim == 1)
             {
-                step = x.Shape.strides[0] * (long)itemSize;
+                step = x.Shape.strides[0] * x.Storage.StrideUnit;
                 return true;
             }
             if (!x.Shape.IsContiguous)
@@ -433,8 +433,10 @@ namespace NumSharp.Backends
 
                 int nd = _dims.Length;
                 int itemSize = result.dtypesize;
-                var strides = result.Shape.strides;
-                byte* basePtr = (byte*)result.Address + result.Shape.offset * itemSize;
+                DType descriptor = result.dtype;
+                int strideUnit = result.Storage.StrideUnit;
+                long[] strides = result.Shape.strides;
+                byte* basePtr = result.Storage.DataAddress;
 
                 // The answers at the result's dtype: the loop's bits as they are, or one engine cast of all of them.
                 NDArray converted = null;
@@ -466,13 +468,15 @@ namespace NumSharp.Backends
                             rest /= extent;
                             offset += digit * strides[k];
                         }
-                        byte* dst = basePtr + offset * itemSize;
+                        byte* dst = basePtr + offset * strideUnit;
                         if (values is not null)
                             Buffer.MemoryCopy(values + (long)i * itemSize, dst, itemSize, itemSize);
                         else if (_loop == NPTypeCode.Double)
-                            *(ulong*)dst = _bits[i];
+                            Unsafe.WriteUnaligned(dst, _bits[i]);
                         else
-                            *(uint*)dst = (uint)_bits[i];
+                            Unsafe.WriteUnaligned(dst, (uint)_bits[i]);
+                        if (!descriptor.isnative)
+                            descriptor.Meta.copyswapn(descriptor, dst, itemSize, null, 0, 1, swap: true);
                     }
                 }
                 finally
@@ -499,12 +503,12 @@ namespace NumSharp.Backends
 
             /// <summary>The first input's logical element 0, its dtype and its byte step per iterator axis (0 where broadcast).</summary>
             private readonly byte* _a;
-            private readonly NPTypeCode _aType;
+            private readonly DType _aType;
             private readonly long[] _aStep;
 
             /// <summary>The second input's logical element 0, dtype and byte step per iterator axis.</summary>
             private readonly byte* _b;
-            private readonly NPTypeCode _bType;
+            private readonly DType _bType;
             private readonly long[] _bStep;
 
             /// <summary>The mask's logical element 0 and byte step per iterator axis (null pointer without a mask).</summary>
@@ -552,15 +556,15 @@ namespace NumSharp.Backends
                 int naxes = plan.AxisShape.Length;
                 _digit = new long[naxes];
 
-                _a = Start(lhs);
-                _aType = lhs.typecode;
+                _a = lhs.Storage.DataAddress;
+                _aType = lhs.dtype;
                 _aStep = AxisSteps(lhs);
-                _b = Start(rhs);
-                _bType = rhs.typecode;
+                _b = rhs.Storage.DataAddress;
+                _bType = rhs.dtype;
                 _bStep = AxisSteps(rhs);
                 if (where is not null)
                 {
-                    _m = Start(where);
+                    _m = where.Storage.DataAddress;
                     _mStep = AxisSteps(where);
                 }
 
@@ -578,11 +582,6 @@ namespace NumSharp.Backends
                     _cStep[k] = plan.AxisReversed[k] ? -cStride[plan.AxisArray[k]] : cStride[plan.AxisArray[k]];
             }
 
-            /// <summary>The address of an array's logical element 0.</summary>
-            /// <param name="x">The array.</param>
-            /// <returns>Its first element's address (the base address plus the view's offset).</returns>
-            private static byte* Start(NDArray x) => (byte*)x.Address + x.Shape.offset * x.dtypesize;
-
             /// <summary>
             /// An operand's byte step along each iterator axis: the stride of the result axis the iterator axis walks,
             /// right-aligned to the operand (0 where it has no such axis or extent 1), negated along a reversed axis.
@@ -596,11 +595,11 @@ namespace NumSharp.Backends
                 var xd = x.Shape.dimensions;
                 var xs = x.Shape.strides;
                 int off = _dims.Length - xd.Length;
-                int item = x.dtypesize;
+                int unit = x.Storage.StrideUnit;
                 for (int k = 0; k < naxes; k++)
                 {
                     int axis = _plan.AxisArray[k] - off;
-                    long step = axis < 0 || xd[axis] == 1 ? 0 : xs[axis] * (long)item;
+                    long step = axis < 0 || xd[axis] == 1 ? 0 : xs[axis] * unit;
                     steps[k] = _plan.AxisReversed[k] ? -step : step;
                 }
                 return steps;
@@ -731,7 +730,8 @@ namespace NumSharp.Backends
             /// </summary>
             private void Check()
             {
-                ulong a = ReadInput(_a + _aOff, _aType), b = ReadInput(_b + _bOff, _bType);
+                ulong a = ReadAsLoopBits(_a + _aOff, _aType, _double);
+                ulong b = ReadAsLoopBits(_b + _bOff, _bType, _double);
                 ulong answer;
                 bool differs;
                 if (_double)
@@ -747,20 +747,22 @@ namespace NumSharp.Backends
                 Patches.Add(_cIndex, answer);
             }
 
-            /// <summary>
-            /// An input element at the loop dtype: read directly when the input already has it (the common case),
-            /// otherwise through <see cref="ReadAsLoopBits"/>'s NumPy cast.
-            /// </summary>
-            /// <param name="p">The element's address.</param>
-            /// <param name="type">The input's dtype.</param>
-            /// <returns>The element's bits at the loop dtype (float32 bits in the low half).</returns>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private ulong ReadInput(byte* p, NPTypeCode type)
+        }
+
+        private static unsafe ulong ReadAsLoopBits(byte* p, DType dtype, bool asDouble)
+        {
+            if (dtype.isnative)
             {
-                if (_double)
-                    return type == NPTypeCode.Double ? *(ulong*)p : ReadAsLoopBits(p, type, true);
-                return type == NPTypeCode.Single ? *(uint*)p : ReadAsLoopBits(p, type, false);
+                if (asDouble && dtype.typecode == NPTypeCode.Double)
+                    return Unsafe.ReadUnaligned<ulong>(p);
+                if (!asDouble && dtype.typecode == NPTypeCode.Single)
+                    return Unsafe.ReadUnaligned<uint>(p);
+                return ReadAsLoopBits(p, dtype.typecode, asDouble);
             }
+
+            byte* native = stackalloc byte[dtype.itemsize];
+            dtype.Meta.copyswapn(dtype, native, dtype.itemsize, p, dtype.itemsize, 1, swap: true);
+            return ReadAsLoopBits(native, dtype.typecode, asDouble);
         }
 
         /// <summary>

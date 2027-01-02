@@ -81,17 +81,20 @@ namespace NumSharp.Backends
             // NumPy's two-output ufunc call whenever out=/where=/dtype= is present: one iterator, one read of each element
             // pair, both results written from it. Composing floor_divide and remainder here (as this route used to) let
             // the quotient overwrite an input that the remainder pass then read (parity QA-44).
-            if (hasOut || where is not null || dtype is not null)
+            if (hasOut || where is not null || dtype is not null || lhs.ndim == 0 && rhs.ndim == 0 ||
+                FloatingPointErrors.Active is { Needed: not FloatingPointStatus.None })
                 return DivModInto(lhs, rhs, resultType, loopCode, @out.Quotient, @out.Remainder, where);
 
             // divmod has no complex loop (nor floor_divide / remainder): with nothing else to parse, a complex operand is
             // NumPy's generic no-loop TypeError, raised for the LOOP before any element is read, so a zero-size complex
             // operand is refused too (parity QA-27; the text floor_divide and remainder raise, divmod's name in it).
-            if (lhs.GetTypeCode == NPTypeCode.Complex || rhs.GetTypeCode == NPTypeCode.Complex)
+            if (lhs.GetTypeCode is NPTypeCode.Complex or NPTypeCode.Complex64 ||
+                rhs.GetTypeCode is NPTypeCode.Complex or NPTypeCode.Complex64)
                 throw Strings.NDStringUfuncs.NotSupportedForInputTypes("divmod");
 
             if (resultType == NPTypeCode.Boolean)
                 resultType = NPTypeCode.SByte;
+            CheckWeakPyIntOperand(lhs, rhs, resultType, loopFromPromotion: true);
 
             // NumPy's ufunc output layout for both fresh results (parity QA-36): the fused kernel writes C, so operands
             // whose K order is not C (a permuted or F pair) are computed transposed into it and both results relabelled.
@@ -101,7 +104,7 @@ namespace NumSharp.Backends
 
         /// <summary>
         ///     np.divmod's no-out route: the fused IL kernel over both operands materialized C-contiguous, writing a fresh
-        ///     C-ordered quotient and remainder (the compose path for 0-d and empty results).
+        ///     C-ordered quotient and remainder (the compose path for empty results).
         /// </summary>
         /// <param name="lhs">The dividends.</param>
         /// <param name="rhs">The divisors; broadcasts against <paramref name="lhs"/>.</param>
@@ -116,8 +119,8 @@ namespace NumSharp.Backends
             var (leftShape, rightShape) = Broadcast(lhs.Shape, rhs.Shape);
             var cleanShape = leftShape.Clean();
 
-            // Scalars (0-d) and empties: the fused contiguous kernel wants ndim >= 1 with elements.
-            // Route the rare 0-d / empty cases through the compose path, which handles them exactly.
+            // The fused contiguous kernel wants ndim >= 1 with elements. An empty broadcast
+            // reaches the compose path. Scalar pairs use the two-output iterator above.
             var kernel = cleanShape.NDim >= 1 && cleanShape.size > 0
                 ? DirectILKernelGenerator.GetDivModKernel(resultType)
                 : null;
@@ -242,14 +245,15 @@ namespace NumSharp.Backends
 
             // Loop resolution: divmod registers integer, float16/32/64 loops only ('bb' starts at int8), so a bool or a
             // complex request finds none. A bool PROMOTION is not a request: it runs the int8 loop (True divmod True).
-            if (dtype is NPTypeCode.Boolean or NPTypeCode.Complex)
+            if (dtype is NPTypeCode.Boolean or NPTypeCode.Complex or NPTypeCode.Complex64)
                 throw new IncorrectTypeException(DivModNoLoopText);
             var lhsType = lhs.GetTypeCode;
             var rhsType = rhs.GetTypeCode;
             // No complex loop either (parity QA-27): with no dtype= a complex operand finds none, NumPy's generic
             // no-loop TypeError; with a real dtype= the input cast below refuses it instead ("Cannot cast ufunc 'divmod'
             // input 0 from dtype('complex128') ..."). Both come after the outs and the mask, NumPy's argument parsing.
-            if (!dtype.HasValue && (lhsType == NPTypeCode.Complex || rhsType == NPTypeCode.Complex))
+            if (!dtype.HasValue && (lhsType is NPTypeCode.Complex or NPTypeCode.Complex64 ||
+                rhsType is NPTypeCode.Complex or NPTypeCode.Complex64))
                 throw Strings.NDStringUfuncs.NotSupportedForInputTypes("divmod");
             // NEP 50: a C# integer literal is NumPy's Python int, packed into the loop with a range check (int8 loop,
             // 1000 → OverflowError) while the loop resolves, before the dtype= input casts.
@@ -302,8 +306,13 @@ namespace NumSharp.Backends
                     if (b.ndim == 0 && b.GetTypeCode != loop)
                         b = CastScalarBound(b, loop);
                     // Reference tests, never NDArray's elementwise == operator.
+                    FloatingPointErrors.State state = FloatingPointErrors.Active;
+                    FloatingPointStatus status = state is null ? FloatingPointStatus.None
+                        : FloatingPointErrors.Scan(a, b, where, q, loop, state.Needed, binary: BinaryOp.FloorDivide, divmod: true);
                     RunDivModIterator(a, b, q, r, where, loop,
                         qPassed: ReferenceEquals(q, outQ), rPassed: ReferenceEquals(r, outR));
+                    if (status != FloatingPointStatus.None)
+                        state.Report("divmod", status);
                 }
 
                 // A text slot was computed into its fresh array: format it into the caller's text out (masked).

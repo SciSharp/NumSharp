@@ -237,6 +237,22 @@ test('refused calls and inherited repeats are listed in the API scopes but outsi
   assert.equal(api.summarize(api.scopedRows()).numpy, 8);
 });
 
+test('reviewed Python runtime contracts show their own explanation outside the gap counts', () => {
+  const { api, element } = dashboard();
+  const id = 'numpy.random.PCG64.capsule';
+  api.state.rows.push(row(id, 'Random', { surface: 'random', name: 'PCG64.capsule', kind: 'property',
+    applicability: 'python_runtime', runtime_contract: 'A CPython PyCapsule wraps the native generator.' }));
+  api.changeScope();
+  const scoped = api.summarize(api.scopedRows());
+  assert.deepEqual([scoped.numpy, scoped.excluded, scoped.excludedRuntime], [6, 1, 1]);
+  assert.match(element('cov-applicability-note').textContent, /1 expose Python runtime objects/);
+  element('cov-status').value = 'excluded';
+  element('cov-search').value = 'native generator';
+  api.filterRows();
+  assert.deepEqual(api.state.filtered.map((item) => item.id), [id]);
+  assert.match(element('cov-detail').innerHTML, /A CPython PyCapsule wraps the native generator/);
+});
+
 test('the expanded scope is recounted against a generator 1.17 summary', () => {
   const { api } = dashboard();
   api.state.rows.push(row('numpy.sin.reduce', 'Universal function objects', { surface: 'ufunc', name: 'sin.reduce', kind: 'method', applicability: 'not_applicable' }));
@@ -248,6 +264,11 @@ test('the expanded scope is recounted against a generator 1.17 summary', () => {
   data.summary.api_scope.excluded.total = 0;
   assert.throws(() => api.initializeMetadata(data), /expanded summary does not match its row inventory/);
   data.summary.api_scope.excluded.total = 1;
+  data.summary.api_scope.excluded.not_applicable = 0;
+  data.summary.api_scope.excluded.python_runtime = 1;
+  assert.throws(() => api.initializeMetadata(data), /expanded summary does not match its row inventory/);
+  data.summary.api_scope.excluded.not_applicable = 1;
+  data.summary.api_scope.excluded.python_runtime = 0;
   data.summary.api_scope.total = 7;
   assert.throws(() => api.initializeMetadata(data), /expanded summary does not match its row inventory/);
   // A pre-1.17 summary has no `excluded`: nothing is recounted and every row counts.

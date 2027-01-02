@@ -42,6 +42,8 @@ namespace NumSharp
         [AsArrayFor(typeof(NDMatrix))]
         internal static NDArray ravel(NDArray a, char order)
         {
+            NDMemmap mapped = a as NDMemmap;
+            mapped?.ThrowIfDisposed();
             var s = a.Shape;
             // PyArray_Ravel's order resolution: 'K' is C / F for a C- / F-contiguous array (0-d and size<=1 included);
             // 'A' is F only for a strictly F-contiguous array.
@@ -78,13 +80,14 @@ namespace NumSharp
 
             // An F-contiguous array read column-major, or an array dense in another axis order read in memory order, is
             // its buffer from the view's first element on: one 1-D view with stride one element.
-            if ((o == 'F' && s.IsFContiguous) || (o == 'K' && s.IsDenseInSomeAxisOrder()))
+            int step = a.Storage.UsesByteStrides ? a.dtypesize : 1;
+            if ((o == 'F' && s.IsFContiguous) || (o == 'K' && s.IsDenseInSomeAxisOrder(step)))
             {
-                var vec = new Shape(new long[] { a.size }, new long[] { 1 }, s.offset, s.bufferSize);
+                Shape vec = new(new long[] { a.size }, new long[] { step }, s.offset, s.bufferSize);
                 // NumPy builds the view with the input's flags: a read-only input gives a read-only view.
                 if (!s.IsWriteable)
                     vec = vec.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
-                return new NDArray(a.Storage.Alias(vec)) { TensorEngine = a.TensorEngine };
+                return a.WrapStorageView(a.Storage.Alias(vec));
             }
 
             // PyArray_Flatten: a copy, read in the resolved order.

@@ -17,7 +17,7 @@ namespace NumSharp
         /// <param name="axis">Axis over which to compute the FFT (default the last axis).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output of shape <c>(..., n//2+1, ...)</c>.</param>
-        /// <returns>The half spectrum, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex half spectrum (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1, an unknown <paramref name="norm"/>, or an
         ///     <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
@@ -25,7 +25,7 @@ namespace NumSharp
         /// <exception cref="TypeError">A complex input (<c>ufunc 'rfft_n_even'</c> / <c>'rfft_n_odd' not supported for
         ///     the input types, ...</c>).</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype complex128 cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.fft.rfft.html
@@ -45,15 +45,15 @@ namespace NumSharp
         /// <param name="n">Length of the transformed (real) axis of the output. Default <c>2*(m-1)</c>.</param>
         /// <param name="axis">Axis over which to compute the inverse FFT (default the last axis).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
-        /// <param name="out">Optional pre-allocated real (float64) output of length <c>n</c> on the axis.</param>
-        /// <returns>The real signal, float64 (<paramref name="out"/> itself when given).</returns>
+        /// <param name="out">Optional pre-allocated output of length <c>n</c> on the axis.</param>
+        /// <returns>The real signal (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1 (an input of length 1 with <paramref name="n"/>
         ///     omitted gives 0), an unknown <paramref name="norm"/>, or an <paramref name="out"/> of the wrong shape or
         ///     read-only.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype float64 cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.fft.irfft.html
@@ -73,7 +73,7 @@ namespace NumSharp
         /// <param name="axes">Axes over which to compute the FFT. Default <c>(-2, -1)</c>.</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output.</param>
-        /// <returns>The transform, complex128, the last transformed axis halved.</returns>
+        /// <returns>The complex transform, the last transformed axis halved.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform.</exception>
@@ -99,7 +99,7 @@ namespace NumSharp
         /// <param name="axes">Axes over which to compute the FFT (default: all axes).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output.</param>
-        /// <returns>The transform, complex128, the last transformed axis halved.</returns>
+        /// <returns>The complex transform, the last transformed axis halved.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform (<c>list index out of
@@ -126,7 +126,7 @@ namespace NumSharp
         /// <param name="axes">Axes over which to compute the inverse FFT. Default <c>(-2, -1)</c>.</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">A pre-allocated real output for the final transform, or null.</param>
-        /// <returns>The real result, float64 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The real result (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, or an unknown norm.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform.</exception>
@@ -150,8 +150,8 @@ namespace NumSharp
         /// <param name="s">Per-axis output lengths; <c>-1</c> uses the full input length.</param>
         /// <param name="axes">Axes over which to compute the inverse FFT (default: all axes).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
-        /// <param name="out">Optional pre-allocated real (float64) output for the final transform.</param>
-        /// <returns>The real result, float64.</returns>
+        /// <param name="out">Optional pre-allocated output for the final transform.</param>
+        /// <returns>The real result.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range, or no axis to transform (<c>tuple</c> / <c>list index out

@@ -292,13 +292,10 @@ namespace NumSharp.Tests.DTypes
         }
 
         [TestMethod]
-        [Misaligned]
-        public void ResultType_WeakComplexWithFloat32_IsComplex128()
+        public void ResultType_WeakComplexWithHalfOrFloat32_IsComplex64()
         {
-            // NumPy: result_type(float32, 1j) is complex64 and result_type(float16, 1j) is complex64. NumSharp has a single
-            // complex width (System.Numerics.Complex), so both collapse onto complex128 — the same collapse np.dtype('c8') documents.
-            np.result_type(np.dtype("f4"), Complex.ImaginaryOne).name.Should().Be("complex128");
-            np.result_type(np.dtype("f2"), Complex.ImaginaryOne).name.Should().Be("complex128");
+            np.result_type(np.dtype("f4"), Complex.ImaginaryOne).Should().BeSameAs(DType.Complex64);
+            np.result_type(np.dtype("f2"), Complex.ImaginaryOne).Should().BeSameAs(DType.Complex64);
         }
 
         // ---- the class-level engine ------------------------------------------------------------------------------------
@@ -315,7 +312,7 @@ namespace NumSharp.Tests.DTypes
             DTypePromotion.CommonDType(DTypeRegistry.PyFloat, np.dtypes.Int8DType).Should().BeSameAs(np.dtypes.Float64DType);
             DTypePromotion.CommonDType(DTypeRegistry.PyFloat, DTypeRegistry.PyLong).Should().BeSameAs(DTypeRegistry.PyFloat);
             DTypePromotion.CommonDType(DTypeRegistry.PyComplex, DTypeRegistry.PyFloat).Should().BeSameAs(DTypeRegistry.PyComplex);
-            DTypePromotion.CommonDType(np.dtypes.Float32DType, DTypeRegistry.PyComplex).Should().BeSameAs(np.dtypes.Complex128DType);
+            DTypePromotion.CommonDType(np.dtypes.Float32DType, DTypeRegistry.PyComplex).Should().BeSameAs(np.dtypes.Complex64DType);
             Action act = () => DTypePromotion.CommonDType(np.dtypes.DateTime64DType, np.dtypes.Float64DType);
             act.Should().Throw<DTypePromotionError>();
             // NotImplemented in both directions is null at the slot level
@@ -373,7 +370,7 @@ namespace NumSharp.Tests.DTypes
                      {
                          ("(int8, 300)", np.result_type(i8, 300), DType.SByte), ("(300, int8)", np.result_type(300, i8), DType.SByte),
                          ("(int8, 1.5)", np.result_type(i8, 1.5), DType.Double), ("(float32, 1.5)", np.result_type(f4, 1.5), DType.Single),
-                         ("(bool, 5)", np.result_type(flag, 5), DType.Int64), ("(float32, 1j)", np.result_type(f4, new Complex(0, 1)), DType.Complex),
+                         ("(bool, 5)", np.result_type(flag, 5), DType.Int64), ("(float32, 1j)", np.result_type(f4, new Complex(0, 1)), DType.Complex64),
                          ("(int8, 5, float32)", np.result_type(i8, 5, f4), DType.Single), ("(int8, 5, 1.5)", np.result_type(i8, 5, 1.5), DType.Double),
                          ("(5)", np.result_type(5), DType.Int64), ("(5, 6)", np.result_type(5, 6), DType.Int64),
                          ("(2**64 - 1)", np.result_type(ulong.MaxValue), DType.UInt64), ("(5, 2**64 - 1)", np.result_type(5, ulong.MaxValue), DType.Int64),

@@ -98,6 +98,7 @@ namespace NumSharp.Backends
             BinaryOp.Mod => "remainder",
             BinaryOp.Fmod => "fmod",
             BinaryOp.Power => "power",
+            BinaryOp.FloatPower => "float_power",
             BinaryOp.FloorDivide => "floor_divide",
             BinaryOp.BitwiseAnd => "bitwise_and",
             BinaryOp.BitwiseOr => "bitwise_or",
@@ -110,6 +111,7 @@ namespace NumSharp.Backends
             BinaryOp.ATan2 => "arctan2",
             BinaryOp.Gcd => "gcd",
             BinaryOp.Lcm => "lcm",
+            BinaryOp.Ldexp => "ldexp",
             _ => op.ToString().ToLowerInvariant(),
         };
 
@@ -154,6 +156,13 @@ namespace NumSharp.Backends
             UnaryOp.Asinh => "arcsinh",
             UnaryOp.Acosh => "arccosh",
             UnaryOp.Atanh => "arctanh",
+            UnaryOp.Sinh => "sinh",
+            UnaryOp.Cosh => "cosh",
+            UnaryOp.Tanh => "tanh",
+            UnaryOp.Deg2Rad => "deg2rad",
+            UnaryOp.Rad2Deg => "rad2deg",
+            UnaryOp.Conjugate => "conjugate",
+            UnaryOp.BitwiseCount => "bitwise_count",
             UnaryOp.BitwiseNot => "invert",
             UnaryOp.LogicalNot => "logical_not",
             UnaryOp.Positive => "positive",
@@ -210,6 +219,7 @@ namespace NumSharp.Backends
         /// <param name="casting">The cast rule to enforce; defaults to NumPy's ufunc <c>same_kind</c>.</param>
         /// <param name="nin">The ufunc's input count (2 by default): the output's operand index NumPy reports as
         ///     <see cref="UFuncOutputCastingError.out_i"/> (it does not print for a single-output ufunc).</param>
+        /// <param name="outDescriptor">The actual output dtype when its byte order must appear in the error.</param>
         /// <exception cref="UFuncOutputCastingError"><paramref name="resultType"/> is not castable to
         ///     <paramref name="outType"/> under <paramref name="casting"/> (NumPy's text, Char and Decimal named by the
         ///     NumPy dtype they stand in for).</exception>
@@ -217,14 +227,14 @@ namespace NumSharp.Backends
         ///     NumPy's in-place operator does (<c>np.cov</c>'s <c>X -= avg[:, None]</c>) refuses with the same rule and
         ///     text.</remarks>
         internal static void ValidateOutCast(NPTypeCode resultType, NPTypeCode outType, string ufuncName,
-            NPY_CASTING casting = NPY_CASTING.NPY_SAME_KIND_CASTING, int nin = 2)
+            NPY_CASTING casting = NPY_CASTING.NPY_SAME_KIND_CASTING, int nin = 2, DType? outDescriptor = null)
         {
             if (resultType == outType)
                 return;
             if (NDIterCasting.CanCast(resultType, outType, casting))
                 return;
             throw new UFuncOutputCastingError(ufuncName, 1, DTypeCasting.CastingToString(casting),
-                resultType.AsNumpyDescr(), outType.AsNumpyDescr(), nin);
+                resultType.AsNumpyDescr(), outDescriptor is { isnative: false } ? outDescriptor : outType.AsNumpyDescr(), nin);
         }
 
         /// <summary>
@@ -342,23 +352,33 @@ namespace NumSharp.Backends
         ///     the output by the operands' axis order, the mask voting with the inputs (<see cref="Shape.NpyIterOutputShape"/>;
         ///     probed 2.4.2: <c>np.add(F, F, where=F_mask)</c> and <c>np.sqrt(F, where=row)</c> are F-contiguous,
         ///     <c>np.add(F, F, where=C_mask)</c> and <c>np.add(F, C, where=F_mask)</c> are C, a permuted operand's order is
-        ///     kept). Without a mask the routes that call this are only reached with an out=, so the shape is the
-        ///     iteration's own C layout.
+        ///     kept). Unmasked paths that may allocate through the iterator request the same input order.
         /// </summary>
         /// <param name="iterShape">The iteration shape (the inputs, out= and where= joined), in C order.</param>
         /// <param name="first">The first input's shape.</param>
         /// <param name="second">The second input's shape, or null for a unary ufunc.</param>
         /// <param name="where">The mask, or null.</param>
-        /// <returns>The fresh result's shape: NumPy's layout under a mask, else <paramref name="iterShape"/>.</returns>
+        /// <param name="preserveInputOrder">Whether the unmasked path also allocates in the inputs' K order.</param>
+        /// <returns>The fresh result's shape in iteration order.</returns>
         /// <remarks>
         ///     Only the layout changes, never a value: the kernels walk the result through its strides like any operand.
         ///     A result of fewer than two axes has one layout, so it skips the vote (and its allocation of a strides
         ///     array).
         /// </remarks>
-        private static Shape WhereResultShape(Shape iterShape, Shape first, Shape? second, NDArray? where)
+        private static Shape WhereResultShape(Shape iterShape, Shape first, Shape? second, NDArray? where,
+            bool preserveInputOrder = false)
         {
-            if (where is null || iterShape.NDim < 2)
+            if (iterShape.NDim < 2)
                 return iterShape;
+            if (where is null)
+            {
+                if (!preserveInputOrder || (IsKOrderCVoter(first) && (second is null || IsKOrderCVoter(second.Value))))
+                    return iterShape;
+                long[] dimensions = (long[])iterShape.dimensions.Clone();
+                return second is { } other
+                    ? Shape.NpyIterOutputShape(dimensions, new[] { first, other })
+                    : Shape.NpyIterOutputShape(dimensions, new ReadOnlySpan<Shape>(in first));
+            }
             // The vote adopts the dims array it is given; a clone keeps it apart from the iteration shape's, which may
             // be an operand's own.
             var dims = (long[])iterShape.dimensions.Clone();
@@ -595,7 +615,7 @@ namespace NumSharp.Backends
         private unsafe NDArray ExecuteBinaryUfuncInto(
             NDArray lhs, NDArray rhs, BinaryOp op,
             NPTypeCode lhsType, NPTypeCode rhsType, NPTypeCode resultType,
-            NDArray? @out, NDArray? where)
+            NDArray? @out, NDArray? where, bool hasComplex64 = false, bool integerPowerError = false)
         {
             // A read-only out is rejected FIRST — NumPy reports "output array is read-only"
             // ahead of any where/cast/shape error (probed 2.4.2: the message wins even when the
@@ -611,9 +631,10 @@ namespace NumSharp.Backends
             // A text out= (no input is text — the string guard answered those): the numeric loop's results formatted into it.
             if (@out is not null && @out.typecode == NPTypeCode.String)
                 return IntoTextOut(name, resultType, BroadcastUfuncInputs(lhs, rhs, @out, where).LeftShape, new[] { lhs, rhs },
-                    @out, where, w => ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, null, w));
+                    @out, where, w => ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, null, w,
+                        hasComplex64, integerPowerError));
             if (@out is not null)
-                ValidateOutCast(resultType, @out.typecode, name);
+                ValidateOutCast(resultType, @out.typecode, name, outDescriptor: @out.dtype);
 
             NDArray target;
             if (@out is not null && where is null && SameDims(lhs.Shape, rhs.Shape) && SameDims(lhs.Shape, @out.Shape))
@@ -636,11 +657,35 @@ namespace NumSharp.Backends
                 // (it warns; values are unobservable). fillZeros:false matches.
                 // The fresh result takes NumPy's ufunc output layout: the inputs and the mask vote
                 // (NpyIter's allocation; two F inputs under an F mask stay F, one C operand makes it C).
-                target = @out ?? NewArray(resultType, WhereResultShape(iterShape.Clean(), lhs.Shape, rhs.Shape, where), false);
+                target = @out ?? NewArray(resultType, hasComplex64 && where is null
+                    ? Shape.UfuncOutputShape((long[])iterShape.dimensions.Clone(), new[] { lhs.Shape, rhs.Shape },
+                        TrivialLoopLaysOut(lhs, rhs, lhsType != resultType, rhsType != resultType, out _))
+                    : WhereResultShape(iterShape.Clean(), lhs.Shape, rhs.Shape, where, preserveInputOrder: true), false);
             }
 
             if (target.size == 0)
                 return target;
+
+            if (integerPowerError)
+            {
+                try
+                {
+                    RunIntegerPowerUntilError(lhs, rhs, target, resultType, where);
+                    return target;
+                }
+                catch
+                {
+                    if (@out is null)
+                        target.Dispose();
+                    throw;
+                }
+            }
+
+            if (hasComplex64)
+            {
+                RunComplexBinary(lhs, rhs, target, op, resultType, where);
+                return target;
+            }
 
             // Kernel bodies — exactly the Tier-3B route's (shared cache).
             bool sameDtype = lhsType == rhsType && lhsType == resultType;
@@ -703,7 +748,7 @@ namespace NumSharp.Backends
                     ? new[] { lhsType, rhsType, resultType }
                     : null;
 
-                using var iter = NDIterRef.MultiNew(
+                using NDIterRef iter = NDIterRef.UfuncNew(
                     3, new[] { lhs, rhs, target },
                     globalFlags, NPY_ORDER.NPY_CORDER, casting,
                     s_ufuncBinaryOutFlags,
@@ -725,7 +770,7 @@ namespace NumSharp.Backends
                     ? new[] { lhsType, rhsType, resultType, NPTypeCode.Empty }
                     : null;
 
-                using var iter = NDIterRef.MultiNew(
+                using NDIterRef iter = NDIterRef.UfuncNew(
                     4, new[] { lhs, rhs, target, where },
                     globalFlags, NPY_ORDER.NPY_CORDER, casting,
                     s_ufuncBinaryOutMaskedFlags,
@@ -794,7 +839,7 @@ namespace NumSharp.Backends
                 return IntoTextOut(name, NPTypeCode.Boolean, BroadcastUfuncInputs(lhs, rhs, @out, where).LeftShape,
                     new[] { lhs, rhs }, @out, where, w => ExecuteComparisonUfuncInto(lhs, rhs, op, lhsType, rhsType, null, w));
             if (@out is not null)
-                ValidateOutCast(NPTypeCode.Boolean, @out.typecode, name);
+                ValidateOutCast(NPTypeCode.Boolean, @out.typecode, name, outDescriptor: @out.dtype);
 
             NDArray target;
             if (@out is not null && where is null && SameDims(lhs.Shape, rhs.Shape) && SameDims(lhs.Shape, @out.Shape))
@@ -811,7 +856,8 @@ namespace NumSharp.Backends
 
                 // 'where' without 'out': unmasked slots stay uninitialized
                 // (NumPy warns; values are unobservable garbage). The layout is NumPy's (see the binary route).
-                target = @out ?? NewArray(NPTypeCode.Boolean, WhereResultShape(iterShape.Clean(), lhs.Shape, rhs.Shape, where), false);
+                target = @out ?? NewArray(NPTypeCode.Boolean,
+                    WhereResultShape(iterShape.Clean(), lhs.Shape, rhs.Shape, where, preserveInputOrder: true), false);
             }
 
             if (target.size == 0)
@@ -869,7 +915,7 @@ namespace NumSharp.Backends
                     ? new[] { lhsType, rhsType, NPTypeCode.Boolean }
                     : null;
 
-                using var iter = NDIterRef.MultiNew(
+                using NDIterRef iter = NDIterRef.UfuncNew(
                     3, new[] { lhs, rhs, target },
                     globalFlags, NPY_ORDER.NPY_CORDER, casting,
                     s_ufuncBinaryOutFlags,
@@ -906,7 +952,7 @@ namespace NumSharp.Backends
                     ? new[] { lhsType, rhsType, NPTypeCode.Boolean, NPTypeCode.Empty }
                     : null;
 
-                using var iter = NDIterRef.MultiNew(
+                using NDIterRef iter = NDIterRef.UfuncNew(
                     4, new[] { lhs, rhs, target, where },
                     globalFlags, NPY_ORDER.NPY_CORDER, casting,
                     s_ufuncBinaryOutMaskedFlags,
@@ -967,7 +1013,7 @@ namespace NumSharp.Backends
                 return IntoTextOut(name, outputType, nd.Shape, new[] { nd }, @out, where,
                     w => ExecuteUnaryUfuncInto(nd, op, inputType, outputType, null, w));
             if (@out is not null)
-                ValidateOutCast(outputType, @out.typecode, name);
+                ValidateOutCast(outputType, @out.typecode, name, outDescriptor: @out.dtype);
 
             NDArray target;
             if (@out is not null && where is null && SameDims(nd.Shape, @out.Shape))
@@ -981,7 +1027,8 @@ namespace NumSharp.Backends
                     nd.Shape.Clean(), new[] { nd }, @out, where);
 
                 // A fresh result under where= takes NumPy's layout (see the binary route).
-                target = @out ?? NewArray(outputType, WhereResultShape(iterShape.Clean(), nd.Shape, null, where), false);
+                target = @out ?? NewArray(outputType,
+                    WhereResultShape(iterShape.Clean(), nd.Shape, null, where, preserveInputOrder: true), false);
             }
 
             if (target.size == 0)
@@ -1001,6 +1048,7 @@ namespace NumSharp.Backends
                 // A linear bool store must follow the input order and never overwrite
                 // unread input bytes (out may be a byte view of the input).
                 if (target.typecode == NPTypeCode.Boolean && nd.size == target.size
+                    && !nd.Storage.UsesByteStrides && !target.Storage.UsesByteStrides
                     && ((nd.Shape.IsContiguous && target.Shape.IsContiguous)
                         || (nd.Shape.IsFContiguous && target.Shape.IsFContiguous))
                     && DirectILKernelGenerator.Enabled
@@ -1087,7 +1135,7 @@ namespace NumSharp.Backends
 
             if (where is null)
             {
-                using var iter = NDIterRef.MultiNew(
+                using NDIterRef iter = NDIterRef.UfuncNew(
                     2, new[] { nd, target },
                     globalFlags, NPY_ORDER.NPY_CORDER, casting,
                     s_ufuncUnaryOutFlags,
@@ -1097,7 +1145,7 @@ namespace NumSharp.Backends
             }
             else
             {
-                using var iter = NDIterRef.MultiNew(
+                using NDIterRef iter = NDIterRef.UfuncNew(
                     3, new[] { nd, target, where },
                     globalFlags, NPY_ORDER.NPY_CORDER, casting,
                     s_ufuncUnaryOutMaskedFlags,

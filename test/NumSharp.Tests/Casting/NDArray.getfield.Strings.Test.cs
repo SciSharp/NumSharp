@@ -86,21 +86,28 @@ namespace NumSharp.Tests.Casting
         }
 
         /// <summary>
-        ///     Pins the views NumSharp cannot lay out: a byte stride that is not a whole number of field items (NumPy keeps
-        ///     byte strides: <c>S3 → S2</c>, <c>S3 → int16</c>), and an unsized field (NumPy builds a zero-width <c>S0</c>
-        ///     view). Each used to be silently wrong or a bare "type code" error; it is now a clear refusal.
+        ///     NumPy 2.5.4 keeps the three-byte stride when viewing a narrower string or integer field.
         /// </summary>
         [TestMethod]
-        [Misaligned]
-        public void GetField_UnrepresentableViews_AreRefused()
+        public void GetField_PackedStringAndNumericViewsKeepTheirByteStrides()
         {
-            Action splitS2 = () => S3().getfield(np.dtype("S2"), 1);
-            splitS2.Should().Throw<NotSupportedException>().WithMessage("*byte stride 3*");
-            Action splitInt16 = () => S3().getfield(np.int16, 0);
-            splitInt16.Should().Throw<NotSupportedException>().WithMessage("*byte stride 3*");
-            Action generic = () => S3().getfield<short>(0);
-            generic.Should().Throw<NotSupportedException>().WithMessage("*byte stride 3*");
-            Action unsized = () => S3().getfield(np.dtype("S"), 0);
+            using NDArray source = S3();
+            using NDArray text = source.getfield(np.dtype("S2"), 1);
+            using NumSharp.Generic.NDArray<short> numeric = source.getfield<short>();
+            text.strides.Should().Equal(3L);
+            numeric.strides.Should().Equal(3L);
+            text.ToString(true).Should().Be("array([b'bc', b'ef'], dtype='|S2')");
+            numeric.ToArray<short>().Should().Equal((short)25185, (short)25956);
+            source.setfield(new byte[] { (byte)'Y', (byte)'Z' }, np.dtype("S2"), 1);
+            source.ToString(true).Should().Be("array([b'aYZ', b'dYZ'], dtype='|S3')");
+        }
+
+        [TestMethod]
+        [Misaligned]
+        public void GetField_ZeroWidthStringField_IsRefused()
+        {
+            using NDArray source = S3();
+            Action unsized = () => source.getfield(np.dtype("S"), 0);
             unsized.Should().Throw<NotSupportedException>().WithMessage("*zero-width*");
         }
 

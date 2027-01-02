@@ -90,7 +90,14 @@ namespace NumSharp.Backends
 
             // An operand without elements leaves the loop none (or does not broadcast, which the ufunc route reports).
             if (loopIsInteger && lhs.size != 0 && IsSignedInteger(rhs.GetTypeCode) && ContainsNegative(rhs, where))
-                throw new ValueError("Integers to negative integer powers are not allowed.");
+            {
+                if (@out is null)
+                    throw new ValueError("Integers to negative integer powers are not allowed.");
+                if (typeCode.HasValue && typeCode.Value != ResolvePowerResultType(lhs, rhs))
+                    ValidateBinaryInputCasts(lhs.typecode, rhs.typecode, promotedLoop, "power");
+                return ExecuteBinaryUfuncInto(lhs, rhs, BinaryOp.Power, lhs.typecode, rhs.typecode,
+                    promotedLoop, @out, where, integerPowerError: true);
+            }
 
             // The float32 / float64 loops branch on the exponent's STEP inside NumPy's inner-loop call, on every
             // route: NumPy's own decision is replayed there (Default.Power.StrideZero.cs).
@@ -132,9 +139,9 @@ namespace NumSharp.Backends
             //     lhs's shape (a (1,1) exponent would make a (3,) base a (1,3) result), AND
             //   - the trivially-substituted op produces the same result dtype the
             //     general Power path would.
-            // float16 and complex128 never take them: NumPy's HALF_power is powf on every element (a signalling NaN
+            // float16 and complex never take them: NumPy's HALF_power is powf on every element (a signalling NaN
             // ** 1 is quieted, ** 0 is NaN), and every complex power goes through npy_cpow.
-            if (rhs.size == 1 && rhs.ndim <= lhs.ndim && loop != NPTypeCode.Half && loop != NPTypeCode.Complex)
+            if (rhs.size == 1 && rhs.ndim <= lhs.ndim && loop is not (NPTypeCode.Half or NPTypeCode.Complex64 or NPTypeCode.Complex))
             {
                 var fast = TryScalarExponentFastPath(lhs, rhs);
                 if (fast is not null)

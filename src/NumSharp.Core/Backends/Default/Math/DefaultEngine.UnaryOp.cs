@@ -122,9 +122,9 @@ namespace NumSharp.Backends
             // final loop dtype; out only constrains the write-back cast.
             // NumPy disables the trivial loop for masked/provided-out execution
             // (ufunc_object.c:2213) — same here, straight to the iterator.
-            if (@out is not null || where is not null)
+            if (@out is not null || where is not null || nd.Storage.UsesByteStrides)
             {
-                var delivered = ExecuteUnaryUfuncInto(nd, op, inputType, outputType, @out, where);
+                NDArray delivered = ExecuteUnaryUfuncInto(nd, op, inputType, outputType, @out, where);
                 return @out is null ? delivered.PyArray_Return() : delivered;
             }
 
@@ -1092,6 +1092,7 @@ namespace NumSharp.Backends
                 NPTypeCode.Single => InvokeUnaryScalar(func, nd.GetSingle(Array.Empty<long>()), outputType),
                 NPTypeCode.Double => InvokeUnaryScalar(func, nd.GetDouble(Array.Empty<long>()), outputType),
                 NPTypeCode.Decimal => InvokeUnaryScalar(func, nd.GetDecimal(Array.Empty<long>()), outputType),
+                NPTypeCode.Complex64 => InvokeUnaryScalar(func, nd.GetAtIndex<Complex64>(0), outputType),
                 NPTypeCode.Complex => InvokeUnaryScalar(func, nd.GetComplex(Array.Empty<long>()), outputType),
                 _ => throw new NotSupportedException($"Input type {inputType} not supported")
             };
@@ -1120,6 +1121,7 @@ namespace NumSharp.Backends
                 NPTypeCode.Single => NewScalar(((Func<TInput, float>)func)(input)),
                 NPTypeCode.Double => NewScalar(((Func<TInput, double>)func)(input)),
                 NPTypeCode.Decimal => NewScalar(((Func<TInput, decimal>)func)(input)),
+                NPTypeCode.Complex64 => NewScalar(((Func<TInput, Complex64>)func)(input)),
                 NPTypeCode.Complex => NewScalar(((Func<TInput, System.Numerics.Complex>)func)(input)),
                 _ => throw new NotSupportedException($"Output type {outputType} not supported")
             };

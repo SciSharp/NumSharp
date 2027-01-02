@@ -5,6 +5,7 @@ using NumSharp.Backends;
 using NumSharp.Backends.Strings;
 using NumSharp.Backends.Unmanaged;
 using NumSharp.Backends.Unmanaged.Pooling;
+using NumSharp.Utilities;
 
 namespace NumSharp.IO
 {
@@ -24,7 +25,7 @@ namespace NumSharp.IO
         ///     A sink owns pooled staging memory; <see cref="Dispose"/> returns it, so the caller disposes the sink whether the
         ///     read succeeds or raises. The result <see cref="Finish"/> returns does not depend on the sink afterwards.
         /// </remarks>
-        private abstract class LoadTxtSink : IDisposable
+        internal abstract class LoadTxtSink : IDisposable
         {
             /// <summary>The dtype's <c>str()</c> as NumPy's conversion error names it (<c>%S</c> of the descriptor):
             ///     <c>float64</c>, <c>&lt;U5</c>, <c>|S2</c>, <c>StringDType(na_object=None)</c>, or <c>object</c> for an unsized
@@ -280,7 +281,7 @@ namespace NumSharp.IO
         ///     <c>LoadTxtReader.Conversions.cs</c>), each element written in the dtype's own bytes; a converter's value is stored by
         ///     <c>PyArray_Pack</c>, the class's <see cref="DTypeMeta.setitem"/> (NumPy's <c>npy_to_generic_with_converter</c>).
         /// </summary>
-        private sealed unsafe class LoadTxtNumericSink : LoadTxtSink
+        internal sealed unsafe class LoadTxtNumericSink : LoadTxtSink
         {
             private readonly DType _descr;
             // The descriptor the elements are written in: the requested one, or its native twin for a non-native request
@@ -334,6 +335,14 @@ namespace NumSharp.IO
                     LeavePresized(ref _presized, ref _buffer, ref _capacity, _used, needed);
                 else
                     Grow(ref _buffer, ref _capacity, _used, needed);
+            }
+
+            internal void AppendNative<T>(T value) where T : unmanaged
+            {
+                System.Diagnostics.Debug.Assert(InfoOf<T>.NPTypeCode == _tc);
+                EnsureRoom(_itemSize);
+                Unsafe.WriteUnaligned(_buffer + _used, value);
+                _used += _itemSize;
             }
 
             /// <inheritdoc/>

@@ -43,7 +43,7 @@ namespace NumSharp.Tests.Fuzz
     ///          simd_cmul), and power by an INTEGER exponent (ComplexPowNumPy ports npy_cpow's
     ///          integer branch). Every other complex-binary op is gated bit-exact.
     /// </summary>
-    public static class MisalignedRegistry
+    public static partial class MisalignedRegistry
     {
         private static readonly System.Collections.Generic.HashSet<string> ReduceOps = new()
         {
@@ -82,17 +82,6 @@ namespace NumSharp.Tests.Fuzz
         private static readonly System.Collections.Generic.HashSet<string> ProductOps = new()
         {
             "inner", "vdot", "vecdot", "matvec", "vecmat", "tensordot"
-        };
-
-        /// <summary>
-        ///     The np.fft transform ops (NOT the helpers: fftfreq/rfftfreq are always float64 and
-        ///     fftshift/ifftshift preserve the input dtype, so neither ever diverges). Only these
-        ///     carry the float32/float16 -> complex128/float64 promotion divergence (F1 below).
-        /// </summary>
-        private static readonly System.Collections.Generic.HashSet<string> FftTransformOps = new()
-        {
-            "fft", "ifft", "rfft", "irfft", "hfft", "ihfft",
-            "fft2", "ifft2", "fftn", "ifftn", "rfft2", "irfft2", "rfftn", "irfftn"
         };
 
         /// <summary>
@@ -474,6 +463,8 @@ namespace NumSharp.Tests.Fuzz
             // included (every case carries valueclass "surface"). Its op keys are API names other tiers also use
             // (histogram, linalg.trace, ...), so a blanket branch keyed on the op name would otherwise excuse them here;
             // the cells NumSharp gets wrong are carved by the generator (_gap_of) and replayed under [OpenBugs].
+            if (c.Layout?.StartsWith("surface:unary_at:", StringComparison.Ordinal) == true)
+                return ClassifyIndexedComplexTrig(c, kind, expected, actual, tc, diffs);
             if (c.Valueclass == "surface")
                 return null;
             // ma_surface.jsonl (gen_ma_surface_oracle.py: the numpy.ma functions the inventory listed as available but
@@ -619,26 +610,6 @@ namespace NumSharp.Tests.Fuzz
             // power-of-two rescale (NDHypotMath), bit-exact with np.hypot on every probed pair, so a float64 hypot
             // divergence is a regression and must turn red (it was excused <= 1 ULP while the kernel was the
             // correctly rounded Borges FMA). float32 / float16 were bit-exact before and stay so.
-
-            // (F1) np.fft over a float32/float16 input. NumSharp has ONE complex type (complex128) and
-            //      no complex64, so it returns complex128 (fft/rfft/ihfft/the N-D forms) or float64
-            //      (irfft/hfft) where NumPy 2.x returns complex64 / float32 / float16. A dtype-ONLY
-            //      divergence: the VALUES are BIT-IDENTICAL to NumPy 2.4.2 (NumSharp reproduces NumPy's
-            //      exact per-loop precision — double+round OR the single-precision engine, see
-            //      FFT_PARITY.md §7). CompareArray no longer merely excuses these: it UP-CASTS NumPy's
-            //      complex64/float32/float16 bytes and bit-compares (IsFftFloatCell / FftFloatValuesMatch),
-            //      so a compute divergence would fail even though the dtype mismatch is excused here. Two
-            //      shapes reach this branch: the mappable one (float32/float16 expected from irfft/hfft)
-            //      and the UNNAMEABLE complex64 (fft/rfft/ihfft/...), both routed as a Dtype divergence.
-            //      float64/complex128/int/bool inputs are CONTRACTUAL (bit-exact) and are NOT touched
-            //      here; the helpers never diverge (see FftTransformOps). A real complex64 dtype (#569)
-            //      would flip the dtype cell automatically, values unchanged.
-            if (kind == DivergenceKind.Dtype && FftTransformOps.Contains(c.Op)
-                && c.Operands.Length >= 1
-                && (c.Operands[0].Dtype == "float32" || c.Operands[0].Dtype == "float16"))
-                return "np.fft(float32/float16): NumPy returns complex64/float32/float16; NumSharp has no "
-                     + "complex64 and returns complex128/float64 — VALUES bit-exact (harness-verified), "
-                     + "dtype-only divergence pending #569 [documented]";
 
             // ----------------------------------------------------------------------------------
             // W1 dtype-expansion divergences — real NumSharp bugs surfaced by widening the corpus

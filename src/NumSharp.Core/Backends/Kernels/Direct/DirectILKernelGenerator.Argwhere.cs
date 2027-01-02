@@ -188,6 +188,7 @@ namespace NumSharp.Backends.Kernels
             if (t == typeof(int) || t == typeof(uint) || t == typeof(float)) return 4;
             if (t == typeof(long) || t == typeof(ulong) || t == typeof(double)) return 8;
             if (t == typeof(decimal)) return 16;
+            if (t == typeof(Complex64)) return 8;
             if (t == typeof(System.Numerics.Complex)) return 16;
             throw new NotSupportedException($"Argwhere: unsupported element type {t.Name}");
         }
@@ -454,6 +455,7 @@ namespace NumSharp.Backends.Kernels
             }
             if (elementType == typeof(Half) ||
                 elementType == typeof(decimal) ||
+                elementType == typeof(Complex64) ||
                 elementType == typeof(System.Numerics.Complex))
             {
                 // Ldobj loads the value; op_Inequality returns bool — branch on the

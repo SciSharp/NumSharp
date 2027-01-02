@@ -259,9 +259,7 @@ namespace NumSharp.Tests.DTypes
         /// </summary>
         private static readonly Dictionary<string, string> AbsentClasses = new(StringComparer.Ordinal)
         {
-            ["Complex64DType"] = "NumSharp has one complex width (complex128)",
             ["ObjectDType"] = "no object storage",
-            ["VoidDType"] = "no void / structured storage",
             ["register_dlpack_dtype"] = "a function (NumPy 2.5) that registers a user dtype's DLPack type code; NumSharp has no DLPack exchange (no np.from_dlpack, no __dlpack__), so there is nothing to register with",
         };
 
@@ -641,8 +639,6 @@ namespace NumSharp.Tests.DTypes
                 foreach (var attr in rec.GetProperty("attrs").EnumerateObject())
                 {
                     string expected = attr.Value.ValueKind == JsonValueKind.Null ? null : attr.Value.GetString();
-                    if (attr.Name == "type" && d.type == null && (expected == "datetime64" || expected == "timedelta64"))
-                        continue; // No CLR scalar type for datetime64 / timedelta64 before Stage C (surface gap SU24).
                     string actual = AttrText(d, attr.Name);
                     if (!string.Equals(actual, expected, StringComparison.Ordinal))
                         problems.Add($"{id}: .{attr.Name} = {Show(actual)}, NumPy {Show(expected)}");
@@ -764,6 +760,16 @@ namespace NumSharp.Tests.DTypes
                 }
 
                 string cls = numpy.GetProperty("cls").GetString();
+                if (cls == "VoidDType" && error != null)
+                {
+                    string expected = numpy.GetProperty("repr").GetString();
+                    // A subarray still needs a representable base dtype.
+                    if (expected.StartsWith("dtype((", StringComparison.Ordinal) &&
+                        (error is TypeError && DTypeRegistry.CLongDoubleSize != 16 && NamesLinuxLongDoubleWidth(error.Message)
+                            || error is NotSupportedException && (expected.Contains("'O'", StringComparison.Ordinal)
+                                || expected.Contains("f16'", StringComparison.Ordinal) || expected.Contains("c32'", StringComparison.Ordinal))))
+                        continue;
+                }
                 if (AbsentClasses.ContainsKey(cls))
                 {
                     // A sub-array of Linux's 16-byte long double ('2f16', '2c32': VoidDType there) replayed on a host whose
@@ -1224,7 +1230,7 @@ namespace NumSharp.Tests.DTypes
             if (cls is LegacyBuiltinDTypeMeta { OwnsScalarType: false } ctype && ctype.singleton != null)
                 return ((NDScalarType)ctype.singleton).__name__;
             if (t == typeof(string)) return cls is VStringDTypeMeta ? "str" : "str_";
-            if (t == typeof(byte[])) return "bytes_";
+            if (t == typeof(byte[])) return cls is VoidDTypeMeta ? "void" : "bytes_";
             if (t == typeof(bool)) return "bool";
             if (t == typeof(sbyte)) return "int8";
             if (t == typeof(byte)) return "uint8";
@@ -1237,7 +1243,10 @@ namespace NumSharp.Tests.DTypes
             if (t == typeof(Half)) return "float16";
             if (t == typeof(float)) return "float32";
             if (t == typeof(double)) return "float64";
+            if (t == typeof(Complex64)) return "complex64";
             if (t == typeof(Complex)) return "complex128";
+            if (t == typeof(DateTime64Value)) return "datetime64";
+            if (t == typeof(TimeDelta64Value)) return "timedelta64";
             return t.Name;
         }
 

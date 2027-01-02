@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Strings;
 using NumSharp.IO; // PyLiteral.Repr: the Python repr a KeyError's str() shows
 
 namespace NumSharp
@@ -79,11 +80,10 @@ namespace NumSharp
     /// </para>
     /// <para>
     ///     <b>Deliberately narrowed to NumSharp's capability</b> (the same narrowing as <see cref="np.dtype(string, bool, bool, System.Collections.Generic.IReadOnlyDictionary{string, object})"/>):
-    ///     only NumSharp's <b>15 element types</b> and the two fixed-width string classes (<c>S</c> bytes, <c>U</c>
-    ///     Unicode — one <see cref="NPTypeCode.String"/> storage lane, see <see cref="StringDTypeMeta"/>) can back an array.
-    ///     Three consequences differ from NumPy and are intentional — (1) <b>complex64</b> (<c>'F'</c>, <c>"c8"</c>,
-    ///     <c>"complex64"</c>) is rejected with <see cref="NotSupportedException"/> (NumSharp has only complex128), as are
-    ///     structured / void / object dtypes; (2) NumSharp additionally accepts a <b>superset</b> of NumPy's
+    ///     NumSharp's 16 primitive element types and its string classes can back an array. The string classes share
+    ///     one <see cref="NPTypeCode.String"/> storage lane.
+    ///     Three consequences differ from NumPy: (1) structured, void and object dtypes raise
+    ///     <see cref="NotSupportedException"/>; (2) NumSharp additionally accepts a <b>superset</b> of NumPy's
     ///     casing — the C# / <see cref="NPTypeCode"/> PascalCase names (<c>"Int32"</c>, <c>"Single"</c>,
     ///     <c>"Boolean"</c>, <c>"SByte"</c>, <c>"Decimal"</c>, <c>"Char"</c>) that NumPy 2.4.2 rejects — as a
     ///     convenience for C# callers; (3) <c>datetime64</c>/<c>timedelta64</c> descriptors exist (parse, format,
@@ -118,7 +118,7 @@ namespace NumSharp
     /// </example>
     /// </remarks>
     /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.dtype.html#numpy.dtype</remarks>
-    public sealed class DType : IEquatable<DType>
+    public sealed partial class DType : IEquatable<DType>
     {
         /// <summary>
         ///     The LEGACY kind map the old promotion engine (<see cref="np._FindCommonType(NPTypeCode[], NPTypeCode[])"/>)
@@ -127,6 +127,7 @@ namespace NumSharp
         /// </summary>
         internal static readonly FrozenDictionary<NPTypeCode, char> _kind_list_map = new Dictionary<NPTypeCode, char>()
         {
+            {NPTypeCode.Complex64, 'c'},
             {NPTypeCode.Complex, 'c'},
             {NPTypeCode.Boolean, '?'},
             {NPTypeCode.SByte, 'i'},
@@ -271,7 +272,8 @@ namespace NumSharp
         /// class, the item size / type character is not one this class can have, or <paramref name="byteorder"/> is not one
         /// of <c>'=' '|' '&lt;' '&gt;'</c>.</exception>
         internal DType(DTypeMeta meta, char byteorder, DatetimeMetaData? datetime, int itemsize, char typeChar,
-            VStringParameters vstring = null, IReadOnlyDictionary<string, object> metadata = null)
+            VStringParameters vstring = null, IReadOnlyDictionary<string, object> metadata = null,
+            StructuredDTypeLayout structured = null, SubarrayDTypeLayout subarray = null)
         {
             Meta = meta ?? throw new ArgumentNullException(nameof(meta));
             if (meta._abstract)
@@ -296,6 +298,12 @@ namespace NumSharp
                 if (typeChar != meta.TypeChar && !charSpelling)
                     throw new ArgumentException($"{meta} descriptors cannot use the type character '{typeChar}'.", nameof(typeChar));
             }
+            else if (meta is VoidDTypeMeta)
+            {
+                if (itemsize < 0 || (structured is not null && structured.ItemSize != itemsize)
+                    || (subarray is { ItemSize: > 0 } && subarray.ItemSize != itemsize) || typeChar != 'V')
+                    throw new ArgumentException("The void dtype item size must agree with its fields.", nameof(itemsize));
+            }
             else if (itemsize != meta.ItemSize || typeChar != meta.TypeChar)
             {
                 throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"{meta} has a fixed layout ({meta.ItemSize} bytes, char '{meta.TypeChar}'); got {itemsize} bytes, char '{typeChar}'."));
@@ -303,6 +311,8 @@ namespace NumSharp
 
             _datetime = datetime;
             _metadata = metadata;
+            RecordLayout = structured;
+            SubarrayLayout = subarray;
             _typeChar = typeChar;
             this.type = meta.type;
             this.typecode = meta.TypeCode;
@@ -425,6 +435,7 @@ namespace NumSharp
                 // because Python's int does not overflow: 'S2147483647' is named 'bytes17179869176'.
                 case 'U': return itemsize == 0 ? "str" : "str" + (long)itemsize * 8;
                 case 'S': return itemsize == 0 ? "bytes" : "bytes" + (long)itemsize * 8;
+                case 'V': return itemsize == 0 ? "void" : "void" + (long)itemsize * 8;
                 case 'u': return "uint" + itemsize * 8;
                 case 'i': return "int" + itemsize * 8;
                 case 'c': return "complex" + itemsize * 8;
@@ -505,7 +516,7 @@ namespace NumSharp
         public NPY_TYPES type_num => (NPY_TYPES)Meta.type_num;
 
         /// <summary>The required alignment (bytes) of this data-type (<c>dtype.alignment</c>).</summary>
-        public int alignment => Meta.Alignment;
+        public int alignment => RecordLayout?.Alignment ?? SubarrayLayout?.BaseType.alignment ?? Meta.Alignment;
 
         /// <summary>The instance parameters of a <c>datetime64</c>/<c>timedelta64</c> descriptor (NumPy's <c>c_metadata</c>); null for every other class.</summary>
         public DatetimeMetaData? DatetimeMetadata => _datetime;
@@ -530,8 +541,14 @@ namespace NumSharp
             }
         }
 
-        /// <summary>The array-interface description (<c>dtype.descr</c>): one unnamed field carrying <see cref="str"/> — <c>[('', '&lt;i4')]</c>.</summary>
-        public IReadOnlyList<(string name, string typestr)> descr => new[] { ("", str) };
+        /// <summary>
+        /// The field names and their typestrings, with unnamed entries for padding. The array-interface form returned
+        /// by <c>np.lib.format.dtype_to_descr</c> also represents nested fields and subarray dimensions.
+        /// </summary>
+        public IReadOnlyList<(string name, string typestr)> descr => RecordLayout?.DescribeFlat() ?? new[] { ("", str) };
+
+        internal StructuredDTypeLayout RecordLayout { get; }
+        internal SubarrayDTypeLayout SubarrayLayout { get; }
 
         /// <summary>
         ///     <c>dtype.isbuiltin</c>: 1 for the canonical instance of a builtin class, 2 for a user-defined class (the
@@ -545,7 +562,7 @@ namespace NumSharp
         ///     <c>dtype.isnative</c> (NumPy's <c>PyArray_ISNBO</c>): true unless the byte order is the host's OPPOSITE order —
         ///     so <c>'='</c>, <c>'|'</c> and an explicit host order (<c>'&lt;'</c> on a little-endian machine) are all native.
         /// </summary>
-        public bool isnative => byteorder != NPY_OPPBYTE;
+        public bool isnative => byteorder != NPY_OPPBYTE && (RecordLayout?.IsNative ?? true);
 
         /// <summary>
         ///     <c>dtype.hasobject</c>: whether items hold references that need clearing — true for <c>StringDType</c> (a cell
@@ -557,7 +574,7 @@ namespace NumSharp
         ///     <c>dtype.flags</c>: the item flags (NumPy's <c>NPY_ITEM_REFCOUNT | NPY_NEEDS_INIT | …</c>) — 107 for
         ///     <c>StringDType</c>, 8 (<c>NPY_NEEDS_INIT</c>) for <c>U</c>, 0 otherwise (<see cref="DTypeMeta.ItemFlags"/>).
         /// </summary>
-        public int flags => Meta.ItemFlags;
+        public int flags => RecordLayout?.Flags ?? SubarrayLayout?.BaseType.flags ?? Meta.ItemFlags;
 
         /// <summary>
         ///     <c>dtype.metadata</c>: the user metadata attached with <c>np.dtype(..., metadata=...)</c>, or null when none
@@ -573,28 +590,27 @@ namespace NumSharp
 
         /// <summary>
         ///     <c>dtype.isalignedstruct</c>: whether a STRUCTURED dtype was built with <c>align=True</c> (C-struct
-        ///     padding). False for every NumSharp descriptor, since none is structured — NumPy answers False for every
-        ///     non-structured dtype too.
+        ///     padding). False for a non-structured dtype.
         /// </summary>
-        public bool isalignedstruct => false;
+        public bool isalignedstruct => RecordLayout?.Aligned ?? false;
 
-        /// <summary><c>dtype.shape</c>: the sub-array shape — always empty (no sub-array dtypes).</summary>
-        public int[] shape => Array.Empty<int>();
+        /// <summary>The dimensions of a subarray descriptor, or an empty array.</summary>
+        public int[] shape => SubarrayLayout?.CopyDimensions() ?? Array.Empty<int>();
 
-        /// <summary><c>dtype.ndim</c>: the sub-array rank — always 0.</summary>
-        public int ndim => 0;
+        /// <summary>The rank of a subarray descriptor.</summary>
+        public int ndim => SubarrayLayout is { } subarray ? subarray.Dimensions.Length : 0;
 
-        /// <summary><c>dtype.base</c>: the base of a sub-array dtype — this descriptor itself.</summary>
-        public DType @base => this;
+        /// <summary>The immediate base descriptor of a subarray, or this descriptor.</summary>
+        public DType @base => SubarrayLayout?.BaseType ?? this;
 
-        /// <summary><c>dtype.subdtype</c>: always null (no sub-array dtypes).</summary>
-        public (DType, int[])? subdtype => null;
+        /// <summary>The base descriptor and dimensions of a subarray, or null.</summary>
+        public (DType, int[])? subdtype => SubarrayLayout is { } subarray ? (subarray.BaseType, subarray.CopyDimensions()) : null;
 
-        /// <summary><c>dtype.fields</c>: always null (no structured dtypes).</summary>
-        public IReadOnlyDictionary<string, (DType, int)> fields => null;
+        /// <summary><c>dtype.fields</c>: the field descriptors and their byte offsets, keyed by name or title.</summary>
+        public IReadOnlyDictionary<string, (DType, int)> fields => RecordLayout?.Fields;
 
-        /// <summary><c>dtype.names</c>: always null (no structured dtypes).</summary>
-        public string[] names => null;
+        /// <summary><c>dtype.names</c>: the field names in declaration order, or null for a non-structured dtype.</summary>
+        public string[] names => RecordLayout?.CopyNames();
 
         // ---- the StringDType parameters (NEP 55) ----
 
@@ -646,28 +662,97 @@ namespace NumSharp
 
         // ---- the Python container protocol NumPy gives a dtype (its fields) ----
 
-        /// <summary>
-        ///     Python's <c>len(dtype)</c>: the number of FIELDS of a structured dtype — 0 for every NumSharp descriptor,
-        ///     which is NumPy's answer for every non-structured dtype too (<c>len(np.dtype('f8')) == 0</c>). It is not the
-        ///     item size; use <see cref="itemsize"/> for that.
-        /// </summary>
-        /// <returns>0.</returns>
-        public int __len__() => 0;
+        /// <summary>The number of declared fields, excluding aliases.</summary>
+        public int __len__() => RecordLayout is null ? 0 : RecordLayout.Ordered.Length;
 
-        /// <summary>
-        ///     Python's <c>dtype[key]</c>: a field lookup on a structured dtype. Every NumSharp descriptor is
-        ///     non-structured, so every key raises NumPy's <c>KeyError</c>, whatever its type (<c>dt[0]</c>,
-        ///     <c>dt['x']</c> and <c>dt[None]</c> all raise the same).
-        /// </summary>
-        /// <param name="key">The field name or index NumPy would look up; never inspected.</param>
-        /// <returns>Never returns.</returns>
-        /// <exception cref="KeyError">
-        ///     Always — NumPy's <c>descr_subscript</c> text, <c>There are no fields in dtype float64.</c> (the dtype as
-        ///     <c>str(dtype)</c> renders it: <c>&gt;f8</c>, <c>datetime64[ns]</c>), quoted as Python's <c>str(KeyError)</c>
-        ///     shows it — the convention <c>np.typename</c>'s <see cref="KeyError"/> follows too.
-        /// </exception>
+        /// <summary>NumPy dtype descriptors are truthy even when they have no fields.</summary>
+        public bool __bool__() => true;
+
+        /// <summary>Builds a repeated dtype, or supplies the size of an unsized flexible dtype.</summary>
+        public DType __mul__(object count)
+        {
+            BigInteger length;
+            if (count is NDMaskedArray masked)
+                length = masked.__index__();
+            else if (!NDArray.TryIntegerIndex(count, out length))
+            {
+                if (count is NDArray array)
+                {
+                    if (!array.IsNumPyScalar)
+                        throw new TypeError("only integer scalar arrays can be converted to a scalar index");
+                    throw new TypeError($"'numpy.{((NDScalarType)array.dtype).__name__}' object cannot be interpreted as an integer");
+                }
+                throw new TypeError($"'{NDPyObject.TypeName(count)}' object cannot be interpreted as an integer");
+            }
+            if (length < (long)nint.MinValue || length > (long)nint.MaxValue)
+            {
+                string name = count switch
+                {
+                    NDMaskedArray => "MaskedArray",
+                    NDMemmap => "memmap",
+                    NDRecArray => "recarray",
+                    NDArray { IsNumPyScalar: true } scalar => $"numpy.{((NDScalarType)scalar.dtype).__name__}",
+                    _ => NDPyObject.TypeName(count),
+                };
+                throw new OverflowError($"cannot fit '{name}' into an index-sized integer");
+            }
+            return Repeat((long)length);
+        }
+
+        /// <summary>Builds a repeated dtype from a count on the left.</summary>
+        public DType __rmul__(object count) => __mul__(count);
+
+        /// <summary>Builds a repeated dtype from an integer count.</summary>
+        public static DType operator *(DType dtype, long count)
+        {
+            ArgumentNullException.ThrowIfNull(dtype);
+            if (count < (long)nint.MinValue || count > (long)nint.MaxValue)
+                throw new OverflowError("cannot fit 'int' into an index-sized integer");
+            return dtype.Repeat(count);
+        }
+
+        /// <summary>Builds a repeated dtype from an integer count on the left.</summary>
+        public static DType operator *(long count, DType dtype) => dtype * count;
+
+        private DType Repeat(long count)
+        {
+            if (count < 0)
+                throw new ValueError(string.Create(CultureInfo.InvariantCulture, $"Array length must be >= 0, not {count}"));
+            if (itemsize == 0 && RecordLayout is null)
+                return WithFlexibleSize(count);
+            return DTypeRegistry.Void.Subarray(this, [count]);
+        }
+
+        internal DType WithFlexibleSize(long count)
+        {
+            int width = Meta is StringDTypeMeta text ? text.UnitSize : 1;
+            if (count < 0 || count > int.MaxValue / width)
+                throw new ValueError("invalid itemsize in generic type tuple");
+            return new DType(Meta, byteorder, null, (int)count * width, Meta.TypeChar,
+                metadata: metadata, subarray: SubarrayLayout);
+        }
+
+        /// <summary>Find a field by name or ordinal, or select several fields with their offsets preserved.</summary>
         public DType __getitem__(object key)
-            => throw new KeyError(PyLiteral.Repr($"There are no fields in dtype {ToString()}."));
+        {
+            if (RecordLayout is null)
+                throw new KeyError(PyLiteral.Repr($"There are no fields in dtype {ToString()}."));
+            if (key is string name)
+            {
+                if (RecordLayout.Fields.TryGetValue(name, out (DType dtype, int offset) field))
+                    return field.dtype;
+                throw new KeyError(PyLiteral.Repr($"Field named '{name}' not found."));
+            }
+            if (key is IReadOnlyList<string> selection)
+                return DTypeRegistry.Void.Descr(RecordLayout.Select(selection));
+            if (key is not (sbyte or byte or short or ushort or int or uint or long or ulong))
+                throw new TypeError("Field key must be an integer field offset, single field name, or list of field names.");
+            long index = key is ulong unsigned ? unchecked((long)unsigned) : Convert.ToInt64(key, CultureInfo.InvariantCulture);
+            long adjusted = index < 0 ? RecordLayout.Ordered.Length + index : index;
+            if ((ulong)adjusted >= (uint)RecordLayout.Ordered.Length || key is ulong tooLarge && tooLarge > long.MaxValue)
+                throw new IndexError(string.Create(CultureInfo.InvariantCulture, $"Field index {key} out of range."));
+            return RecordLayout.Ordered[(int)adjusted].DType;
+        }
 
         // ---- factories (public ctors are copies; these return the canonical instance) ----
 
@@ -716,19 +801,18 @@ namespace NumSharp
         ///     <see cref="NPY_TYPES.NPY_LONG"/>'s <c>int64</c>, so the returned descriptor's <see cref="num"/> is always the
         ///     number asked for. <see cref="NPY_TYPES.NPY_LONGDOUBLE"/> / <see cref="NPY_TYPES.NPY_CLONGDOUBLE"/> are NumSharp's
         ///     8 / 16-byte <c>longdouble</c> / <c>clongdouble</c>. Numbers with NO NumSharp class
-        ///     (<see cref="NPY_TYPES.NPY_CFLOAT"/> complex64, <see cref="NPY_TYPES.NPY_OBJECT"/>, <see cref="NPY_TYPES.NPY_VOID"/>,
+        ///     (<see cref="NPY_TYPES.NPY_OBJECT"/>, <see cref="NPY_TYPES.NPY_VOID"/>,
         ///     the sentinels) are rejected, matching how the parser refuses a dtype NumSharp cannot represent.
         /// </summary>
         /// <param name="type_num">A NumPy type number.</param>
         /// <returns>The class's canonical instance (for the datetime pair, the generic-unit descriptor).</returns>
-        /// <exception cref="NotSupportedException">NumSharp has no class of this number (complex64, object, void, or a sentinel).</exception>
+        /// <exception cref="NotSupportedException">NumSharp has no class of this number (object, void, or a sentinel).</exception>
         public static DType From(NPY_TYPES type_num)
         {
             var meta = DTypeRegistry.FromTypeNum((int)type_num);
             if (meta == null)
                 throw new NotSupportedException(
-                    string.Create(CultureInfo.InvariantCulture, $"NumPy type number {(int)type_num} (NPY_TYPES.{type_num}) has no NumSharp dtype class: ") +
-                    "NumSharp has no complex64/object/void types, a single complex width, and no void storage.");
+                    string.Create(CultureInfo.InvariantCulture, $"NumPy type number {(int)type_num} (NPY_TYPES.{type_num}) has no NumSharp dtype class."));
             return meta.singleton;
         }
 
@@ -780,6 +864,8 @@ namespace NumSharp
         public static DType Double => DTypeRegistry.Double.singleton;
         /// <summary>The <see cref="System.Decimal"/> descriptor.</summary>
         public static DType Decimal => DTypeRegistry.Decimal.singleton;
+        /// <summary>The <see cref="NumSharp.Complex64"/> descriptor.</summary>
+        public static DType Complex64 => DTypeRegistry.Complex64.singleton;
         /// <summary>The <see cref="System.Numerics.Complex"/> (complex128) descriptor.</summary>
         public static DType Complex => DTypeRegistry.Complex128.singleton;
 
@@ -813,8 +899,8 @@ namespace NumSharp
         ///     A NumPy type number (<see cref="NPY_TYPES"/>) converts to its canonical descriptor — the fifth dtype
         ///     spelling, so <c>np.zeros(3, NPY_TYPES.NPY_DOUBLE)</c> binds the one <c>DType</c> overload like the others.
         ///     Delegates to <see cref="From(NPY_TYPES)"/>, so a number with no NumSharp class on this platform
-        ///     (e.g. <see cref="NPY_TYPES.NPY_CFLOAT"/>) throws <see cref="NotSupportedException"/> — the same
-        ///     throw-on-invalid the string conversion has (a bad <c>"complex64"</c> string). Unlike the reference-type
+        ///     (e.g. <see cref="NPY_TYPES.NPY_VOID"/>) throws <see cref="NotSupportedException"/> — the same
+        ///     throw-on-invalid the string conversion has. Unlike the reference-type
         ///     spellings there is no <see langword="null"/> case: <see cref="NPY_TYPES"/> is a value type, which is also
         ///     why it cannot meet the <c>null</c>-literal binding hazard that the <c>==(DType, string)</c> operators answer
         ///     by reading a null string as the null descriptor. The reverse direction is the <see cref="type_num"/> property (not an operator, to keep
@@ -895,8 +981,13 @@ namespace NumSharp
             var mine = Meta;
             var theirs = other.Meta;
             if (ReferenceEquals(mine, theirs))
+            {
+                if (mine is VoidDTypeMeta)
+                    return StructuredDTypeLayout.AreEqual(RecordLayout, other.RecordLayout)
+                        && SubarrayDTypeLayout.AreEqual(SubarrayLayout, other.SubarrayLayout);
                 return CanonicalByteOrder == other.CanonicalByteOrder && Nullable.Equals(_datetime, other._datetime)
                        && VStringParameters.AreEqual(_vstring, other._vstring);
+            }
             return mine is LegacyBuiltinDTypeMeta a && theirs is LegacyBuiltinDTypeMeta b && a.IsEquivalentNumeric(b)
                    && CanonicalByteOrder == other.CanonicalByteOrder;
         }
@@ -982,6 +1073,7 @@ namespace NumSharp
         /// </remarks>
         public override int GetHashCode()
             => _vstring != null ? HashCode.Combine(Meta.type_num, _vstring.Hash())
+                : Meta is VoidDTypeMeta ? HashCode.Combine(Meta.type_num, itemsize, RecordLayout?.Hash(), SubarrayLayout?.Hash())
                 : Meta is StringDTypeMeta ? HashCode.Combine(Meta.type_num, CanonicalByteOrder, itemsize)
                 : Meta is LegacyBuiltinDTypeMeta { IsNumPyNumeric: true } ? HashCode.Combine(kind, itemsize, CanonicalByteOrder)
                 : HashCode.Combine(Meta.type_num, CanonicalByteOrder);
@@ -1072,7 +1164,8 @@ namespace NumSharp
         /// </summary>
         /// <returns>The <c>str()</c> text.</returns>
         public override string ToString()
-            => _vstring != null ? _vstring.Repr() : (!isnative || kind == 'U' || kind == 'S' || kind == 'V') ? str : name;
+            => SubarrayLayout is { } subarray ? PyLiteral.Repr(subarray.Construction())
+                : RecordLayout?.Format(repr: false) ?? (_vstring != null ? _vstring.Repr() : (!isnative || kind == 'U' || kind == 'S' || kind == 'V') ? str : name);
 
         /// <summary>
         ///     <paramref name="repr"/> false: <c>str(dtype)</c>. <paramref name="repr"/> true: NumPy's <c>repr(dtype)</c> —
@@ -1096,6 +1189,12 @@ namespace NumSharp
         /// <returns>The quoted (or, for a user class, bare) construction string.</returns>
         private string ConstructionRepr()
         {
+            if (RecordLayout is not null)
+                return RecordLayout.Format(repr: true);
+            if (SubarrayLayout is { } subarray)
+                return PyLiteral.Repr(subarray.Construction());
+            if (kind == 'V')
+                return itemsize == 0 ? "'V'" : "'V" + itemsize.ToString(CultureInfo.InvariantCulture) + "'";
             if (kind == 'b')
                 return "'bool'";
             if (Meta is DatetimeDTypeMeta)
@@ -1127,7 +1226,7 @@ namespace NumSharp
         ///     <c>&gt;U5</c> and <c>np.dtype('c').newbyteorder()</c> still reports <c>char == 'c'</c>; a <c>StringDType</c>
         ///     descriptor keeps its parameters.</returns>
         /// <exception cref="ArgumentException"><paramref name="newByteOrder"/> is not one of <c>'=' '|' '&lt;' '&gt;'</c>.</exception>
-        internal DType WithByteOrder(char newByteOrder) => new DType(Meta, newByteOrder, _datetime, itemsize, _typeChar, _vstring, _metadata);
+        internal DType WithByteOrder(char newByteOrder) => new DType(Meta, newByteOrder, _datetime, itemsize, _typeChar, _vstring, _metadata, RecordLayout, SubarrayLayout);
 
         /// <summary>
         ///     A copy of this descriptor (NumPy's <c>PyArray_DescrNew</c>, what <c>np.dtype(d, copy=True)</c> makes of a
@@ -1135,7 +1234,7 @@ namespace NumSharp
         ///     a fresh object.
         /// </summary>
         /// <returns>A fresh descriptor equal to this one, reporting <c>isbuiltin == 0</c> for a builtin class.</returns>
-        public DType Copy() => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, _metadata);
+        public DType Copy() => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, _metadata, RecordLayout, SubarrayLayout);
 
         /// <summary>
         ///     A copy of this descriptor carrying <paramref name="metadata"/> instead of its own — the step of NumPy's
@@ -1144,7 +1243,7 @@ namespace NumSharp
         /// <param name="metadata">The complete metadata to carry (an immutable dictionary the caller built), or null.</param>
         /// <returns>A fresh descriptor.</returns>
         internal DType WithMetadata(IReadOnlyDictionary<string, object> metadata)
-            => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, metadata);
+            => new DType(Meta, byteorder, _datetime, itemsize, _typeChar, _vstring, metadata, RecordLayout, SubarrayLayout);
 
         /// <summary>
         ///     Return a new dtype with a different byte order — NumPy's <c>dtype.newbyteorder</c>
@@ -1238,6 +1337,12 @@ namespace NumSharp
             // first, so a bad code is still the ValueError of the callers.
             if (!Meta._legacy)
                 throw new TypeError("Cannot use DescrNewByteOrder for this new style DTypes.");
+            if (RecordLayout is not null)
+                return new DType(Meta, NPY_IGNORE, null, itemsize, _typeChar, metadata: _metadata,
+                    structured: RecordLayout.NewByteOrder(newendian));
+            if (SubarrayLayout is { } subarray)
+                return new DType(Meta, NPY_IGNORE, null, itemsize, _typeChar, metadata: _metadata,
+                    subarray: new SubarrayDTypeLayout(subarray.BaseType.NewByteorder(newendian), subarray.Dimensions));
             char endian = byteorder;
             if (endian != NPY_IGNORE)
             {

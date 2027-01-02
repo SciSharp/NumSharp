@@ -45,6 +45,9 @@ namespace NumSharp.Backends.Strings
 {
     internal static unsafe partial class NDTextElements
     {
+        /// <summary>The non-predicate unary text operation <c>str_len</c>.</summary>
+        internal const int StrLenKind = -1;
+
         /// <summary>The predicate <c>isalpha</c> (every unit alphabetic).</summary>
         internal const int IsAlphaKind = 0;
 

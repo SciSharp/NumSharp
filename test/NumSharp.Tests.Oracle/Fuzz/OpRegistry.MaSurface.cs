@@ -48,6 +48,70 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (name)
             {
+                case "add.reduce":
+                case "multiply.accumulate":
+                {
+                    NDAxis? axis = p["axis"].ValueKind switch
+                    {
+                        JsonValueKind.Null => (NDAxis?)null,
+                        JsonValueKind.Array => new NDAxis(p["axis"].EnumerateArray().Select(value => value.GetInt32()).ToArray()),
+                        _ => new NDAxis(p["axis"].GetInt32())
+                    };
+                    object target = p.ContainsKey("plain") ? (object)ops[0]._data : ops[0];
+                    return name == "add.reduce"
+                        ? np.ufunc.ma.add.reduce(target, axis, SurfDType(p, "dtype"))
+                        : np.ufunc.ma.multiply.accumulate(target, axis);
+                }
+                case "bitwise_and.reduce":
+                case "bitwise_and.accumulate":
+                case "bitwise_and.outer":
+                case "bitwise_or.reduce":
+                case "bitwise_or.accumulate":
+                case "bitwise_or.outer":
+                case "bitwise_xor.reduce":
+                case "bitwise_xor.accumulate":
+                case "bitwise_xor.outer":
+                case "subtract.reduce":
+                case "subtract.accumulate":
+                case "subtract.outer":
+                case "hypot.reduce":
+                case "hypot.accumulate":
+                case "hypot.outer":
+                case "arctan2.reduce":
+                case "arctan2.accumulate":
+                case "arctan2.outer":
+                case "equal.accumulate":
+                case "equal.outer":
+                case "not_equal.accumulate":
+                case "not_equal.outer":
+                case "less.accumulate":
+                case "less.outer":
+                case "less_equal.accumulate":
+                case "less_equal.outer":
+                case "greater.accumulate":
+                case "greater.outer":
+                case "greater_equal.accumulate":
+                case "greater_equal.outer":
+                    return ApplyMaskedUfuncExtension(name, p, ops);
+                case "add.accumulate":
+                case "multiply.reduce":
+                case "maximum.reduce":
+                case "minimum.reduce":
+                case "logical_and.reduce":
+                case "logical_or.reduce":
+                case "logical_xor.reduce":
+                case "logical_and.accumulate":
+                case "logical_or.accumulate":
+                case "logical_xor.accumulate":
+                    return ApplyMaskedUfuncUnary(name, p, ops[0]);
+                case "add.outer": return np.ufunc.ma.add.outer(ops[0], ops[1]);
+                case "multiply.outer": return np.ufunc.ma.multiply.outer(ops[0], ops[1]);
+                case "maximum.outer": return np.ufunc.ma.maximum.outer(ops[0], ops[1]);
+                case "minimum.outer": return np.ufunc.ma.minimum.outer(ops[0], ops[1]);
+                case "logical_and.outer": return np.ufunc.ma.logical_and.outer(ops[0], ops[1]);
+                case "logical_or.outer": return np.ufunc.ma.logical_or.outer(ops[0], ops[1]);
+                case "logical_xor.outer": return np.ufunc.ma.logical_xor.outer(ops[0], ops[1]);
+
                 // ---- creation (no operand: NumPy's _convert2ma wrappers) -------------------------------------------
                 case "arange": return MaArange(p);
                 case "zeros":
@@ -162,6 +226,55 @@ namespace NumSharp.Tests.Fuzz
             string name = op.StartsWith("ma.", StringComparison.Ordinal) ? op.Substring(3) : op;
             switch (name)
             {
+                case "sharedmask":
+                {
+                    NDMaskedArray source = ops[0];
+                    NDMaskedArray seeded = np.ma.array(source, copy: p["copy"].GetBoolean());
+                    object result = null;
+                    try
+                    {
+                        string method = p["method"].GetString();
+                        using NDArray index = method == "take" ? np.array(new[] { 0 }) : null;
+                        using NDArray three = method == "comparison" ? NDArray.PythonLiteral(3L) : null;
+                        result = method switch
+                        {
+                            "self" => seeded,
+                            "slice" => seeded["0:1"],
+                            "fancy" => seeded[new int[] { 1, 0 }],
+                            "view" => seeded.view(),
+                            "copy" => seeded.copy(),
+                            "reshape" => seeded.reshape(new Shape(4L)),
+                            "astype" => seeded.astype(np.float64),
+                            "transpose" => seeded.T,
+                            "matrix_transpose" => seeded.mT,
+                            "real" => seeded.real,
+                            "ndmin" => np.ma.array(seeded, ndmin: 3),
+                            "discard" => np.ma.array(seeded, keep_mask: false),
+                            "explicit" => np.ma.array(seeded, mask: false),
+                            "replace" => np.ma.array(seeded, mask: false, keep_mask: false),
+                            "negate" => -seeded,
+                            "comparison" => seeded < three,
+                            "add" => np.ma.add(seeded, seeded),
+                            "reduce" => np.ufunc.ma.add.reduce(seeded),
+                            "atleast" => np.ma.atleast_2d(seeded),
+                            "plain_copy" => np.ma.copy(seeded._data),
+                            "take" => np.ma.take(seeded, index, axis: 0),
+                            "stack" => np.ma.stack(new object[] { seeded, seeded }),
+                            "hsplit" => np.ma.hsplit(seeded, 2),
+                            "masked_all" => np.ma.masked_all(new Shape(2L, 2L)),
+                            "concatenate" => np.ma.concatenate(new object[] { seeded, seeded }),
+                            _ => throw new NotSupportedException("Unknown MaskedArray sharedmask case.")
+                        };
+                        NDMaskedArray masked = result is NDMaskedArray[] split ? split[0] : (NDMaskedArray)result;
+                        return MaRepr(masked.sharedmask);
+                    }
+                    finally
+                    {
+                        HashSet<object> keep = new(ReferenceEqualityComparer.Instance) { source._data, source._mask, source._fill_value };
+                        UndisposedIntermediateTests.DisposeAny((seeded, result), keep);
+                    }
+                }
+
                 case "default_fill_value":
                     // The argument: a DType (dtype param), a Python scalar (value param), else the masked operand — NumPy's
                     // _get_dtype_of reads the dtype of each (the object overload takes the last two).

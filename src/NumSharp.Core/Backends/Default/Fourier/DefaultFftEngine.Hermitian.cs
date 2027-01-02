@@ -37,8 +37,8 @@ namespace NumSharp.Backends
         {
             int nn = n ?? ShapeAt(a, axis);
             string newNorm = SwapDirection(norm);
-            var outp = Rfft(a, nn, axis, newNorm, @out);
-            return outp.TensorEngine.Conjugate(outp, null, @out, null);
+            NDArray spectrum = Rfft(a, nn, axis, newNorm, @out);
+            return spectrum.TensorEngine.Conjugate(spectrum, null, spectrum, null);
         }
     }
 }

@@ -656,10 +656,10 @@ namespace NumSharp
         ///     extents — compared SIGNED, so a negative or a stride-0 (broadcast) axis never qualifies.
         /// </summary>
         /// <returns>True when a 1-D view starting at the array's first element reads every element in memory order.</returns>
-        internal bool IsDenseInSomeAxisOrder()
+        internal bool IsDenseInSomeAxisOrder(int initialStride = 1)
         {
             var perm = SortedStridePerm(strides);
-            long expected = 1;
+            long expected = initialStride;
             for (int i = perm.Length - 1; i >= 0; i--)
             {
                 int axis = perm[i];

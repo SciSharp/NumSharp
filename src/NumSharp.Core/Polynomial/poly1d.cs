@@ -7,11 +7,8 @@ namespace NumSharp
     ///     coefficient vector (highest power first) and the natural polynomial operations.
     ///     <para>
     ///     C# has no call syntax, so NumPy's <c>p(x)</c> evaluation is spelled <c>np.polyval(p, x)</c>; the
-    ///     indexer <c>p[k]</c> retrieves the coefficient of <c>x**k</c> exactly like NumPy. NumPy's
-    ///     <c>p ** n</c> (polynomial power) has no <c>**</c> operator in C# — spell it with repeated
-    ///     multiplication (<c>p * p * p</c>), which NumPy defines it to equal. <see cref="ToString"/> renders
-    ///     NumPy's <c>repr</c> form (<c>poly1d([...])</c>); NumPy's separate pretty <c>str()</c> form is not
-    ///     reproduced (C# has a single <c>ToString</c>).
+    ///     indexer <c>p[k]</c> retrieves the coefficient of <c>x**k</c>. Use <see cref="__pow__"/> for powers.
+    ///     <see cref="ToString"/> renders NumPy's <c>repr</c> form and <see cref="__str__"/> renders its polynomial text.
     ///     </para>
     /// </summary>
     /// <remarks>
@@ -21,7 +18,7 @@ namespace NumSharp
     ///     <c>poly1d(...)</c> explicitly, so <c>type(Named([1, 2]) + Named([1, 2]))</c> is <c>poly1d</c>). A subclass that
     ///     owns resources overrides <see cref="Dispose(bool)"/>.</para>
     /// </remarks>
-    public class poly1d : IDisposable
+    public partial class poly1d : IDisposable
     {
         // OWNED: the constructor yields the normalized coefficient array into this field (or copies
         // the source's), so the polynomial is the array's owner and Dispose releases it — the
@@ -56,13 +53,19 @@ namespace NumSharp
             if (c_or_r.ndim > 1)
                 throw new ValueError("Polynomial must be 1d only.");
 
-            c_or_r = np.trim_zeros(c_or_r, "f");
+            c_or_r = c_or_r.Storage.UsesByteStrides && c_or_r.dtype.kind is 'i' or 'u' or 'f' or 'c'
+                ? TrimByteOrderedCoefficients(c_or_r) : np.trim_zeros(c_or_r, "f");
             // NumPy's NX.array([0], dtype=c_or_r.dtype): zero for a number, the text '0' for a string dtype (a Python int
             // stored into text is its str()), in the input's own descriptor (a StringDType keeps its NA object).
             if (c_or_r.size == 0)
+            {
+                DType coefficientType = c_or_r.dtype;
                 c_or_r = Backends.Strings.NDStringUfuncs.IsText(c_or_r)
-                    ? np.array(new[] { "0" }).astype(c_or_r.dtype)
+                    ? np.array(new[] { "0" }).astype(coefficientType)
                     : np.zeros(new Shape(1), c_or_r.typecode);
+                if (!coefficientType.isnative && coefficientType != c_or_r.dtype)
+                    c_or_r = c_or_r.__array__(coefficientType);
+            }
 
             // A FIELD egress: this polynomial owns the array and Dispose releases it. Detach (not Returns):
             // Returns re-tracks the array into the CALLER's ambient scope, which then released the

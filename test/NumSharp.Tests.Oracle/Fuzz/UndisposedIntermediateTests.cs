@@ -523,7 +523,11 @@ namespace NumSharp.Tests.Fuzz
             // buffer it allocates through the pool like np.empty and is not a bypass.
             ["ndarray"] = "by design — a result over a caller's buffer is a zero-copy view of it; no allocation occurs",
             ["fromfile"] = "by design — result constructed from the parsed managed array (no native alloc)",
+            ["np.from_dlpack"] = "by design: the result borrows the producer's buffer until the last view releases it",
             ["loadtxt"] = "by design — result constructed from the parsed managed array (no native alloc)",
+            ["np.memmap"] = "by design — the OS maps the file and releases it when the final owner is disposed",
+            ["np.lib.format.open_memmap"] = "by design — the .npy payload is an OS mapping outside the pool",
+            ["NDMemmap.Item"] = "by design — a basic slice retains a reference to its owner's OS mapping",
         };
 
         private static readonly Dictionary<string, string> KnownBypassDebt = new(StringComparer.Ordinal)
@@ -887,6 +891,16 @@ namespace NumSharp.Tests.Fuzz
                 return "grnd:" + method.GetString();
             if (c.Op == "random_api" && c.Params.TryGetValue("member", out var member))
                 return "random_api:" + member.GetString();
+            if (c.Op == "array_operator" && c.Params.TryGetValue("member", out System.Text.Json.JsonElement slot))
+                return "array_operator:" + slot.GetString();
+            if (c.Op == "masked_container" && c.Params.TryGetValue("member", out System.Text.Json.JsonElement maskedMember))
+                return "ma.MaskedArray." + maskedMember.GetString();
+            if (c.Op is "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation" or "random_protocol"
+                or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch"
+                or "numpy_version" or "runtime_metadata" or "buffer_export" or "ndarray_pickle" or "record_operator" or "pickle_protocol"
+                or "pickle_wire" &&
+                c.Params.TryGetValue("api", out System.Text.Json.JsonElement api))
+                return api.GetString();
             return null;
         }
 

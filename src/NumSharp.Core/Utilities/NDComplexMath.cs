@@ -1,7 +1,9 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp.Utilities
@@ -136,6 +138,23 @@ namespace NumSharp.Utilities
 
             double ratio = smaller / larger;
             return Math.Sqrt(Math.FusedMultiplyAdd(ratio, ratio, 1.0)) * larger;
+        }
+
+        // NumPy's CFLOAT absolute loop rounds the ratio, the square root and the final product in binary32.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float Abs64(Complex64 z)
+        {
+            if (float.IsInfinity(z.Real) || float.IsInfinity(z.Imaginary))
+                return float.PositiveInfinity;
+            if (float.IsNaN(z.Real) || float.IsNaN(z.Imaginary))
+                return BitConverter.Int32BitsToSingle(0x7FC00000);
+
+            float real = MathF.Abs(z.Real), imaginary = MathF.Abs(z.Imaginary);
+            float larger = MathF.Max(real, imaginary);
+            if (larger == 0f)
+                return 0f;
+            float ratio = MathF.Min(real, imaginary) / larger;
+            return MathF.Sqrt(MathF.FusedMultiplyAdd(ratio, ratio, 1f)) * larger;
         }
 
         /// <summary>
@@ -390,6 +409,12 @@ namespace NumSharp.Utilities
             double denom = 1.0 + beta * s * s;
             return new Complex((beta * rho * s) / denom, t / denom);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float TanhDenominator(float sinh, float tangent) => 1f + (1f + tangent * tangent) * sinh * sinh;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double TanhDenominator(double sinh, double tangent) => 1 + (1 + tangent * tangent) * sinh * sinh;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static Complex TanhSpecial(double x, double y)
@@ -697,6 +722,103 @@ namespace NumSharp.Utilities
             return ExpSpecial(z.Real, z.Imaginary);
         }
 
+        internal static Complex64 Conjugate64(Complex64 value) => new(value.Real, -value.Imaginary);
+
+        internal static Complex64 Negate64(Complex64 value) => new(-value.Real, -value.Imaginary);
+
+        internal static float Angle64(Complex64 value) => MathF.Atan2(value.Imaginary, value.Real);
+
+        internal static Complex64 Power64(Complex64 a, Complex64 b)
+        {
+            if (b.Real == 0f && b.Imaginary == 0f)
+                return new Complex64(1f, 0f);
+            if (a.Real == 0f && a.Imaginary == 0f)
+            {
+                float positiveNaN = BitConverter.Int32BitsToSingle(0x7fc00000);
+                return b.Real > 0f ? default : new Complex64(positiveNaN, positiveNaN);
+            }
+            // npy_cpowf uses the textbook product for its small integer powers, including the
+            // explicit square and cube, before deferring to the platform's general complex power.
+            if (b.Imaginary == 0f && b.Real is > -100f and < 100f && (int)b.Real == b.Real)
+            {
+                int power = (int)b.Real;
+                if (power == 1) return a;
+                if (power == 2) return PowerProduct64(a, a);
+                if (power == 3) return PowerProduct64(a, PowerProduct64(a, a));
+                Complex64 one = new(1f, 0f);
+                Complex64 product = one;
+                int n = Math.Abs(power);
+                while (n != 0)
+                {
+                    if ((n & 1) != 0)
+                        product = PowerProduct64(product, a);
+                    n >>= 1;
+                    if (n != 0)
+                        a = PowerProduct64(a, a);
+                }
+                return power < 0 ? Divide64(one, product) : product;
+            }
+
+            if (NDLog1pExpm1Math.UseWindowsUcrt && a.Imaginary == 0f && b.Imaginary == 0f && a.Real > 0f)
+                return new Complex64(MathF.Pow(a.Real, b.Real), 0f);
+            return Exp64(PowerProduct64(PowerLog64(a), b));
+        }
+
+        private static Complex64 PowerLog64(Complex64 value)
+        {
+            if (!OperatingSystem.IsWindows())
+                return (Complex64)Log((Complex)value);
+
+            // UCRT clogf splits the magnitude before log1pf to keep intermediate products
+            // representable for large or subnormal inputs, with binary32 rounding throughout.
+            float a = MathF.Abs(value.Real), b = MathF.Abs(value.Imaginary);
+            float angle = Angle64(value);
+            if (float.IsInfinity(a) || float.IsInfinity(b))
+                return new Complex64(float.PositiveInfinity, angle);
+            float large = MathF.Max(a, b);
+            float ratio = MathF.Min(a, b) / large;
+            return new Complex64(MathF.Log(large) + 0.5f * NDLog1pExpm1Math.Log1pF(ratio * ratio), angle);
+        }
+
+        internal static Complex64 Square64(Complex64 value) => Multiply64(value, value, crossProductFirst: false);
+
+        private static Complex64 PowerProduct64(Complex64 a, Complex64 b)
+            => new(a.Real * b.Real - a.Imaginary * b.Imaginary,
+                a.Real * b.Imaginary + a.Imaginary * b.Real);
+
+        internal static Complex64 Exp64(Complex64 value)
+        {
+            float real = value.Real;
+            float imaginary = value.Imaginary;
+            if (!float.IsFinite(real) || !float.IsFinite(imaginary))
+                return (Complex64)ExpSpecial(real, imaginary);
+
+            float cosine = MathF.Cos(imaginary);
+            float sine = MathF.Sin(imaginary);
+            // Scale the complex exponential in the range where the real exponential would overflow
+            // before multiplication by a small sine or cosine (NumPy's _npy_scaled_cexpf).
+            // The Windows wheel uses UCRT cexpf and retains the direct product on overflow.
+            if (!OperatingSystem.IsWindows() && real is >= 88.722839f and <= 192.69492f)
+            {
+                const int exponent = 235;
+                float scaled = MathF.Exp(real - exponent * 0.6931471805599453f);
+                return new Complex64(ScaleExpComponent(scaled, cosine, exponent), ScaleExpComponent(scaled, sine, exponent));
+            }
+
+            float magnitude = MathF.Exp(real);
+            if (UseGlibc && imaginary == 0f)
+                return new Complex64(magnitude, imaginary);
+            return new Complex64(magnitude * cosine, magnitude * sine);
+        }
+
+        private static float ScaleExpComponent(float scaled, float component, int exponent)
+        {
+            if (component == 0f)
+                return component;
+            int shift = MathF.ILogB(component);
+            return MathF.ScaleB(scaled * MathF.ScaleB(component, -shift), exponent + shift);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static Complex ExpSpecial(double x, double y)
         {
@@ -911,7 +1033,7 @@ namespace NumSharp.Utilities
                 return new Complex(Math.Pow(a.Real, b.Real), 0.0);
             Complex log = Log(a);
             double scale = log.Real * b.Real - log.Imaginary * b.Imaginary;
-            if (!double.IsInfinity(scale)) return fallback;
+            if (double.IsNaN(scale)) return fallback;
             double angle = log.Real * b.Imaginary + log.Imaginary * b.Real;
             if (UseGlibc && scale < 0 && !double.IsFinite(angle))
                 return new Complex(0.0, Math.CopySign(0.0, angle));
@@ -1062,6 +1184,137 @@ namespace NumSharp.Utilities
             return new Complex(
                 Math.FusedMultiplyAdd(ar, br, -(ai * bi)),
                 Math.FusedMultiplyAdd(ar, bi, ai * br));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Add64(Complex64 a, Complex64 b, bool preferRightNaN)
+        {
+            Complex64 preferred = preferRightNaN ? b : a;
+            return new Complex64(float.IsNaN(preferred.Real) ? QuietNaNF(preferred.Real) : a.Real + b.Real,
+                float.IsNaN(preferred.Imaginary) ? QuietNaNF(preferred.Imaginary) : a.Imaginary + b.Imaginary);
+        }
+
+        // The scalar CFLOAT add uses the accumulator's NaN for the real component
+        // and the new operand's NaN for the imaginary component on win-x64.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Add64Scalar(Complex64 a, Complex64 b)
+            => new(float.IsNaN(a.Real) ? QuietNaNF(a.Real) : a.Real + b.Real,
+                float.IsNaN(b.Imaginary) ? QuietNaNF(b.Imaginary) : a.Imaginary + b.Imaginary);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Subtract64(Complex64 a, Complex64 b)
+            => new Complex64(float.IsNaN(a.Real) ? QuietNaNF(a.Real) : a.Real - b.Real,
+                float.IsNaN(a.Imaginary) ? QuietNaNF(a.Imaginary) : a.Imaginary - b.Imaginary);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Extremum64(Complex64 a, Complex64 b, bool maximum, bool ignoreNaN)
+        {
+            bool aNaN = float.IsNaN(a.Real) || float.IsNaN(a.Imaginary);
+            bool bNaN = float.IsNaN(b.Real) || float.IsNaN(b.Imaginary);
+            if (aNaN || bNaN)
+                return (ignoreNaN ? bNaN : aNaN) ? a : b;
+            bool keep = maximum
+                ? a.Real > b.Real || a.Real == b.Real && a.Imaginary >= b.Imaginary
+                : a.Real < b.Real || a.Real == b.Real && a.Imaginary <= b.Imaginary;
+            return keep ? a : b;
+        }
+
+        // The Windows x64 oracle records the MSVC contracted multiply even when replayed without intrinsics.
+        internal static readonly bool WindowsX64ComplexContraction = OperatingSystem.IsWindows() &&
+            RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        internal static readonly bool UseFusedComplex64Multiply = Fma.IsSupported || AdvSimd.Arm64.IsSupported || WindowsX64ComplexContraction;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Multiply64(Complex64 a, Complex64 b, bool crossProductFirst)
+        {
+            float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            if (float.IsNaN(ar))
+                return RepeatedNaNF(ar);
+            if (float.IsNaN(ai) || float.IsNaN(br) || float.IsNaN(bi))
+            {
+                float realNaN = float.IsNaN(br) ? br : crossProductFirst && float.IsNaN(ai) ? ai : bi;
+                float imagNaN = float.IsNaN(bi) ? bi : crossProductFirst && float.IsNaN(ai) ? ai : br;
+                return new Complex64(QuietNaNF(float.IsNaN(realNaN) ? realNaN : ai),
+                    QuietNaNF(float.IsNaN(imagNaN) ? imagNaN : ai));
+            }
+            if (Fma.IsSupported)
+            {
+                Vector128<float> real = Vector128.CreateScalarUnsafe(ar);
+                float re = Fma.MultiplySubtractScalar(real, Vector128.CreateScalarUnsafe(br),
+                    Vector128.CreateScalarUnsafe(ai * bi)).ToScalar();
+                float im = Fma.MultiplyAddScalar(real, Vector128.CreateScalarUnsafe(bi),
+                    Vector128.CreateScalarUnsafe(ai * br)).ToScalar();
+                return new Complex64(re, im);
+            }
+            return new Complex64(SubtractComplexProduct(ar, br, ai * bi),
+                MathF.FusedMultiplyAdd(ar, bi, ai * br));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Multiply64Scalar(Complex64 a, Complex64 b)
+        {
+            float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            // A NaN operand survives an invalid operation in the other product.
+            // The scalar MSVC loop gives br highest priority in both components.
+            if (float.IsNaN(br))
+                return RepeatedNaNF(br);
+            if (float.IsNaN(ar) || float.IsNaN(ai) || float.IsNaN(bi))
+            {
+                float realNaN = float.IsNaN(ar) ? ar : float.IsNaN(bi) ? bi : ai;
+                float imaginaryNaN = float.IsNaN(ai) ? ai : float.IsNaN(bi) ? bi : ar;
+                return new Complex64(QuietNaNF(realNaN), QuietNaNF(imaginaryNaN));
+            }
+            // The MSVC AVX2 scalar loop contracts a different imaginary product
+            // from SIMD. Keep the contraction for infinities as well as finite inputs.
+            if (OperatingSystem.IsWindows() && Fma.IsSupported)
+            {
+                float real = Fma.MultiplySubtractScalar(Vector128.CreateScalarUnsafe(ar), Vector128.CreateScalarUnsafe(br),
+                    Vector128.CreateScalarUnsafe(ai * bi)).ToScalar();
+                return new Complex64(real, MathF.FusedMultiplyAdd(ai, br, ar * bi));
+            }
+            if (WindowsX64ComplexContraction)
+                return new Complex64(SubtractComplexProduct(ar, br, ai * bi),
+                    MathF.FusedMultiplyAdd(ai, br, ar * bi));
+            return new Complex64(ar * br - ai * bi, ar * bi + ai * br);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float SubtractComplexProduct(float real, float factor, float cross)
+            // FMSUB preserves the sign of an invalid cross product.
+            => MathF.FusedMultiplyAdd(real, factor, float.IsNaN(cross) ? cross : -cross);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float QuietNaNF(float value)
+            => BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(value) | 0x00400000);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Complex64 RepeatedNaNF(float value)
+        {
+            float quiet = QuietNaNF(value);
+            return new Complex64(quiet, quiet);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex64 Divide64(Complex64 a, Complex64 b)
+        {
+            float ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            if (float.IsNaN(br) || float.IsNaN(bi))
+                return RepeatedNaNF(float.IsNaN(br) ? br : bi);
+            float brAbs = MathF.Abs(br), biAbs = MathF.Abs(bi);
+            if (brAbs >= biAbs)
+            {
+                if (brAbs == 0f && biAbs == 0f)
+                    return new Complex64(ar / brAbs, ai / biAbs);
+                float ratio = bi / br;
+                float scale = 1f / (br + bi * ratio);
+                return new Complex64((ar + ai * ratio) * scale, (ai - ar * ratio) * scale);
+            }
+            else
+            {
+                float ratio = br / bi;
+                float scale = 1f / (bi + br * ratio);
+                return new Complex64((ar * ratio + ai) * scale, (ai * ratio - ar) * scale);
+            }
         }
 
         /// <summary>

@@ -184,7 +184,14 @@ namespace NumSharp.Utilities
         /// <remarks>Never inlined: <c>a % b</c> over two values the JIT knows (<c>np.isnan</c> of integers is one) is folded
         /// while it compiles, by a library of its own whose NaN has the other sign on Windows.</remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static double FmodNaN(double a, double b) => a % b;
+        private static double FmodNaN(double a, double b)
+        {
+            // The Windows NumPy CRT chooses a positive quiet NaN for finite dividend and a
+            // zero divisor. Use the same remainder in the single- and two-output loops.
+            if (OperatingSystem.IsWindows() && b == 0.0 && double.IsFinite(a))
+                return BitConverter.UInt64BitsToDouble(0x7ff8_0000_0000_0000UL);
+            return a % b;
+        }
 
         /// <summary>The float32 form of <see cref="FmodNaN(double, double)"/>.</summary>
         /// <param name="a">The dividend.</param>
@@ -202,17 +209,16 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static double DivmodDouble(double a, double b, out double modulus)
         {
-            double mod = a % b; // fmod
-
             // b == 0 (not NaN): fmod is NaN and a/b is ±inf/nan — return those directly, matching
             // npy_divmod's guard. (FloorDivDouble/RemDouble short-circuit b==0 before calling this,
             // but np.divmod's fused kernel calls DivmodDouble directly, so the guard MUST live here.)
             if (b == 0.0)
             {
-                modulus = mod;
+                modulus = FmodNaN(a, b);
                 return a / b;
             }
 
+            double mod = a % b; // fmod
             // a - mod should be very nearly an integer multiple of b
             double div = (a - mod) / b;
 

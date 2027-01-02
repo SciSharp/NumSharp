@@ -329,7 +329,7 @@ namespace NumSharp.Backends.Kernels
         /// result rounded once from double instead of from powf's float.
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        private static Half PowerHalfNumPy(Half a, Half b)
+        internal static Half PowerHalfNumPy(Half a, Half b)
             => BitConverter.UInt16BitsToHalf(SingleToHalfBits(MathF.Pow(
                 HalfToFloatScalarExact(BitConverter.HalfToUInt16Bits(a)),
                 HalfToFloatScalarExact(BitConverter.HalfToUInt16Bits(b)))));

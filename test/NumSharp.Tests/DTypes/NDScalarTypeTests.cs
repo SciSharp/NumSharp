@@ -229,16 +229,20 @@ namespace NumSharp.Tests.DTypes
             np.issubdtype(np.dtype("T"), np.character).Should().BeFalse();
         }
 
-        // ---- the NumPy classes NumSharp has no dtype for --------------------------------------------------------------
+        // ---- complex64, object and void -----------------------------------------------------------------------------
 
         /// <summary>
-        ///     <c>np.complex64</c> (= <c>np.csingle</c>), <c>np.object_</c> and <c>np.void</c> are NumPy's concrete classes
-        ///     in their NumPy places of the hierarchy; converting one to a dtype refuses with a
-        ///     <see cref="NotSupportedException"/> that names what NumSharp stores instead.
+        ///     Complex64, object and void keep their NumPy class hierarchies. NumSharp has storage for complex64 and void.
         /// </summary>
         [TestMethod]
-        public void DtypelessClasses_ExistAndRefuseTheConversion()
+        public void Complex64_Object_AndVoidScalarClasses()
         {
+            DType memoryViewDescriptor = np.dtype(NDScalarType.PyMemoryView);
+            DType voidDescriptor = np.dtype(np.@void);
+            memoryViewDescriptor.Should().BeSameAs(voidDescriptor);
+            voidDescriptor.Should().BeSameAs(np.dtype("V"));
+            ((NDScalarType)voidDescriptor).Should().BeSameAs(np.@void);
+
             ReferenceEquals(np.csingle, np.complex64).Should().BeTrue();
             np.complex64.ToString().Should().Be("<class 'numpy.complex64'>");
             np.object_.ToString().Should().Be("<class 'numpy.object_'>");
@@ -247,7 +251,7 @@ namespace NumSharp.Tests.DTypes
                 "numpy.complex64", "numpy.complexfloating", "numpy.inexact", "numpy.number", "numpy.generic", "object");
             Names(np.object_.__mro__).Should().Equal("numpy.object_", "numpy.generic", "object");
             Names(np.@void.__mro__).Should().Equal("numpy.void", "numpy.flexible", "numpy.generic", "object");
-            foreach (var cls in new[] { np.complex64, np.object_, np.@void })
+            foreach (NDScalarType cls in new[] { np.object_ })
             {
                 cls.IsAbstract.Should().BeFalse();
                 cls.IsBuiltin.Should().BeFalse();
@@ -255,17 +259,18 @@ namespace NumSharp.Tests.DTypes
                 new Action(() => _ = (DType)cls).Should().Throw<NotSupportedException>();
             }
 
-            new Action(() => np.dtype(np.complex64)).Should().Throw<NotSupportedException>()
-                .WithMessage("*complex64*").WithMessage("*complex128*");
+            np.dtype(np.complex64).Should().BeSameAs(DType.Complex64);
+            np.@void.IsAbstract.Should().BeFalse();
+            np.@void.IsBuiltin.Should().BeFalse();
+            ((DType)np.@void).Should().BeSameAs(voidDescriptor);
             new Action(() => np.dtype(np.object_)).Should().Throw<NotSupportedException>().WithMessage("*object dtype*");
-            new Action(() => np.dtype(np.@void)).Should().Throw<NotSupportedException>().WithMessage("*void dtype*");
+            new Action(() => _ = (DType)np.object_).Should().Throw<NotSupportedException>();
         }
 
         /// <summary>
         ///     <c>np.dtype</c> of a Python built-in class is NumPy's descriptor for it — the shared singletons for
         ///     <c>float</c> / <c>complex</c> / <c>bool</c> / <c>int</c> (pointer-sized), the unsized string descriptors for
-        ///     <c>str</c> / <c>bytes</c> — and refuses <c>object</c> and <c>memoryview</c>, whose NumPy dtypes (<c>O</c>,
-        ///     <c>V</c>) NumSharp lacks.
+        ///     <c>str</c> / <c>bytes</c>, and the unsized void descriptor for <c>memoryview</c>.
         /// </summary>
         [TestMethod]
         public void BuiltinClass_ToDtype_IsNumPysDescriptor()
@@ -277,7 +282,7 @@ namespace NumSharp.Tests.DTypes
             np.dtype(NDScalarType.PyStr).ToString(true).Should().Be("dtype('<U')");
             np.dtype(NDScalarType.PyBytes).ToString(true).Should().Be("dtype('S')");
             new Action(() => np.dtype(NDScalarType.PyObject)).Should().Throw<NotSupportedException>();
-            new Action(() => np.dtype(NDScalarType.PyMemoryView)).Should().Throw<NotSupportedException>();
+            np.dtype(NDScalarType.PyMemoryView).Should().BeSameAs(np.dtype("V"));
         }
 
         // ---- concrete classes and the conversions ------------------------------------------------------------------
@@ -786,10 +791,11 @@ namespace NumSharp.Tests.DTypes
             ReferenceEquals(np.sctypeDict["datetime64"], np.dtype("M")).Should().BeTrue();
             ReferenceEquals(np.sctypeDict["long"], np.@long).Should().BeTrue();
             np.sctypeDict["int"].Should().Be(np.intp);
-            np.sctypeDict.ContainsKey("complex64").Should().BeFalse();
+            np.sctypeDict["complex64"].Should().BeSameAs(DType.Complex64);
+            np.sctypeDict["csingle"].Should().BeSameAs(DType.Complex64);
             np.sctypeDict.ContainsKey("object").Should().BeFalse();
             np.sctypeDict.Keys.Take(5).Should().Equal("bool", "float16", "float32", "float64", "longdouble");
-            np.sctypeDict.Keys.Skip(7).Take(3).Should().Equal("bytes_", "str_", "datetime64");
+            np.sctypeDict.Keys.Skip(8).Take(3).Should().Equal("bytes_", "str_", "datetime64");
             np.sctypeDict.Keys.TakeLast(4).Should().Equal("bytes", "int", "str", "unicode");
             np.sctypeDict.ContainsKey("a").Should().BeFalse("NumPy 2.5 removed the 'a' alias");
             foreach (var name in new[] { "bytes_", "bytes" })

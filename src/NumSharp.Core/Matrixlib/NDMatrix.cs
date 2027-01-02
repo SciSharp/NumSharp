@@ -122,6 +122,25 @@ namespace NumSharp
         /// </summary>
         public override double __array_priority__ => 10.0;
 
+        /// <summary>Normalizes the receiver to two axes in place, preserving its data and memory layout.</summary>
+        public override void __array_finalize__(object obj)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (ndim == 2)
+                return;
+
+            Shape matrix;
+            try
+            {
+                matrix = Shape.AsMatrix();
+            }
+            catch (IncorrectShapeException error)
+            {
+                throw new ValueError(error.Message);
+            }
+            Storage.SetShapeUnsafe(ref matrix);
+        }
+
         /// <summary>
         ///     NumPy's <c>__array_wrap__</c> for a matrix, which is ndarray's (<c>array.view(type(self))</c>) followed by
         ///     <c>matrix.__array_finalize__</c>: a matrix view of <paramref name="array"/> under the finalize rule (a 1-d result

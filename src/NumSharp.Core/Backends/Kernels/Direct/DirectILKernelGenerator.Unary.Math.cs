@@ -41,7 +41,7 @@ namespace NumSharp.Backends.Kernels
             // the loaded value already IS the result, so emit nothing. Only the Complex loop does work
             // (routed to EmitUnaryComplexOperation below). Placed before the Decimal/Complex/Half
             // redirects so Decimal/Half take the identity here rather than their op-switch default throw.
-            if (op == UnaryOp.Conjugate && type != NPTypeCode.Complex)
+            if (op == UnaryOp.Conjugate && type is not (NPTypeCode.Complex or NPTypeCode.Complex64))
                 return;
             if ((op == UnaryOp.Floor || op == UnaryOp.Ceil || op == UnaryOp.Truncate || op == UnaryOp.Round) &&
                 (type is NPTypeCode.Boolean or NPTypeCode.Char || type.IsInteger()))
@@ -51,6 +51,32 @@ namespace NumSharp.Backends.Kernels
             if (type == NPTypeCode.Decimal)
             {
                 EmitUnaryDecimalOperation(il, op);
+                return;
+            }
+
+            if (type == NPTypeCode.Complex64)
+            {
+                string method = op switch
+                {
+                    UnaryOp.Exp => nameof(Utilities.NDComplexMath.Exp64),
+                    UnaryOp.Abs => nameof(Utilities.NDComplexMath.Abs64),
+                    UnaryOp.Conjugate => nameof(Utilities.NDComplexMath.Conjugate64),
+                    UnaryOp.Negate => nameof(Utilities.NDComplexMath.Negate64),
+                    _ => null,
+                };
+                if (method is not null)
+                {
+                    il.EmitCall(OpCodes.Call, typeof(Utilities.NDComplexMath).GetMethod(
+                        method, BindingFlags.NonPublic | BindingFlags.Static), null);
+                    return;
+                }
+
+                // Reuse the existing complex scalar kernel until this operation has a native
+                // narrow implementation. Only the value on the IL stack is widened.
+                EmitConvertTo(il, NPTypeCode.Complex64, NPTypeCode.Complex);
+                EmitUnaryComplexOperation(il, op);
+                if (op is not (UnaryOp.IsNan or UnaryOp.IsFinite or UnaryOp.IsInf))
+                    EmitConvertTo(il, NPTypeCode.Complex, NPTypeCode.Complex64);
                 return;
             }
 

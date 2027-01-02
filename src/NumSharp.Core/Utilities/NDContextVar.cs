@@ -86,6 +86,6 @@ namespace NumSharp.Utilities
         internal void Set(T value) => _entry.Value = new Entry(value, Environment.CurrentManagedThreadId);
 
         /// <summary>Clears the value for the current flow: the setting's default applies again.</summary>
-        private void Reset() => _entry.Value = null;
+        internal void Reset() => _entry.Value = null;
     }
 }

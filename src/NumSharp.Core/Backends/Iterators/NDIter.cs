@@ -118,6 +118,13 @@ namespace NumSharp.Backends.Iteration
             return AdvancedNew(nop, op, flags, order, casting, opFlags, opDtypes);
         }
 
+        // Ufunc kernels consume byte-strided runs, and never expose the iterator's storage as an element-strided view.
+        internal static NDIterRef UfuncNew(int nop, NDArray[] op, NDIterGlobalFlags flags, NPY_ORDER order,
+            NPY_CASTING casting, NDIterPerOpFlags[] opFlags, NPTypeCode[]? opDtypes = null,
+            bool byteStridedLoop = false)
+            => AdvancedNew(nop, op, flags, order, casting, opFlags, opDtypes, -1, null, null, 0, null,
+                shapeValidated: false, allowPackedNumeric: true, byteStridedLoop: byteStridedLoop);
+
         /// <summary>
         /// Create iterator with full control over all parameters.
         /// Equivalent to NumPy's NDIter_AdvancedNew.
@@ -206,7 +213,9 @@ namespace NumSharp.Backends.Iteration
             long[]? iterShape,
             long bufferSize,
             DType[]? opDescrs,
-            bool shapeValidated)
+            bool shapeValidated,
+            bool allowPackedNumeric = false,
+            bool byteStridedLoop = false)
         {
             if (nop < 1)
                 throw new ArgumentOutOfRangeException(nameof(nop), "At least one operand is required");
@@ -233,7 +242,7 @@ namespace NumSharp.Backends.Iteration
             try
             {
                 iter.Initialize(nop, op, flags, order, casting, opFlags, opDtypes, opAxesNDim, opAxes, iterShape, bufferSize, opDescrs,
-                                shapeValidated);
+                                shapeValidated, allowPackedNumeric, byteStridedLoop);
                 // The allocated operands now belong to the caller (it reads them from the operand array).
                 iter._allocatedSlots = null;
                 return iter;
@@ -430,7 +439,9 @@ namespace NumSharp.Backends.Iteration
             long[]? iterShape,
             long bufferSize,
             DType[]? opDescrs = null,
-            bool shapeValidated = false)
+            bool shapeValidated = false,
+            bool allowPackedNumeric = false,
+            bool byteStridedLoop = false)
         {
             _state->MaskOp = -1;
             _state->IterStart = 0;
@@ -532,9 +543,9 @@ namespace NumSharp.Backends.Iteration
                     // A NEP 55 StringDType request is allocated with that descriptor instance (na_object, coerce): a fresh
                     // buffer of empty strings with its own allocator, as NumPy allocates it — its type code (the String lane)
                     // names no string class, so np.zeros(shape, NPTypeCode.String) would refuse it.
-                    DType? stringAllocDescr = NDStringStorage.IsString(resolvedDescr)
+                    DType? allocDescr = NDStringStorage.IsString(resolvedDescr)
                         ? NDStringStorage.AllocationDescr(resolvedDescr)
-                        : resolvedDescr?.Meta is VStringDTypeMeta ? resolvedDescr : null;
+                        : resolvedDescr?.Meta is VStringDTypeMeta or DatetimeDTypeMeta ? resolvedDescr : null;
 
                     NPTypeCode allocDtype;
                     bool isArrayMaskOp = (opFlags[opIdx] & NDIterPerOpFlags.ARRAYMASK) != 0;
@@ -606,8 +617,8 @@ namespace NumSharp.Backends.Iteration
                     }
 
                     // Allocate the NDArray with the resolved dtype and shape
-                    var shape = outputShape.Length == 0 ? new Shape() : new NumSharp.Shape(outputShape, copy: false);
-                    op[opIdx] = stringAllocDescr is not null ? new NDArray(stringAllocDescr, shape, true) : new NDArray(allocDtype, shape, true);
+                    Shape shape = outputShape.Length == 0 ? new Shape() : new Shape(outputShape, copy: false);
+                    op[opIdx] = allocDescr is not null ? new NDArray(allocDescr, shape, true) : new NDArray(allocDtype, shape, true);
                     if (allocatedOps is not null)
                         allocatedOps[opIdx] = true;
                     // Remembered so that a construction failing after this point releases the array (see _allocatedSlots).
@@ -621,7 +632,7 @@ namespace NumSharp.Backends.Iteration
             // error is raised only after the axis data is filled (NumPy's fill_axisdata errors win), and the copies are
             // made once the iteration order is final (MaterializeDescriptorRoutes, at the reorder/coalesce seam).
             DescriptorPlan? plan = opDescrs != null
-                ? PlanDescriptorRoutes(nop, op, opFlags, opDescrs, allocatedOps!, forceCopy, casting)
+                ? PlanDescriptorRoutes(nop, op, opFlags, opDescrs, allocatedOps!, forceCopy, casting, flags)
                 : null;
 
             // =========================================================================
@@ -675,6 +686,7 @@ namespace NumSharp.Backends.Iteration
                 // Determine buffer/target dtype. virtual-without-allocate is a
                 // single masked equality so the common path pays one AND.
                 NPTypeCode bufferDtype;
+                bool opaqueBooleanOutput = false;
                 bool virtualAllocated =
                     (opFlags[i] & (NDIterPerOpFlags.VIRTUAL | NDIterPerOpFlags.ALLOCATE))
                         == NDIterPerOpFlags.VIRTUAL;
@@ -684,7 +696,12 @@ namespace NumSharp.Backends.Iteration
                     // (<U5 is 20 bytes; the String lane names no width) and records its class. A copy-route operand is
                     // re-pointed at its temporary later; until then it describes the original.
                     var iterDescr = plan.IterDescrs[i];
-                    _state->SetOpSrcDType(i, arr.dtype);
+                    opaqueBooleanOutput = plan.Routes[i] == DescriptorRoute.Cast
+                        && IsOpaqueBooleanOutput(arr.dtype, iterDescr, opFlags[i], flags);
+                    if (opaqueBooleanOutput)
+                        _state->SetOpaqueArrayDType(i, arr.dtype.itemsize);
+                    else
+                        _state->SetOpSrcDType(i, arr.dtype);
                     _state->SetOpDType(i, iterDescr);
                     bufferDtype = iterDescr.GetTypeCode();
                 }
@@ -719,6 +736,22 @@ namespace NumSharp.Backends.Iteration
                 bool needsCast = plan != null
                     ? plan.Routes[i] == DescriptorRoute.Cast
                     : arr.typecode != bufferDtype;
+                bool packed = arr.Storage.UsesByteStrides && (opaqueBooleanOutput
+                    || (allowPackedNumeric && arr.dtype.Meta is LegacyBuiltinDTypeMeta));
+                if (packed)
+                {
+                    _state->SrcStrideUnits[i] = 1;
+                    // A raw byte loop can consume aligned native records in place. Whole-array kernel shortcuts
+                    // interpret strides as elements and can only do that directly for a one-byte lane.
+                    bool direct = _state->SrcElementSizes[i] == 1
+                        || (byteStridedLoop && arr.dtype.isnative && arr.Storage.IsDataAligned
+                            && (arrShape.Flags & ArrayFlags.ALIGNED) != 0);
+                    if (!direct)
+                    {
+                        needsCast = true;
+                        flags |= NDIterGlobalFlags.BUFFERED | NDIterGlobalFlags.GROWINNER | NDIterGlobalFlags.DELAY_BUFALLOC;
+                    }
+                }
                 if (needsCast)
                 {
                     anyNeedsCast = true;
@@ -726,6 +759,8 @@ namespace NumSharp.Backends.Iteration
 
                 // Set operand flags
                 var opFlag = TranslateOpFlags(opFlags[i]);
+                if (packed && !arr.dtype.isnative)
+                    opFlag |= NDIterState.SwapSourceBytes;
 
                 // If operand needs casting, add CAST flag
                 if (needsCast)
@@ -744,6 +779,8 @@ namespace NumSharp.Backends.Iteration
 
                 // Calculate strides for this operand
                 var stridePtr = _state->GetStridesPointer(i);
+                int strideUnit = _state->SrcStrideUnits[i];
+                byte* bufferBase = packed ? arr.Storage.BufferAddress : (byte*)arr.Address;
                 byte* basePtr;
 
                 // Check if op_axes is provided for this operand
@@ -772,7 +809,7 @@ namespace NumSharp.Backends.Iteration
                     // Use NPTypeCode.SizeOf() (1 byte for bool) NOT arr.dtypesize.
                     // The element size is the one just stored for the operand's array side: the storage lane's, or a
                     // fixed-width string's item size (the String lane names no width).
-                    basePtr = (byte*)arr.Address + (arrShape.offset * _state->SrcElementSizes[i]);
+                    basePtr = bufferBase + arrShape.offset * strideUnit;
 
                     for (int d = 0; d < _state->NDim; d++)
                     {
@@ -818,9 +855,6 @@ namespace NumSharp.Backends.Iteration
                     // marshaled as win32 BOOL. In-memory layout uses 1 byte
                     // per bool element, so Marshal-based sizing produces
                     // pointer offsets 4x too large.
-                    // The element size stored for the operand's array side (a string's item size included).
-                    int elemBytes = _state->SrcElementSizes[i];
-
                     // Fast path (per-call construction cost): when the operand's
                     // shape already equals the iteration shape, Shape.BroadcastTo is
                     // an identity transform — same offset, same strides, no stride-0
@@ -844,7 +878,7 @@ namespace NumSharp.Backends.Iteration
                     // rule both rely on the size-1 ⇒ stride-0 invariant.
                     if (sameAsIter)
                     {
-                        basePtr = (byte*)arr.Address + (arrShape.offset * elemBytes);
+                        basePtr = bufferBase + arrShape.offset * strideUnit;
                         var astrides = arrShape.strides;
                         for (int d = 0; d < _state->NDim; d++)
                             stridePtr[d] = _state->Shape[d] == 1 ? 0 : astrides[d];
@@ -852,7 +886,7 @@ namespace NumSharp.Backends.Iteration
                     else
                     {
                         var broadcastArr = NumSharp.Shape.BroadcastTo(arrShape, new NumSharp.Shape(broadcastShape, copy: false));
-                        basePtr = (byte*)arr.Address + (broadcastArr.offset * elemBytes);
+                        basePtr = bufferBase + broadcastArr.offset * strideUnit;
 
                         for (int d = 0; d < _state->NDim; d++)
                         {
@@ -1291,7 +1325,10 @@ namespace NumSharp.Backends.Iteration
             // final (an allocated output, a copy-route temporary or a COPY_IF_OVERLAP copy already in its slot) and before the
             // first buffer allocation, which gives a StringDType buffer an allocator of its own.
             if (plan != null)
+            {
                 NDIterVStringContext.AttachIfNeeded(ref *_state, _operands ?? op, plan.IterDescrs);
+                NDIterTemporalContext.AttachIfNeeded(ref *_state, _operands ?? op, plan.IterDescrs);
+            }
 
             // NumPy's NPY_ITER_CONTIG rule for the callers without descriptors (np.nditer applies it at the copy-route seam,
             // MaterializeDescriptorRoutes, before the coalescing, as NumPy does): a contiguous-requested operand whose
@@ -2178,33 +2215,7 @@ namespace NumSharp.Backends.Iteration
                 (bFlags & NDIterPerOpFlags.OVERLAP_ASSUME_ELEMENTWISE_PER_OP) == 0)
                 return false;
 
-            // NumPy compares the descriptor objects (PyArray_DESCR(a) == PyArray_DESCR(b)); structural equality is that
-            // test for the views it can matter for, and it tells two string widths of the one String lane apart.
-            if (a.GetTypeCode != b.GetTypeCode || (a.typecode == NPTypeCode.String && a.dtype != b.dtype))
-                return false;
-
-            var sa = a.Shape;
-            var sb = b.Shape;
-            if (sa.NDim != sb.NDim)
-                return false;
-
-            int itemsize = ElementBytes(a);
-            byte* baseA = (byte*)a.Address + (long)sa.offset * itemsize;
-            byte* baseB = (byte*)b.Address + (long)sb.offset * itemsize;
-            if (baseA != baseB)
-                return false;
-
-            var dimsA = sa.dimensions;
-            var dimsB = sb.dimensions;
-            var stridesA = sa.strides;
-            var stridesB = sb.strides;
-            for (int d = 0; d < sa.NDim; d++)
-            {
-                if (dimsA[d] != dimsB[d] || stridesA[d] != stridesB[d])
-                    return false;
-            }
-
-            return NDMemOverlap.SolveMayHaveInternalOverlap(a, maxWork: 1) == MemOverlap.No;
+            return NDMemOverlap.IsElementwiseAlias(a, b);
         }
 
         /// <summary>
@@ -2401,7 +2412,7 @@ namespace NumSharp.Backends.Iteration
             for (int op = 0; op < _state->NOp; op++)
             {
                 var stridePtr = _state->GetStridesPointer(op);
-                if (!CheckContiguous(_state->GetShapePointer(), stridePtr, _state->NDim))
+                if (!CheckContiguous(_state->GetShapePointer(), stridePtr, _state->NDim, _state->ContiguousSrcStride(op)))
                 {
                     allContiguous = false;
                     break;
@@ -2431,7 +2442,7 @@ namespace NumSharp.Backends.Iteration
                         gatherEligible = false;
                         break;
                     }
-                    long byteStride = _state->GetStridesPointer(op)[innerDim] * elemSize;
+                    long byteStride = _state->GetStridesPointer(op)[innerDim] * _state->SrcStrideUnits[op];
                     if (byteStride > DirectILKernelGenerator.GatherStrideLimit ||
                         byteStride < -DirectILKernelGenerator.GatherStrideLimit)
                     {
@@ -2447,24 +2458,23 @@ namespace NumSharp.Backends.Iteration
             if (_state->NOp >= 1)
             {
                 var stridePtr = _state->GetStridesPointer(0);
-                if (CheckContiguous(_state->GetShapePointer(), stridePtr, _state->NDim))
+                if (CheckContiguous(_state->GetShapePointer(), stridePtr, _state->NDim, _state->ContiguousSrcStride(0)))
                     _state->ItFlags |= (uint)NDIterFlags.SourceContiguous;
             }
 
             if (_state->NOp >= 2)
             {
                 var stridePtr = _state->GetStridesPointer(1);
-                if (CheckContiguous(_state->GetShapePointer(), stridePtr, _state->NDim))
+                if (CheckContiguous(_state->GetShapePointer(), stridePtr, _state->NDim, _state->ContiguousSrcStride(1)))
                     _state->ItFlags |= (uint)NDIterFlags.DestinationContiguous;
             }
         }
 
-        private static bool CheckContiguous(long* shape, long* strides, int ndim)
+        private static bool CheckContiguous(long* shape, long* strides, int ndim, long expected)
         {
             if (ndim == 0)
                 return true;
 
-            long expected = 1;
             for (int axis = ndim - 1; axis >= 0; axis--)
             {
                 long dim = shape[axis];
@@ -2525,7 +2535,7 @@ namespace NumSharp.Backends.Iteration
                 // runs forward: its axes do not merge, and the coalescing that "contiguous" leads
                 // to would leave them in its own order, the innermost first (np.nditer([a[:, ::-1], a])
                 // then went down the columns).
-                long expected = 1;
+                long expected = _state->ContiguousSrcStride(op);
                 if (cOrder)
                 {
                     // C-order: last axis fastest, check from end to start
@@ -2834,7 +2844,7 @@ namespace NumSharp.Backends.Iteration
             int stridesNDim = state.StridesNDim;
             long* strides = state.Strides;
             long* dataPtrs = state.DataPtrs;
-            int* srcElementSizes = state.SrcElementSizes;
+            int* srcStrideUnits = state.SrcStrideUnits;
             long* coords = state.Coords;
 
             // Advance outer coordinates. DataPtrs traverse SOURCE-array memory,
@@ -2851,7 +2861,7 @@ namespace NumSharp.Backends.Iteration
                     for (int op = 0; op < nop; op++)
                     {
                         long stride = strides[op * stridesNDim + axis];
-                        dataPtrs[op] += stride * srcElementSizes[op];
+                        dataPtrs[op] += stride * srcStrideUnits[op];
                     }
                     return true;
                 }
@@ -2862,7 +2872,7 @@ namespace NumSharp.Backends.Iteration
                 for (int op = 0; op < nop; op++)
                 {
                     long stride = strides[op * stridesNDim + axis];
-                    dataPtrs[op] -= stride * back * srcElementSizes[op];
+                    dataPtrs[op] -= stride * back * srcStrideUnits[op];
                 }
             }
 
@@ -3315,7 +3325,7 @@ namespace NumSharp.Backends.Iteration
             for (int op = 0; op < nop; op++)
             {
                 long elemStride = _state->Strides[op * stridesNDim + internalIdim];
-                outStrides[op] = elemStride * _state->SrcElementSizes[op];
+                outStrides[op] = elemStride * _state->SrcStrideUnits[op];
             }
         }
 
@@ -3362,7 +3372,7 @@ namespace NumSharp.Backends.Iteration
                         // Strides traverse source-array memory → source element
                         // size. (Equal to ElementSizes on this branch: casts
                         // require BUFFER, which took the BufStrides branch above.)
-                        outStrides[op] = elemStride * _state->SrcElementSizes[op];
+                        outStrides[op] = elemStride * _state->SrcStrideUnits[op];
                     }
                 }
             }
@@ -3812,7 +3822,7 @@ namespace NumSharp.Backends.Iteration
                 for (int d = 0; d < _state->NDim; d++)
                     offset += _state->Coords[d] * _state->GetStride(d, op);
 
-                _state->DataPtrs[op] = _state->ResetDataPtrs[op] + offset * _state->SrcElementSizes[op];
+                _state->DataPtrs[op] = _state->ResetDataPtrs[op] + offset * _state->SrcStrideUnits[op];
             }
         }
 
@@ -3972,7 +3982,7 @@ namespace NumSharp.Backends.Iteration
                 for (int d = 0; d < _state->NDim; d++)
                     offset += _state->Coords[d] * _state->GetStride(d, op);
 
-                _state->DataPtrs[op] = _state->ResetDataPtrs[op] + offset * _state->SrcElementSizes[op];
+                _state->DataPtrs[op] = _state->ResetDataPtrs[op] + offset * _state->SrcStrideUnits[op];
             }
         }
 
@@ -4156,7 +4166,7 @@ namespace NumSharp.Backends.Iteration
                     long last = _state->Shape[d] - 1;
                     for (int op = 0; op < nop; op++)
                     {
-                        long offset = last * _state->GetStride(d, op) * _state->SrcElementSizes[op];
+                        long offset = last * _state->GetStride(d, op) * _state->SrcStrideUnits[op];
                         _state->BaseOffsets[op] += offset;
                         _state->ResetDataPtrs[op] += offset;
                     }
@@ -4538,6 +4548,7 @@ namespace NumSharp.Backends.Iteration
                     newStatePtr->OpStringKinds[op] = _state->OpStringKinds[op];
                     newStatePtr->ElementSizes[op] = _state->ElementSizes[op];
                     newStatePtr->SrcElementSizes[op] = _state->SrcElementSizes[op];
+                    newStatePtr->SrcStrideUnits[op] = _state->SrcStrideUnits[op];
                     newStatePtr->InnerStrides[op] = _state->InnerStrides[op];
                     newStatePtr->BufStrides[op] = _state->BufStrides[op];
                     newStatePtr->ReduceOuterStrides[op] = _state->ReduceOuterStrides[op];
@@ -4569,6 +4580,7 @@ namespace NumSharp.Backends.Iteration
                 // The copy's StringDType context: the same descriptors and array allocators, and its own (zeroed) allocator
                 // per StringDType buffer — the refill below duplicates every string it reads into it.
                 vstrings?.CloneForCopy(ref *_state, ref *newStatePtr, duplicateBufferStrings: false);
+                NDIterTemporalContext.Copy(ref *_state, ref *newStatePtr);
 
                 // NumPy's NpyIter_Copy re-buffers the copy at the current position rather than copying the buffers: the
                 // array positions of IterIndex (the core offset included) and a fresh fill from the arrays.
@@ -4702,7 +4714,7 @@ namespace NumSharp.Backends.Iteration
         ///     or <c>using</c> disposal, so the flag is set by the time the caller's <c>using</c> disposes the
         ///     iterator. A caller that catches a driver's exception and goes on with the same iterator keeps the flag:
         ///     its later write-backs are dropped too.</remarks>
-        private bool MarkFailed()
+        internal bool MarkFailed()
         {
             if (_state != null)
                 _state->Failed = true;
@@ -4760,7 +4772,7 @@ namespace NumSharp.Backends.Iteration
     /// NUMSHARP DIVERGENCE: These methods support unlimited dimensions via dynamic allocation.
     /// Dimension arrays are allocated on demand and freed after use.
     /// </summary>
-    public static unsafe class NDIter
+    public static unsafe partial class NDIter
     {
         /// <inheritdoc cref="ReduceBool{T, TKernel}(UnmanagedStorage)"/>
         public static bool ReduceBool<T, TKernel>(NDArray src)
@@ -4818,7 +4830,7 @@ namespace NumSharp.Backends.Iteration
 
         public static bool TryCopySameType(UnmanagedStorage dst, UnmanagedStorage src)
         {
-            if (dst.TypeCode != src.TypeCode)
+            if (dst.TypeCode != src.TypeCode || dst.TypeCode == NPTypeCode.Void)
                 return false;
 
             NumSharpException.ThrowIfNotWriteable(dst.Shape);
@@ -5025,7 +5037,11 @@ namespace NumSharp.Backends.Iteration
             dst.TensorEngine = engine;
             try
             {
-                if (!MatrixCopy.TryFresh(dst, src) && (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src)))
+                if (src.Storage.UsesByteStrides && dst.dtype != dstType && !dstType.isnative)
+                    dst.Storage.SetByteOrderForCopy(dstType);
+                if (src.Storage.UsesByteStrides || dst.Storage.UsesByteStrides)
+                    UnmanagedStorage.CopyByteLayout(dst.Storage, src.Storage, preserveDestinationPadding: false);
+                else if (!MatrixCopy.TryFresh(dst, src) && (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src)))
                     Copy(dst, src);
             }
             catch
@@ -5146,6 +5162,24 @@ namespace NumSharp.Backends.Iteration
         {
             if (dst is null) throw new ArgumentNullException(nameof(dst));
             if (src is null) throw new ArgumentNullException(nameof(src));
+
+            if (dst.UsesByteStrides || src.UsesByteStrides)
+            {
+                UnmanagedStorage.CopyByteLayout(dst, src);
+                return;
+            }
+
+            if (dst.Descr?.Meta is DatetimeDTypeMeta && dst.TypeCode == src.TypeCode
+                && dst.Descr.DatetimeMetadata != src.Descr.DatetimeMetadata)
+            {
+                Temporal.TemporalCasting.CopyUnits(dst, src, null);
+                return;
+            }
+            if (dst.TypeCode == NPTypeCode.Void || src.TypeCode == NPTypeCode.Void)
+            {
+                CopyVoid(dst, src);
+                return;
+            }
 
             // Fixed-width strings have no element kernel: the string route copies their bytes through uint8 / uint32
             // UNIT VIEWS (one extra trailing axis of characters) by calling back into this method, so broadcasting,
@@ -5466,6 +5500,8 @@ namespace NumSharp.Backends.Iteration
 
             state.SetOpDType(0, src.TypeCode);
             state.SetOpDType(1, dst.TypeCode);
+            state.SetOpSrcDType(0, src.TypeCode);
+            state.SetOpSrcDType(1, dst.TypeCode);
 
             state.SetDataPointer(0, (IntPtr)((byte*)src.Address + (broadcastSrcShape.offset * src.InternalArray.ItemLength)));
             state.SetDataPointer(1, (IntPtr)((byte*)dst.Address + (dst.Shape.offset * dst.InternalArray.ItemLength)));
@@ -5562,6 +5598,7 @@ namespace NumSharp.Backends.Iteration
             state.AllocateDimArrays(ndim, 1);
 
             state.SetOpDType(0, src.TypeCode);
+            state.SetOpSrcDType(0, src.TypeCode);
             state.SetDataPointer(0, (IntPtr)((byte*)src.Address + (src.Shape.offset * src.InternalArray.ItemLength)));
 
             var shape = state.GetShapePointer();

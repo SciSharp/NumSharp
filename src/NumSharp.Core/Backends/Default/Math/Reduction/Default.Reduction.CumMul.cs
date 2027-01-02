@@ -65,6 +65,8 @@ namespace NumSharp.Backends
                 // With out= and no dtype= the loop is promote_types(out, arr), without NEP 50's widening (AccumulateLoop).
                 // The loop also decides which NumPy statement refuses an out of the wrong shape (parity QA-31).
                 DType loop = AccumulateLoop(arr, dtype, @out);
+                if (TryWriteComplex64Scan<Complex64MultiplyScan>(arr, axis_, loop, @out))
+                    return @out;
                 return WriteScanToOut(CumProdCore(arr, axis_, loop), @out, arr, axis_, loop);
             }
             finally
@@ -97,6 +99,11 @@ namespace NumSharp.Backends
                 return Strings.NDStringUfuncs.ReduceParsed(parsed, p => CumProdCore(p, axis_, dtype));
             Strings.NDStringUfuncs.ThrowIfReduce("cumprod", arr, axis_, dtype);
             NPTypeCode? typeCode = dtype?.GetTypeCode();
+            if (arr.typecode == NPTypeCode.Complex64 && typeCode is not (null or NPTypeCode.Boolean or NPTypeCode.Complex64))
+            {
+                using NDArray cast = CastInUfuncLayout(arr, typeCode.Value);
+                return CumProdCore(cast, axis_, dtype);
+            }
             // A bool LOOP (dtype=bool) is NumPy's BOOL_multiply, logical and, over the input's truth values
             // (Default.Reduction.BoolLoop.cs): the scans have no bool loop, and the input's own dtype gets a NaN or an
             // imaginary part wrong.
@@ -146,12 +153,15 @@ namespace NumSharp.Backends
                 return single;
             }
 
+            NPTypeCode retTypeCode = typeCode ?? arr.GetTypeCode.GetAccumulatingType();
+            if (retTypeCode == NPTypeCode.Complex64)
+                return ScanComplex64<Complex64MultiplyScan>(arr, axis_ is null ? null : axisChecked);
+
             if (axis_ == null)
                 // Flattening a singleton matrix still gives a vector of length one.
                 return cumprod_elementwise(arr, typeCode);
 
             var axis = axisChecked;
-            var retTypeCode = typeCode ?? arr.GetTypeCode.GetAccumulatingType();
 
             if (shape[axis] == 1)
             {

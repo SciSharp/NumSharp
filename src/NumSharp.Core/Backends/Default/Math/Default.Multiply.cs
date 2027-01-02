@@ -11,6 +11,9 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Multiply(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (HasTemporalOperand(lhs, rhs))
+                return ExecuteTemporalMultiply(lhs, rhs, dtype, @out, where);
+
             if (TryPlainBinary(lhs, rhs, BinaryOp.Multiply, dtype, @out, where) is { } plain)
                 return plain;
 

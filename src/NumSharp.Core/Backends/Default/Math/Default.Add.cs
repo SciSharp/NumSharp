@@ -24,6 +24,9 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError">A read-only <paramref name="out"/>.</exception>
         public override NDArray Add(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (HasTemporalOperand(lhs, rhs))
+                return ExecuteTemporalBinary(lhs, rhs, BinaryOp.Add, dtype, @out, where);
+
             if (TryPlainBinary(lhs, rhs, BinaryOp.Add, dtype, @out, where) is { } plain)
                 return plain;
 

@@ -74,7 +74,7 @@ namespace NumSharp
             {
                 Descr = descr;
                 ItemSize = descr.itemsize;
-                HasFields = false;
+                HasFields = descr.RecordLayout is not null;
                 Kind = null;
             }
 
@@ -174,7 +174,7 @@ namespace NumSharp
         ///     field of <c>'3'</c>), with <see cref="ConvertFromStr"/>'s texts.</exception>
         /// <exception cref="RuntimeError"><c>_commastring</c> returned a bare string; NumPy keeps the branch, but no string
         ///     that passes <see cref="CheckForCommaString"/> reaches it.</exception>
-        private static CommaDescr ConvertFromCommaString(string dtype)
+        private static CommaDescr ConvertFromCommaString(string dtype, bool align = false)
         {
             List<CommaItem> parsed = CommaString(dtype, out bool isList);
             // _commastring returns `result if islist else result[0]`: a list, or its one item - a 2-tuple when the item has
@@ -182,7 +182,7 @@ namespace NumSharp
             if (!isList && parsed[0].Repeats != null)
                 return ConvertCommaTuple(parsed[0]);
             if (isList && parsed.Count >= 1)
-                return ConvertCommaList(parsed);
+                return ConvertCommaList(parsed, align);
             throw new RuntimeError("_commastring should return a tuple with len == 2, or a list with len >= 1");
         }
 
@@ -530,16 +530,14 @@ namespace NumSharp
             {
                 // interpret next item as a typesize: PyArray_PyIntAsInt fails for a tuple (no __index__) and for an int past
                 // a C int; NumPy then replaces its error.
-                int itemsize = !val.IsTuple && val.Values[0] >= int.MinValue && val.Values[0] <= int.MaxValue ? (int)val.Values[0] : -1;
-                if (type.Descr?.type_num == NPY_TYPES.NPY_UNICODE)
-                    itemsize = itemsize > int.MaxValue / 4 ? -1 : itemsize * 4;
-                if (itemsize < 0)
-                    throw new ValueError("invalid itemsize in generic type tuple");
                 // PyArray_DESCR_REPLACE + elsize: a fresh copy of the unsized descriptor with the new size, byte order and
-                // metadata kept ('2>U' is '>U2'). NumSharp's unsized classes are the two string classes.
+                // metadata kept ('2>U' is '>U2').
+                if (val.IsTuple || val.Values[0] < 0 || val.Values[0] > int.MaxValue)
+                    throw new ValueError("invalid itemsize in generic type tuple");
+                int count = (int)val.Values[0];
                 if (type.Descr != null)
-                    return new CommaDescr(new DType(type.Descr.Meta, type.Descr.byteorder, null, itemsize, type.Descr.Meta.TypeChar, null, type.Descr.metadata));
-                return new CommaDescr(itemsize, type.HasFields, type.Kind);
+                    return new CommaDescr(type.Descr.WithFlexibleSize(count));
+                return new CommaDescr(count, type.HasFields, type.Kind);
             }
 
             // (A metadata dict as the second item would merge here; the repeats are never a dict.)
@@ -551,12 +549,8 @@ namespace NumSharp
             if (shape.Length == 0 && val.IsTuple)
                 return type;
 
-            // NumPy 2.5's arraydescr_new_from_subarray: a subarray dtype is never attached to an array, so a base with
-            // per-instance state (a finalize slot: StringDType) could never be finalized — refused by the DType class's
-            // tp_name, right after the shape converted and before the dimensions are validated ('134217728T' included).
-            // NumPy 2.4 built the subarray.
-            if (type.Descr?.Meta is VStringDTypeMeta)
-                throw new TypeError("numpy.dtypes.StringDType is not currently supported within subarray dtypes.");
+            if (type.Descr is not null)
+                return new CommaDescr(DTypeRegistry.Void.Subarray(type.Descr, shape));
 
             /* validate and set shape */
             foreach (long dim in shape)
@@ -621,16 +615,15 @@ namespace NumSharp
 
         /// <summary>
         ///     NumPy's <c>_convert_from_list</c> for <c>_commastring</c>'s field list: drop a trailing empty field (<c>'i4,&lt;'</c>
-        ///     ends in one), then convert every field in order - so the first failing field raises - and build the structured
-        ///     dtype, which NumSharp has no class for.
+        ///     ends in one), then convert every field in order and build the structured dtype.
         /// </summary>
         /// <param name="items">The fields (at least one).</param>
-        /// <returns>The structured dtype's facts (its item size is the sum of the fields').</returns>
+        /// <returns>The structured descriptor, or its item size if any field's type is unsupported.</returns>
         /// <exception cref="ValueError"><c>Expected at least one field name</c> (the only field was empty: <c>'\t,'</c>), or a
         ///     field's ValueError.</exception>
         /// <exception cref="TypeError">A field's dtype is not understood (an empty field before another: <c>'\t,i4'</c>).</exception>
         /// <exception cref="SyntaxError">A nested comma string's repeat group is not a Python literal.</exception>
-        private static CommaDescr ConvertCommaList(List<CommaItem> items)
+        private static CommaDescr ConvertCommaList(List<CommaItem> items, bool align)
         {
             int n = items.Count;
             // Ignore any empty string at end which _internal._commastring can produce
@@ -643,12 +636,18 @@ namespace NumSharp
             // NumPy sums the fields' sizes in a C int without an overflow check; the sum is only reported here (a structured
             // descriptor is never the base of another conversion), so it wraps the same way.
             int totalsize = 0;
+            bool allSupported = true;
+            DTypeField[] fields = new DTypeField[n];
             for (int i = 0; i < n; i++)
             {
                 CommaDescr conv = items[i].Repeats == null ? ConvertCommaItemString(items[i].Dtype) : ConvertCommaTuple(items[i]);
                 totalsize = unchecked(totalsize + conv.ItemSize);
+                if (conv.Descr is not null && !conv.Descr.hasobject)
+                    fields[i] = new DTypeField("f" + i.ToString(CultureInfo.InvariantCulture), conv.Descr);
+                else
+                    allSupported = false;
             }
-            return new CommaDescr(totalsize, hasFields: true, StructuredKind);
+            return allSupported ? new CommaDescr(dtype(fields, align)) : new CommaDescr(totalsize, hasFields: true, StructuredKind);
         }
     }
 }

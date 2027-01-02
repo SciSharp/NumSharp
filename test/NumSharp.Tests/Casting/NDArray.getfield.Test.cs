@@ -344,15 +344,19 @@ namespace NumSharp.Tests.Casting
 
         /// <summary>
         ///     NumPy 2.4.2: <c>np.array([258, 5], np.int64).getfield('&gt;i4', 0)</c> is <c>[33619968, 83886080]</c> (each
-        ///     low word read big-endian). NumSharp has no non-native storage, so the field view is refused with
-        ///     <see cref="NotSupportedException"/>; the int32 lane route used to read it native (258, 5).
+        ///     low word read big-endian). The field is a view and retains its byte-order descriptor.
         /// </summary>
         [TestMethod]
-        public void GetField_NonNativeDescriptor_IsRefused()
+        public void GetField_NonNativeDescriptor_ReadsAndCopiesInThatOrder()
         {
-            using var a = np.array(new long[] { 258, 5 });
-            Action act = () => a.getfield(np.dtype(">i4"), 0).Dispose();
-            act.Should().Throw<NotSupportedException>().WithMessage("*non-native dtype*");
+            using NDArray a = np.array(new long[] { 258, 5 });
+            using NDArray field = a.getfield(np.dtype(">i4"), 0);
+            field.dtype.Should().Be(np.dtype(">i4"));
+            field.ToArray<int>().Should().Equal(33619968, 83886080);
+            np.shares_memory(a, field).Should().BeTrue();
+            using NDArray copy = field.copy();
+            copy.dtype.Should().Be(field.dtype);
+            copy.tobytes().Should().Equal(field.tobytes());
         }
 
         /// <summary>
@@ -377,16 +381,14 @@ namespace NumSharp.Tests.Casting
 
         /// <summary>
         ///     NumPy 2.4.2: <c>d = np.zeros(2, np.int64); d.setfield(1, '&gt;i4', 0)</c> stores the value's bytes big-endian
-        ///     (<c>d == [16777216, 16777216]</c>). setfield builds its field through getfield, so the refusal comes before
-        ///     anything is written: <c>d</c> stays zero (it used to store a native 1 into each low word).
+        ///     (<c>d == [16777216, 16777216]</c>).
         /// </summary>
         [TestMethod]
-        public void SetField_NonNativeDescriptor_IsRefused_AndWritesNothing()
+        public void SetField_NonNativeDescriptor_WritesInThatOrder()
         {
-            using var d = np.zeros(new Shape(2), NPTypeCode.Int64);
-            Action act = () => d.setfield(1, np.dtype(">i4"), 0);
-            act.Should().Throw<NotSupportedException>();
-            d.ToArray<long>().Should().Equal(0L, 0L);
+            using NDArray d = np.zeros(new Shape(2), NPTypeCode.Int64);
+            d.setfield(1, np.dtype(">i4"), 0);
+            d.ToArray<long>().Should().Equal(16777216L, 16777216L);
         }
 
         // ---- dtype overloads ---------------------------------------------------------------------
@@ -436,16 +438,17 @@ namespace NumSharp.Tests.Casting
         // ---- all-dtype dispatch smoke ------------------------------------------------------------
 
         [TestMethod]
-        public void GetField_DispatchesAll15FieldDtypes_NoThrow()
+        public void GetField_DispatchesFixedSizeFieldDtypes()
         {
             // 16-byte source so every field dtype (incl. Decimal/Complex, itemsize 16) fits at offset 0.
-            var src = np.array(new Complex[] { new(1, 2), new(3, 4) });
+            using NDArray src = np.array(new Complex[] { new(1, 2), new(3, 4) });
             foreach (NPTypeCode tc in Enum.GetValues(typeof(NPTypeCode)))
             {
                 if (tc == NPTypeCode.Empty || tc == NPTypeCode.String) continue;
-                var g = src.getfield(tc, 0);
-                g.size.Should().Be(2);
-                g.typecode.Should().Be(tc);
+                DType dtype = tc == NPTypeCode.Void ? np.dtype("V8") : DType.From(tc);
+                using NDArray field = src.getfield(dtype, 0);
+                field.size.Should().Be(2);
+                field.typecode.Should().Be(tc);
             }
         }
     }

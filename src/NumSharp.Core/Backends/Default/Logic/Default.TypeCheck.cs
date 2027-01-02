@@ -222,14 +222,16 @@ namespace NumSharp.Backends
                 return NewArray(NPTypeCode.Boolean, new Shape(a.Shape.dimensions, copy: false), true);
 
             // The zeros of imag(x) are laid out like x in one of two orders (PyArray_ISFORTRAN), and == keeps theirs.
-            if (a.GetTypeCode != NPTypeCode.Complex)
+            if (a.GetTypeCode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
                 return NDArray.ones(a.Shape.IsFContiguous && !a.Shape.IsContiguous
                     ? new Shape(a.Shape.dimensions, 'F', copy: false)
                     : new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean).PyArray_Return();
 
-            // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
+            // Complex: the imaginary lane (a strided float view) compared to zero.
             // IEEE `==` gives NumPy's semantics exactly: -0.0 == 0 (real), NaN/Inf != 0 (not real).
-            return Compare(NDArray.imag_(a), NewScalar(0d));
+            using NDArray imaginary = NDArray.imag_(a);
+            using NDArray zero = a.GetTypeCode == NPTypeCode.Complex64 ? NewScalar(0f) : NewScalar(0d);
+            return Compare(imaginary, zero);
         }
 
         /// <inheritdoc />
@@ -242,7 +244,7 @@ namespace NumSharp.Backends
             // `zeros(shape, bool)`. What is tested is the VALUE of the imaginary part, not the dtype.
             // Non-complex short-circuits to all-False from the DIMENSIONS only (not `a.Shape`, whose
             // view strides/offset would make np.zeros emit garbage bytes on a strided/broadcast input).
-            if (a.GetTypeCode != NPTypeCode.Complex)
+            if (a.GetTypeCode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
             {
                 // NumPy returns `res[()]` of `res = zeros(shape, bool)`: for an array that is a VIEW of the fresh buffer
                 // (flags.owndata false), for a 0-d input the scalar; the view takes its own reference on the buffer.
@@ -253,10 +255,10 @@ namespace NumSharp.Backends
                 return new NDArray(a.ndim == 0 ? owner : owner.Alias(owner.Shape)).PyArray_Return();
             }
 
-            // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
+            // Complex: the imaginary lane (a strided float view) compared to zero.
             // IEEE `!=` gives NumPy's semantics exactly: -0.0 != 0 is False, NaN/Inf != 0 is True.
-            using var imaginary = NDArray.imag_(a);
-            using var zero = NewScalar(0d);
+            using NDArray imaginary = NDArray.imag_(a);
+            using NDArray zero = a.GetTypeCode == NPTypeCode.Complex64 ? NewScalar(0f) : NewScalar(0d);
             return NotEqual(imaginary, zero);
         }
 

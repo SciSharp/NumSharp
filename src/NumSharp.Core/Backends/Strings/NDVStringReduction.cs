@@ -61,6 +61,9 @@ namespace NumSharp.Backends.Strings
         /// <summary>True for <c>maximum</c> / <c>argmax</c>, false for <c>minimum</c> / <c>argmin</c>.</summary>
         internal bool IsMax;
 
+        /// <summary>A None-like missing value was compared during an extrema accumulation.</summary>
+        internal bool InvalidComparison;
+
         /// <summary>True when every output cell is still the all-zero cell of a fresh array.</summary>
         internal bool FreshOut;
 
@@ -1383,7 +1386,7 @@ namespace NumSharp.Backends.Strings
                 {
                     result = new NDArray(loopDescr, Shape.NpyIterOutputShape((long[])input.Shape.dimensions.Clone(), new[] { input.Shape }), true);
                     if (result.size != 0)
-                        RunCumSum(input, result, ax, loopDescr, a.dtype, fresh: true);
+                        RunAccumulation(input, result, ax, loopDescr, a.dtype, fresh: true);
                     return result;
                 }
                 // need_outer_iterator: more than one dimension, an out of another dtype (the iterator's UPDATEIFCOPY), an
@@ -1421,13 +1424,13 @@ namespace NumSharp.Backends.Strings
                 }
                 if (!castOut)
                 {
-                    RunCumSum(src, target, ax, loopDescr, inputDescr, fresh: false);
+                    RunAccumulation(src, target, ax, loopDescr, inputDescr, fresh: false);
                     return @out;
                 }
                 // A U out: the accumulation runs into a default StringDType() temporary of the written cells, then NumPy's
                 // write-back casts it in (the iterator casts unsafely).
                 result = new NDArray(loopDescr, new Shape(target.Shape.dimensions, copy: false), true);
-                RunCumSum(src, result, ax, loopDescr, inputDescr, fresh: true);
+                RunAccumulation(src, result, ax, loopDescr, inputDescr, fresh: true);
                 UnmanagedStorage.Copyto(target, result, NPY_CASTING.NPY_UNSAFE_CASTING);
                 return @out;
             }
@@ -1507,7 +1510,8 @@ namespace NumSharp.Backends.Strings
         /// <remarks>The NA rule and the default string come from the effective NA descriptor of (accumulator, input), as
         ///     <see cref="Run"/>'s do: NumPy 2.5's <c>PyUFunc_Accumulate</c> hands its add loop the operands' own
         ///     descriptors.</remarks>
-        private static void RunCumSum(NDArray input, NDArray result, int axis, DType loopDescr, DType inputDescr, bool fresh)
+        private static void RunAccumulation(NDArray input, NDArray result, int axis, DType loopDescr, DType inputDescr, bool fresh,
+            bool? maximum = null)
         {
             const int cell = VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING;
             var inAlloc = input.Storage.VStringSlice.Allocator;
@@ -1529,7 +1533,8 @@ namespace NumSharp.Backends.Strings
                 InStride = input.Shape.strides[axis] * (long)cell,
                 OutStride = result.Shape.strides[axis] * (long)cell,
                 FreshOut = fresh,
-                Name = "add",
+                IsMax = maximum == true,
+                Name = maximum is null ? "add" : maximum.Value ? "maximum" : "minimum",
             };
             var handle = GCHandle.Alloc(ctx);
             VStringAllocator.acquire_allocators(inAlloc, outAlloc);
@@ -1547,8 +1552,10 @@ namespace NumSharp.Backends.Strings
                         outAlloc.TryReserve(ctx.Reserve);
                     }
                     AxisSort.DriveAllButAxis(new[] { input, result }, new[] { NDIterPerOpFlags.READONLY, NDIterPerOpFlags.READWRITE },
-                        axis, s_cumLane, &h);
+                        axis, maximum is null ? s_cumLane : s_extremumLane, &h);
                 }
+                if (ctx.InvalidComparison)
+                    throw new ValueError("Cannot compare null that is not a nan-like value");
             }
             finally
             {
@@ -1562,6 +1569,48 @@ namespace NumSharp.Backends.Strings
 
         /// <summary>The accumulating pass of <c>cumsum</c>, one call per lane (<see cref="CumSumLane"/>).</summary>
         private static readonly NDInnerLoopFunc s_cumLane = static (p, s, c, a) => CumSumLane((byte*)p[0], (byte*)p[1], VStringReduceContext.FromAux(a));
+
+        private static readonly NDInnerLoopFunc s_extremumLane = static (p, s, c, a)
+            => ExtremumLane((byte*)p[0], (byte*)p[1], VStringReduceContext.FromAux(a));
+
+        [NDAnchored]
+        internal static void AccumulateExtremum(NDArray input, NDArray result, int axis, bool maximum)
+        {
+            // COPY_IF_OVERLAP protects the user output from partial writes if a comparison fails.
+            using NDArray temp = !NDMemOverlap.IsElementwiseAlias(input, result) &&
+                NDMemOverlap.SolveMayShareMemory(input, result, maxWork: 1) != MemOverlap.No
+                ? result.TensorEngine.NewArray(result.dtype, result.Shape.ForFreshAllocation(), fillZeros: true)
+                : null;
+            RunAccumulation(input, temp ?? result, axis, result.dtype, input.dtype, fresh: false, maximum: maximum);
+            if (temp is not null)
+                UnmanagedStorage.Copyto(result, temp, NPY_CASTING.NPY_UNSAFE_CASTING);
+        }
+
+        private static void ExtremumLane(byte* input, byte* output, VStringReduceContext ctx)
+        {
+            CopyFirst(ctx, input, output);
+            for (long i = 1; i < ctx.N; i++)
+            {
+                input += ctx.InStride;
+                byte* nextOutput = output + ctx.OutStride;
+                int comparison = 0;
+                // NumPy's _compare sets an error and returns 0. Its inner loop continues as if these cells tied.
+                if (ctx.Rule == VStringNARule.Null && (VStringAllocator.isnull(output) || VStringAllocator.isnull(input)))
+                    ctx.InvalidComparison = true;
+                else
+                    comparison = NDVStringArithmetic.CompareCells(output, ctx.Out, input, ctx.In, ctx.Rule,
+                        ctx.DefaultText, ctx.DefaultSize);
+                if (comparison != 0 || (input != nextOutput && output != nextOutput))
+                {
+                    bool keep = ctx.IsMax ? comparison >= 0 : comparison < 0;
+                    if (keep && output != nextOutput)
+                        VStringAllocator.FreeAndCopy(ctx.Out, ctx.Out, output, nextOutput, ctx.Name);
+                    else if (!keep && input != nextOutput)
+                        VStringAllocator.FreeAndCopy(ctx.In, ctx.Out, input, nextOutput, ctx.Name);
+                }
+                output = nextOutput;
+            }
+        }
 
         /// <summary>
         ///     The arena bytes one lane's accumulation takes in a fresh output: the first element's copy, then every prefix

@@ -5,10 +5,12 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using NumSharp;
+using NumSharp.IO;
 
 namespace NumSharp.Tests.Fuzz
 {
@@ -44,8 +46,392 @@ namespace NumSharp.Tests.Fuzz
         /// <exception cref="NotSupportedException">The key is not a surface op either (an unregistered key).</exception>
         internal static NDArray ApplySurface(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (TryApplyIndexedBinarySurface(op, p, ops, out NDArray indexed))
+                return indexed;
             switch (op)
             {
+                case "from_dlpack":
+                    return np.from_dlpack(ops[0], copy: p["copy"].ValueKind == JsonValueKind.Null ? null : p["copy"].GetBoolean());
+                case "ndarray.__dlpack__":
+                {
+                    using NumSharp.Interop.DLPackCapsule capsule = ops[0].__dlpack__();
+                    return np.from_dlpack(capsule);
+                }
+                case "errstate":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all"), over: SurfNullableStr(p, "over"));
+                    NDArray where = p.ContainsKey("where") ? ops[^2] : null;
+                    NDArray output = p.ContainsKey("where") ? ops[^1] : null;
+                    return SurfStr(p, "ufunc") switch
+                    {
+                        "divide" => np.divide(ops[0], ops[1], output, where),
+                        "sqrt" => np.sqrt(ops[0]),
+                        "exp" => np.exp(ops[0]),
+                        "add" => np.add(ops[0], ops[1]),
+                        "subtract" => np.subtract(ops[0], ops[1]),
+                        "multiply" => np.multiply(ops[0], ops[1]),
+                        "log" => np.log(ops[0], output, where),
+                        "log2" => np.log2(ops[0], output, where),
+                        "log10" => np.log10(ops[0], output, where),
+                        "log1p" => np.log1p(ops[0], output, where),
+                        "arcsin" => np.arcsin(ops[0], output, where),
+                        "arccos" => np.arccos(ops[0], output, where),
+                        "arccosh" => np.arccosh(ops[0], output, where),
+                        "arctanh" => np.arctanh(ops[0], output, where),
+                        "reciprocal" => np.reciprocal(ops[0], output, where),
+                        "square" => np.square(ops[0], output, where),
+                        _ => throw new NotSupportedException("Unknown floating-point oracle ufunc.")
+                    };
+                }
+                case "ufunc.add.outer":
+                case "ufunc.subtract.outer":
+                case "ufunc.multiply.outer":
+                case "ufunc.true_divide.outer":
+                case "ufunc.floor_divide.outer":
+                case "ufunc.power.outer":
+                case "ufunc.float_power.outer":
+                case "ufunc.remainder.outer":
+                case "ufunc.fmod.outer":
+                case "ufunc.maximum.outer":
+                case "ufunc.minimum.outer":
+                case "ufunc.fmax.outer":
+                case "ufunc.fmin.outer":
+                case "ufunc.equal.outer":
+                case "ufunc.not_equal.outer":
+                case "ufunc.less.outer":
+                case "ufunc.less_equal.outer":
+                case "ufunc.greater.outer":
+                case "ufunc.greater_equal.outer":
+                case "ufunc.logical_and.outer":
+                case "ufunc.logical_or.outer":
+                case "ufunc.logical_xor.outer":
+                case "ufunc.bitwise_and.outer":
+                case "ufunc.bitwise_or.outer":
+                case "ufunc.bitwise_xor.outer":
+                case "ufunc.left_shift.outer":
+                case "ufunc.right_shift.outer":
+                case "ufunc.gcd.outer":
+                case "ufunc.lcm.outer":
+                case "ufunc.hypot.outer":
+                case "ufunc.arctan2.outer":
+                case "ufunc.logaddexp.outer":
+                case "ufunc.logaddexp2.outer":
+                case "ufunc.nextafter.outer":
+                case "ufunc.copysign.outer":
+                case "ufunc.heaviside.outer":
+                case "ufunc.ldexp.outer":
+                {
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[2] : null;
+                    NDArray where = p.ContainsKey("mask") ? ops[^1] : null;
+                    using IDisposable errors = p.ContainsKey("err") ? np.errstate(all: SurfStr(p, "err")) : null;
+                    return op switch
+                    {
+                        "ufunc.add.outer" => np.ufunc.add.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.subtract.outer" => np.ufunc.subtract.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.multiply.outer" => np.ufunc.multiply.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.true_divide.outer" => np.ufunc.true_divide.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.floor_divide.outer" => np.ufunc.floor_divide.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.power.outer" => np.ufunc.power.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.float_power.outer" => np.ufunc.float_power.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.remainder.outer" => np.ufunc.remainder.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.fmod.outer" => np.ufunc.fmod.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.maximum.outer" => np.ufunc.maximum.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.minimum.outer" => np.ufunc.minimum.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.fmax.outer" => np.ufunc.fmax.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.fmin.outer" => np.ufunc.fmin.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.equal.outer" => np.ufunc.equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.not_equal.outer" => np.ufunc.not_equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.less.outer" => np.ufunc.less.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.less_equal.outer" => np.ufunc.less_equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.greater.outer" => np.ufunc.greater.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.greater_equal.outer" => np.ufunc.greater_equal.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logical_and.outer" => np.ufunc.logical_and.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logical_or.outer" => np.ufunc.logical_or.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logical_xor.outer" => np.ufunc.logical_xor.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.bitwise_and.outer" => np.ufunc.bitwise_and.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.bitwise_or.outer" => np.ufunc.bitwise_or.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.bitwise_xor.outer" => np.ufunc.bitwise_xor.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.left_shift.outer" => np.ufunc.left_shift.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.right_shift.outer" => np.ufunc.right_shift.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.gcd.outer" => np.ufunc.gcd.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.lcm.outer" => np.ufunc.lcm.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.hypot.outer" => np.ufunc.hypot.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.arctan2.outer" => np.ufunc.arctan2.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logaddexp.outer" => np.ufunc.logaddexp.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.logaddexp2.outer" => np.ufunc.logaddexp2.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.nextafter.outer" => np.ufunc.nextafter.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.copysign.outer" => np.ufunc.copysign.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.heaviside.outer" => np.ufunc.heaviside.outer(ops[0], ops[1], output, where, dtype),
+                        "ufunc.ldexp.outer" => np.ufunc.ldexp.outer(ops[0], ops[1], output, where, dtype),
+                        _ => throw new InvalidOperationException($"Unregistered ufunc outer operation '{op}'.")
+                    };
+                }
+                case "ufunc.subtract.reduce":
+                case "ufunc.true_divide.reduce":
+                case "ufunc.floor_divide.reduce":
+                case "ufunc.power.reduce":
+                case "ufunc.float_power.reduce":
+                case "ufunc.remainder.reduce":
+                case "ufunc.fmod.reduce":
+                case "ufunc.left_shift.reduce":
+                case "ufunc.right_shift.reduce":
+                case "ufunc.gcd.reduce":
+                case "ufunc.lcm.reduce":
+                case "ufunc.hypot.reduce":
+                case "ufunc.arctan2.reduce":
+                case "ufunc.logaddexp.reduce":
+                case "ufunc.logaddexp2.reduce":
+                case "ufunc.nextafter.reduce":
+                case "ufunc.copysign.reduce":
+                case "ufunc.heaviside.reduce":
+                case "ufunc.subtract.accumulate":
+                case "ufunc.true_divide.accumulate":
+                case "ufunc.floor_divide.accumulate":
+                case "ufunc.power.accumulate":
+                case "ufunc.float_power.accumulate":
+                case "ufunc.remainder.accumulate":
+                case "ufunc.fmod.accumulate":
+                case "ufunc.left_shift.accumulate":
+                case "ufunc.right_shift.accumulate":
+                case "ufunc.gcd.accumulate":
+                case "ufunc.lcm.accumulate":
+                case "ufunc.hypot.accumulate":
+                case "ufunc.arctan2.accumulate":
+                case "ufunc.logaddexp.accumulate":
+                case "ufunc.logaddexp2.accumulate":
+                case "ufunc.nextafter.accumulate":
+                case "ufunc.copysign.accumulate":
+                case "ufunc.heaviside.accumulate":
+                case "ufunc.subtract.reduceat":
+                case "ufunc.true_divide.reduceat":
+                case "ufunc.floor_divide.reduceat":
+                case "ufunc.power.reduceat":
+                case "ufunc.float_power.reduceat":
+                case "ufunc.remainder.reduceat":
+                case "ufunc.fmod.reduceat":
+                case "ufunc.left_shift.reduceat":
+                case "ufunc.right_shift.reduceat":
+                case "ufunc.gcd.reduceat":
+                case "ufunc.lcm.reduceat":
+                case "ufunc.hypot.reduceat":
+                case "ufunc.arctan2.reduceat":
+                case "ufunc.logaddexp.reduceat":
+                case "ufunc.logaddexp2.reduceat":
+                case "ufunc.nextafter.reduceat":
+                case "ufunc.copysign.reduceat":
+                case "ufunc.heaviside.reduceat":
+                case "ufunc.ldexp.reduce":
+                    return ApplyOrderedFold(op, p, ops);
+                case "ufunc.equal.reduce":
+                case "ufunc.not_equal.reduce":
+                case "ufunc.less.reduce":
+                case "ufunc.less_equal.reduce":
+                case "ufunc.greater.reduce":
+                case "ufunc.greater_equal.reduce":
+                case "ufunc.equal.accumulate":
+                case "ufunc.not_equal.accumulate":
+                case "ufunc.less.accumulate":
+                case "ufunc.less_equal.accumulate":
+                case "ufunc.greater.accumulate":
+                case "ufunc.greater_equal.accumulate":
+                case "ufunc.equal.reduceat":
+                case "ufunc.not_equal.reduceat":
+                case "ufunc.less.reduceat":
+                case "ufunc.less_equal.reduceat":
+                case "ufunc.greater.reduceat":
+                case "ufunc.greater_equal.reduceat":
+                    return ApplyComparisonReduction(op, p, ops);
+                case "ufunc.logical_and.reduce":
+                case "ufunc.logical_or.reduce":
+                case "ufunc.logical_xor.reduce":
+                case "ufunc.bitwise_and.reduce":
+                case "ufunc.bitwise_or.reduce":
+                case "ufunc.bitwise_xor.reduce":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    NDArray mask = p.ContainsKey("mask") ? ops[^1] : null;
+                    object initial = !p.TryGetValue("initial", out JsonElement init) ? Missing.Value
+                        : init.ValueKind is JsonValueKind.Null ? null : init.GetInt64();
+                    bool keepdims = ParseKeepdims(p);
+                    return op switch
+                    {
+                        "ufunc.logical_and.reduce" => np.ufunc.logical_and.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.logical_or.reduce" => np.ufunc.logical_or.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.logical_xor.reduce" => np.ufunc.logical_xor.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.bitwise_and.reduce" => np.ufunc.bitwise_and.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.bitwise_or.reduce" => np.ufunc.bitwise_or.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        _ => np.ufunc.bitwise_xor.reduce(ops[0], axis, dtype, output, keepdims, initial, mask)
+                    };
+                }
+                case "ufunc.logical_and.accumulate":
+                case "ufunc.logical_or.accumulate":
+                case "ufunc.logical_xor.accumulate":
+                case "ufunc.bitwise_and.accumulate":
+                case "ufunc.bitwise_or.accumulate":
+                case "ufunc.bitwise_xor.accumulate":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    return op switch
+                    {
+                        "ufunc.logical_and.accumulate" => np.ufunc.logical_and.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.logical_or.accumulate" => np.ufunc.logical_or.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.logical_xor.accumulate" => np.ufunc.logical_xor.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.bitwise_and.accumulate" => np.ufunc.bitwise_and.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.bitwise_or.accumulate" => np.ufunc.bitwise_or.accumulate(ops[0], axis, dtype, output),
+                        _ => np.ufunc.bitwise_xor.accumulate(ops[0], axis, dtype, output)
+                    };
+                }
+                case "ufunc.logical_and.reduceat":
+                case "ufunc.logical_or.reduceat":
+                case "ufunc.logical_xor.reduceat":
+                case "ufunc.bitwise_and.reduceat":
+                case "ufunc.bitwise_or.reduceat":
+                case "ufunc.bitwise_xor.reduceat":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    int[] indices = ParseIntArray(p["indices"]);
+                    return op switch
+                    {
+                        "ufunc.logical_and.reduceat" => np.ufunc.logical_and.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.logical_or.reduceat" => np.ufunc.logical_or.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.logical_xor.reduceat" => np.ufunc.logical_xor.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.bitwise_and.reduceat" => np.ufunc.bitwise_and.reduceat(ops[0], indices, axis, dtype, output),
+                        "ufunc.bitwise_or.reduceat" => np.ufunc.bitwise_or.reduceat(ops[0], indices, axis, dtype, output),
+                        _ => np.ufunc.bitwise_xor.reduceat(ops[0], indices, axis, dtype, output)
+                    };
+                }
+                case "ufunc.fmax.reduce":
+                case "ufunc.fmin.reduce":
+                case "ufunc.add.reduce":
+                case "ufunc.multiply.reduce":
+                case "ufunc.maximum.reduce":
+                case "ufunc.minimum.reduce":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = p.ContainsKey("out") ? ops[1] : null;
+                    NDArray mask = p.ContainsKey("mask") ? ops[^1] : null;
+                    object initial = !p.TryGetValue("initial", out JsonElement init) ? Missing.Value
+                        : init.ValueKind is JsonValueKind.Null ? null : init.GetInt64();
+                    bool keepdims = ParseKeepdims(p);
+                    return op switch
+                    {
+                        "ufunc.fmax.reduce" => np.ufunc.fmax.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.fmin.reduce" => np.ufunc.fmin.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.add.reduce" => np.ufunc.add.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.multiply.reduce" => np.ufunc.multiply.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        "ufunc.maximum.reduce" => np.ufunc.maximum.reduce(ops[0], axis, dtype, output, keepdims, initial, mask),
+                        _ => np.ufunc.minimum.reduce(ops[0], axis, dtype, output, keepdims, initial, mask)
+                    };
+                }
+                case "ufunc.fmax.reduceat":
+                case "ufunc.fmin.reduceat":
+                case "ufunc.add.reduceat":
+                case "ufunc.multiply.reduceat":
+                case "ufunc.maximum.reduceat":
+                case "ufunc.minimum.reduceat":
+                case "ufunc.fmax.accumulate":
+                case "ufunc.fmin.accumulate":
+                case "ufunc.add.accumulate":
+                case "ufunc.multiply.accumulate":
+                case "ufunc.maximum.accumulate":
+                case "ufunc.minimum.accumulate":
+                {
+                    NDAxis? axis = SurfaceUfuncAxis(p);
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    NDArray output = ops.Length > 1 ? ops[1] : null;
+                    return op switch
+                    {
+                        "ufunc.fmax.reduceat" => np.ufunc.fmax.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.fmin.reduceat" => np.ufunc.fmin.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.add.reduceat" => np.ufunc.add.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.multiply.reduceat" => np.ufunc.multiply.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.maximum.reduceat" => np.ufunc.maximum.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.minimum.reduceat" => np.ufunc.minimum.reduceat(ops[0], ParseIntArray(p["indices"]), axis, dtype, output),
+                        "ufunc.fmax.accumulate" => np.ufunc.fmax.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.fmin.accumulate" => np.ufunc.fmin.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.add.accumulate" => np.ufunc.add.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.multiply.accumulate" => np.ufunc.multiply.accumulate(ops[0], axis, dtype, output),
+                        "ufunc.maximum.accumulate" => np.ufunc.maximum.accumulate(ops[0], axis, dtype, output),
+                        _ => np.ufunc.minimum.accumulate(ops[0], axis, dtype, output)
+                    };
+                }
+                case "ufunc.add.at":
+                case "ufunc.maximum.at":
+                case "ufunc.subtract.at":
+                case "ufunc.multiply.at":
+                case "ufunc.true_divide.at":
+                case "ufunc.remainder.at":
+                case "ufunc.minimum.at":
+                case "ufunc.fmax.at":
+                case "ufunc.fmin.at":
+                case "ufunc.logical_and.at":
+                case "ufunc.logical_or.at":
+                case "ufunc.logical_xor.at":
+                case "ufunc.bitwise_and.at":
+                case "ufunc.bitwise_or.at":
+                case "ufunc.bitwise_xor.at":
+                case "ufunc.negative.at":
+                case "ufunc.absolute.at":
+                case "ufunc.square.at":
+                {
+                    object indices = SurfaceAtIndex(p["indices"], ops);
+                    switch (op)
+                    {
+                        case "ufunc.add.at": np.ufunc.add.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.maximum.at": np.ufunc.maximum.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.subtract.at": np.ufunc.subtract.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.multiply.at": np.ufunc.multiply.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.true_divide.at": np.ufunc.true_divide.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.remainder.at": np.ufunc.remainder.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.minimum.at": np.ufunc.minimum.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.fmax.at": np.ufunc.fmax.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.fmin.at": np.ufunc.fmin.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.logical_and.at": np.ufunc.logical_and.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.logical_or.at": np.ufunc.logical_or.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.logical_xor.at": np.ufunc.logical_xor.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.bitwise_and.at": np.ufunc.bitwise_and.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.bitwise_or.at": np.ufunc.bitwise_or.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.bitwise_xor.at": np.ufunc.bitwise_xor.at(ops[0], indices, ops[1]); break;
+                        case "ufunc.negative.at": np.ufunc.negative.at(ops[0], indices); break;
+                        case "ufunc.absolute.at": np.ufunc.absolute.at(ops[0], indices); break;
+                        case "ufunc.square.at": np.ufunc.square.at(ops[0], indices); break;
+                    }
+                    return ops[0];
+                }
+                case "isnat":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    return np.isnat(temporal);
+                }
+                case "is_busday":
+                    return ApplyIsBusday(p, ops);
+                case "busday_count":
+                case "busday_offset":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray dates = ops[0].view(day);
+                    using NDArray holidays = ops[2].view(day);
+                    string week = SurfStr(p, "weekmask");
+                    if (op == "busday_count")
+                    {
+                        using NDArray ends = ops[1].view(day);
+                        return np.busday_count(dates, ends, weekmask: week, holidays: holidays);
+                    }
+                    using NDArray shifted = np.busday_offset(dates, ops[1], SurfStr(p, "roll"), weekmask: week, holidays: holidays);
+                    if (shifted.dtype != day)
+                        throw new InvalidOperationException($"busday_offset produced {shifted.dtype}, expected {day}.");
+                    return shifted.view(DType.Int64);
+                }
+                case "genfromtxt":
+                    return (NDArray)SurfaceGenFromTxt(p, false);
                 case "linalg.cross": return np.linalg.cross(ops[0], ops[1], SurfInt(p, "axis"));
                 case "linalg.diagonal": return np.linalg.diagonal(ops[0], SurfInt(p, "offset"));
                 case "linalg.outer": return np.linalg.outer(ops[0], ops[1]);
@@ -196,7 +582,7 @@ namespace NumSharp.Tests.Fuzz
             // The iteration objects, the buffer size, ndarray.data and np.frompyfunc (OpRegistry.Surface.Objects.cs).
             if (TrySurfaceObject(op, p, ops, out var objectResult))
                 return objectResult;
-            throw new NotSupportedException($"op '{op}' is not registered in OpRegistry");
+            return ApplyUnaryAtSurface(op, p, ops);
         }
 
         // ---- tuple results ----------------------------------------------------------------------------------------
@@ -211,6 +597,19 @@ namespace NumSharp.Tests.Fuzz
         {
             switch (op)
             {
+                case "ufunc.divmod.outer":
+                {
+                    DType dtype = p.ContainsKey("dtype") ? SurfDType(p, "dtype") : null;
+                    (NDArray Quotient, NDArray Remainder) output = p.ContainsKey("out") ? (ops[2], ops[3]) : default;
+                    NDArray where = p.ContainsKey("mask") ? ops[^1] : null;
+                    (NDArray quotient, NDArray remainder) = np.ufunc.divmod.outer(ops[0], ops[1], output, where, dtype);
+                    return [quotient, remainder];
+                }
+                case "genfromtxt":
+                {
+                    NDMaskedArray masked = (NDMaskedArray)SurfaceGenFromTxt(p, true);
+                    return new[] { masked._data, masked._mask };
+                }
                 case "histogram":
                 {
                     var r = Histogram(p, ops);
@@ -256,8 +655,145 @@ namespace NumSharp.Tests.Fuzz
         /// <exception cref="NotSupportedException">The key is not a surface text op either.</exception>
         internal static string ApplySurfaceText(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (op == "floating_error_protocol")
+                return ApplyFloatingErrorProtocol(p);
+            if (op == "ufunc_object")
+                return UFuncObjectText(p, ops);
+            if (op == "array_dispatch")
+                return ArrayDispatchText(p);
+            if (op == "array_exchange")
+                return ApplyArrayExchange(p);
+            if (op == "record_metadata")
+                return ApplyRecordMetadata(p);
+            if (op == "numpy_version")
+                return ApplyNumpyVersion(p);
+            if (op == "runtime_metadata")
+                return ApplyRuntimeMetadata(p);
+            if (op == "random_protocol")
+                return ApplyRandomProtocols(p);
+            if (op.StartsWith("recfunctions.", StringComparison.Ordinal))
+                return ApplyRecFunctions(op["recfunctions.".Length..], p);
             switch (op)
             {
+                case "ndarray.__dlpack_device__": return ops[0].__dlpack_device__().ToString();
+                case "dtypes.register_dlpack_dtype": return ApplyDLPackRegistration(p);
+                case "ctypeslib.as_array":
+                case "ctypeslib.as_ctypes":
+                case "ctypeslib.load_library": return ApplyCtypesLib(op, p);
+                case "geterr":
+                {
+                    using IDisposable scope = np.errstate(all: SurfNullableStr(p, "all") ?? "warn",
+                        under: SurfNullableStr(p, "under") ?? "ignore", divide: SurfNullableStr(p, "divide"),
+                        invalid: SurfNullableStr(p, "invalid"), over: SurfNullableStr(p, "over"));
+                    return string.Join(",", np.geterr().Values);
+                }
+                case "seterr":
+                {
+                    using IDisposable scope = np.errstate(all: "ignore");
+                    Dictionary<string, string> previous = np.seterr(all: SurfNullableStr(p, "all"), divide: SurfNullableStr(p, "divide"));
+                    return string.Join(",", previous.Values) + "/" + string.Join(",", np.geterr().Values);
+                }
+                case "geterrcall":
+                {
+                    string kind = SurfNullableStr(p, "handler");
+                    using StringWriter writer = kind == "writer" ? new StringWriter(CultureInfo.InvariantCulture) : null;
+                    Action<string, int> callback = static (_, _) => { };
+                    object handler = kind == "writer" ? writer : kind is null ? null : callback;
+                    using IDisposable scope = np.errstate(call: handler);
+                    if (kind is null)
+                        return PyRepr(np.geterrcall());
+                    if (kind == "nested")
+                    {
+                        bool disabled;
+                        using (np.errstate(call: null))
+                            disabled = np.geterrcall() is null;
+                        return PyRepr(disabled) + "/" + PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                    }
+                    return PyRepr(ReferenceEquals(handler, np.geterrcall()));
+                }
+                case "seterrcall":
+                {
+                    using IDisposable scope = np.errstate(call: null, all: "call");
+                    List<(string kind, int flags)> events = new List<(string kind, int flags)>();
+                    Action<string, int> handler = (kind, flags) => events.Add((kind, flags));
+                    object previous = np.seterrcall(handler);
+                    using NDArray result = np.divide(ops[0], ops[1]);
+                    return PyRepr(previous) + "/" + string.Join(",", events.Select(item => $"{item.kind}:{item.flags}"));
+                }
+                case "datetime_as_string":
+                {
+                    using NDArray temporal = ops[0].view(np.dtype(SurfStr(p, "dtype")));
+                    using NDArray formatted = np.datetime_as_string(temporal, SurfNullableStr(p, "unit"), SurfStr(p, "tz"));
+                    StringBuilder text = new(formatted.dtype.str);
+                    text.Append(':');
+                    for (long i = 0; i < formatted.size; i++)
+                    {
+                        if (i != 0)
+                            text.Append('|');
+                        text.Append((string)formatted.GetAtIndex(i));
+                    }
+                    return text.ToString();
+                }
+                case "busdaycalendar":
+                {
+                    DType day = np.dtype("M8[D]");
+                    using NDArray holidays = ops[0].view(day);
+                    NDBusinessDayCalendar calendar = np.busdaycalendar(SurfStr(p, "weekmask"), holidays);
+                    using NDArray week = calendar.weekmask;
+                    using NDArray normalized = calendar.holidays;
+                    using NDArray counts = normalized.view(DType.Int64);
+                    return PyRepr(week.tolist()) + "/" + PyRepr(counts.tolist());
+                }
+                case "rec.fromarrays":
+                {
+                    using NDRecArray records = np.rec.fromarrays(ops, formats: SurfNullableStr(p, "formats"), names: SurfStr(p, "names"));
+                    return PackedRecordText(records);
+                }
+                case "rec.array":
+                case "rec.find_duplicate":
+                case "rec.format_parser.dtype":
+                case "rec.fromfile":
+                case "rec.fromrecords":
+                case "rec.fromstring":
+                    return ApplyRecordConstructor(op, p);
+                case "record_operator":
+                    return ApplyRecordOperator(p);
+                case "record.__getitem__":
+                case "record.__repr__":
+                case "record.__str__":
+                case "record.pprint":
+                case "recarray.__repr__":
+                case "recarray.__str__":
+                case "recarray.field":
+                case "memmap.__repr__":
+                case "memmap.__str__":
+                    return ApplyRecordProtocol(op, p);
+                case "masked_container":
+                    return ApplyMaskedContainer(p);
+                case "masked_records":
+                    return ApplyMaskedRecords(p);
+                case "existing_array_protocol":
+                    return ApplyExistingArrayProtocol(p);
+                case "array_metadata":
+                case "array_mutation":
+                case "array_protocol":
+                    return ApplyArrayLifecycle(op, p);
+                case "mrecords":
+                    return ApplyMRecords(p);
+                case "fromregex":
+                {
+                    string text = SurfStr(p, "text");
+                    using TextReader reader = new StringReader(text);
+                    using Stream stream = p["binary"].GetBoolean() ? new MemoryStream(Encoding.Latin1.GetBytes(text)) : null;
+                    using NDArray records = np.fromregex((object)stream ?? reader, SurfStr(p, "regexp"), np.dtype(SurfStr(p, "dtype")));
+                    return PackedRecordText(records);
+                }
+                case "genfromtxt.records":
+                {
+                    bool mask = p.TryGetValue("usemask", out JsonElement option) && option.GetBoolean();
+                    object result = SurfaceGenFromTxt(p, mask);
+                    return LoadedRecordText(result);
+                }
                 case "array2string":
                     return np.array2string(ops[0],
                         max_line_width: SurfNullableInt(p, "max_line_width"),
@@ -303,6 +839,12 @@ namespace NumSharp.Tests.Fuzz
                     var (unit, count) = np.datetime_data(SurfStr(p, "dtype"));
                     return "(" + PyRepr(unit) + ", " + PyRepr(count) + ")";
                 }
+                case "ndarray.bit_count":
+                case "ndarray.numerator":
+                case "ndarray.denominator":
+                case "ndarray.is_integer":
+                case "ndarray.as_integer_ratio":
+                    return ScalarNumericMember(op, p, ops[0]);
                 case "ndarray.tolist": return PyRepr(ops[0].tolist());
                 case "fromiter":
                 {
@@ -331,6 +873,54 @@ namespace NumSharp.Tests.Fuzz
             if (TrySurfaceObjectText(op, p, ops, out var objectText))
                 return objectText;
             throw new NotSupportedException($"text op '{op}' is not registered in OpRegistry");
+        }
+
+        private static string ScalarNumericMember(string op, IReadOnlyDictionary<string, JsonElement> p, NDArray operand)
+        {
+            using NDArray scalar = NDArray.Scalar(operand.GetAtIndex(0), np.dtype(SurfStr(p, "dtype")));
+            switch (op)
+            {
+                case "ndarray.bit_count": return scalar.bit_count().ToString(CultureInfo.InvariantCulture);
+                case "ndarray.numerator":
+                {
+                    NDArray numerator = scalar.numerator;
+                    if (!ReferenceEquals(numerator, scalar))
+                    {
+                        numerator.Dispose();
+                        throw new InvalidOperationException("The numerator must be the integer scalar itself.");
+                    }
+                    return Convert.ToString(numerator.GetAtIndex(0), CultureInfo.InvariantCulture);
+                }
+                case "ndarray.denominator": return scalar.denominator.ToString(CultureInfo.InvariantCulture);
+                case "ndarray.is_integer": return scalar.is_integer() ? "True" : "False";
+                case "ndarray.as_integer_ratio":
+                {
+                    (BigInteger numerator, BigInteger denominator) = scalar.as_integer_ratio();
+                    return string.Create(CultureInfo.InvariantCulture, $"({numerator}, {denominator})");
+                }
+                default: throw new NotSupportedException(op);
+            }
+        }
+
+        private static string LoadedRecordText(object result)
+        {
+            switch (result)
+            {
+                case NDMaskedArray masked:
+                    using (NDArray values = masked._data)
+                    using (NDArray mask = masked._mask)
+                        return PackedRecordText(values) + "/" + PackedRecordText(mask);
+                case NDArray data:
+                    using (data)
+                        return PackedRecordText(data);
+                case Array columns:
+                    List<string> rendered = new(columns.Length);
+                    foreach (object column in columns)
+                        rendered.Add(LoadedRecordText(column));
+                    return string.Join(";", rendered);
+                default:
+                    throw new InvalidOperationException("Unexpected result from genfromtxt.");
+            }
         }
 
         // ---- dtype results ----------------------------------------------------------------------------------------
@@ -895,7 +1485,97 @@ namespace NumSharp.Tests.Fuzz
         private static string SurfNullableStr(IReadOnlyDictionary<string, JsonElement> p, string key)
             => p.TryGetValue(key, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() : null;
 
+        private static NDAxis? SurfaceUfuncAxis(IReadOnlyDictionary<string, JsonElement> p)
+        {
+            if (!p.TryGetValue("axis", out JsonElement axis))
+                return new NDAxis(0);
+            return axis.ValueKind switch
+            {
+                JsonValueKind.Null => (NDAxis?)null,
+                JsonValueKind.Array => (NDAxis?)ParseIntArray(axis),
+                _ => new NDAxis(axis.GetInt32())
+            };
+        }
+
+        /// <summary>Decodes an index passed to a ufunc's in-place method.</summary>
+        private static object SurfaceAtIndex(JsonElement spec, NDArray[] ops)
+        {
+            if (spec.ValueKind == JsonValueKind.Object && spec.TryGetProperty("op", out JsonElement op))
+                return ops[op.GetInt32()];
+            if (spec.ValueKind == JsonValueKind.Object && spec.TryGetProperty("tuple", out JsonElement tuple))
+            {
+                object[] items = tuple.EnumerateArray().Select(item => SurfaceAtIndex(item, ops)).ToArray();
+                return items.Length switch
+                {
+                    0 => default(ValueTuple),
+                    1 => ValueTuple.Create(items[0]),
+                    2 => (items[0], items[1]),
+                    3 => (items[0], items[1], items[2]),
+                    _ => throw new NotSupportedException("Unsupported ufunc.at oracle tuple length.")
+                };
+            }
+            return spec.ValueKind switch
+            {
+                JsonValueKind.Number => spec.GetInt64(),
+                JsonValueKind.Array => ParseIntArray(spec),
+                JsonValueKind.String => spec.GetString(),
+                JsonValueKind.Null => null,
+                _ => spec.GetBoolean()
+            };
+        }
+
+        private static object SurfaceGenFromTxt(IReadOnlyDictionary<string, JsonElement> p, bool useMask)
+        {
+            object delimiter = p.TryGetValue("delimiter", out JsonElement sep) && sep.ValueKind == JsonValueKind.Array
+                ? ParseIntArray(sep) : Value("delimiter");
+            object usecols = Value("usecols");
+            Dictionary<int, Func<string, object>> converters = new Dictionary<int, Func<string, object>>();
+            foreach (JsonElement column in p["converter_cols"].EnumerateArray())
+            {
+                converters.Add(column.GetInt32(), text =>
+                {
+                    if (double.TryParse(text.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                        return parsed / 100;
+                    throw new ValueError("invalid percentage");
+                });
+            }
+            string[] lines = p["lines"].EnumerateArray().Select(line => line.GetString()).ToArray();
+            return np.genfromtxt(lines, dtype: p.ContainsKey("dtype") ? Value("dtype") : "float64",
+                comments: p.ContainsKey("comments") ? (string)Value("comments") : "#",
+                delimiter: delimiter, skip_header: (int?)Value("skip_header") ?? 0,
+                skip_footer: (int?)Value("skip_footer") ?? 0, converters: converters, missing_values: Value("missing_values"),
+                filling_values: Value("filling_values"), usecols: usecols, names: StringList("names"),
+                excludelist: StringList("excludelist"), deletechars: (string)Value("deletechars"),
+                replace_space: (string)Value("replace_space") ?? "_", defaultfmt: (string)Value("defaultfmt") ?? "f%i",
+                case_sensitive: Value("case_sensitive"), autostrip: (bool?)Value("autostrip") ?? false,
+                unpack: (bool?)Value("unpack") ?? false, usemask: useMask, loose: (bool?)Value("loose") ?? true,
+                invalid_raise: (bool?)Value("invalid_raise") ?? true, max_rows: (int?)Value("max_rows"),
+                encoding: (string)Value("encoding"), ndmin: (int?)Value("ndmin") ?? 0);
+
+            object Value(string key) => p.TryGetValue(key, out JsonElement value) ? ConvertValue(value) : null;
+            object StringList(string key) => p.TryGetValue(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
+                ? value.EnumerateArray().Select(item => item.GetString()).ToArray() : Value(key);
+
+            static object ConvertValue(JsonElement value) => value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.False => false,
+                JsonValueKind.True => true,
+                JsonValueKind.Number => value.TryGetInt32(out int whole) ? (object)whole : value.GetDouble(),
+                JsonValueKind.Array => value.EnumerateArray().Select(ConvertValue).ToArray(),
+                JsonValueKind.Object => value.EnumerateObject().ToDictionary(
+                    pair => int.TryParse(pair.Name, CultureInfo.InvariantCulture, out int index)
+                        ? (object)index : pair.Name, pair => ConvertValue(pair.Value)),
+                _ => throw new NotSupportedException("Unknown genfromtxt oracle argument.")
+            };
+        }
+
         /// <summary>An optional dtype param (absent or null → null, NumPy's <c>dtype=None</c>).</summary>
+        private static string PackedRecordText(NDArray records)
+            => PyLiteral.Repr(np.lib.format.dtype_to_descr(records.dtype)) + ":" + PyRepr(records.shape)
+                + ":" + Convert.ToHexString(records.tobytes()).ToLowerInvariant();
+
         private static DType SurfDType(IReadOnlyDictionary<string, JsonElement> p, string key)
         {
             string s = SurfNullableStr(p, key);

@@ -35,11 +35,14 @@ namespace NumSharp.Backends
         /// <remarks>Bit-identical to win-amd64 NumPy 2.4.2 (<see cref="Math.ScaleB(double,int)"/> IS <c>ldexp</c>).</remarks>
         public override NDArray Ldexp(NDArray x1, NDArray x2, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (dtype is not null)
+                ThrowIfNotGeneralDType(dtype);
+            if (Strings.NDStringUfuncs.OutWhereError(@out, where) is { } error)
+                throw error;
+
             // ldexp has float x int loops only; text in either operand is refused with the legacy resolver's text, after
             // NumPy's out= / where= parse (a read-only out, then a non-bool mask), which the guard reports first.
             Strings.NDStringUfuncs.ThrowIfBinary("ldexp", x1, x2, @out, null, where);
-            // NumPy validation order: where parse -> input coercion / loop resolution -> out cast -> shape.
-            ValidateWhereMask(where);
 
             NPTypeCode floatType;
             if (dtype is not null)
@@ -49,7 +52,7 @@ namespace NumSharp.Backends
                 // int64 exponent (probed over 288 x1 / x2 / dtype triples, 2.4.2). Its text is the signature one, raised
                 // before (and instead of) the default resolver's "not supported for the input types". The casts are
                 // DTypeCasting's own (what np.can_cast answers with): an engine file does not call up into np.*.
-                var loop = dtype.typecode;
+                NPTypeCode loop = dtype.typecode;
                 if (loop != NPTypeCode.Half && loop != NPTypeCode.Single && loop != NPTypeCode.Double
                     || !DTypeCasting.CanCastTypeTo(x1.dtype, dtype, NPY_CASTING.NPY_SAFE_CASTING)
                     || !DTypeCasting.CanCastTypeTo(x2.dtype, DType.Int64, NPY_CASTING.NPY_SAFE_CASTING))
@@ -59,19 +62,26 @@ namespace NumSharp.Backends
             else
             {
                 // ldexp has float×int loops only; a complex mantissa or a non-integer exponent coerces to no loop.
-                if (x1.GetTypeCode == NPTypeCode.Complex)
+                if (x1.dtype.kind is 'c' or 'M' or 'm' or 'V')
                     throw LdexpNoLoop();
                 ValidateLdexpExponent(x2);
                 floatType = ResolveUnaryFloatReturnType(x1, null, "ldexp"); // x2 has no say in the result dtype
             }
             // out= must accept a same_kind cast from the loop dtype (a float32 result up-casts into a float64 out).
             if (@out is not null)
-                ValidateOutCast(floatType, @out.typecode, "ldexp");
+                ValidateResolvedOutput("ldexp", 1, NPY_CASTING.NPY_SAME_KIND_CASTING, DType.From(floatType), @out.dtype, 2);
 
             // A fresh result takes NumPy's ufunc output layout (parity QA-36): the kernels write C, so a non-C K order of
             // the operands is computed over the operands transposed into it and relabelled. After every check above, so
             // NumPy's error order holds; a caller's out keeps its own layout.
             // A fresh 0-d result is NumPy's scalar (the ufunc's PyArray_Return, a no-op for an array with dimensions).
+            FloatingPointErrors.State errors = FloatingPointErrors.Active;
+            if (floatType != NPTypeCode.Decimal &&
+                (@out is not null || where is not null || (errors?.Needed ?? FloatingPointStatus.None) != FloatingPointStatus.None ||
+                 !x1.dtype.isnative || !x2.dtype.isnative || !x1.Storage.IsDataAligned || !x2.Storage.IsDataAligned ||
+                 x1.Shape.IsBroadcasted || x2.size != 1 && (x2.Shape.IsBroadcasted || !SameDimensions(x1.Shape, x2.Shape))))
+                return LdexpViaIterator(x1, x2, dtype ?? DType.From(floatType), @out, where, errors);
+
             if (@out is null)
                 return KOrderBinary(x1, x2, (engine: this, floatType, where),
                     static (s, a, b) => s.engine.LdexpCompute(a, b, s.floatType, null, s.where),

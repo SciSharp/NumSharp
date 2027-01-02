@@ -403,6 +403,66 @@ namespace NumSharp.Tests.Fourier
         }
 
         [TestMethod]
+        public void NativeSinglePrecisionOutputsKeepTheBatchedPath()
+        {
+            using NDArray line = np.arange(12 * 35, dtype: np.float32);
+            using NDArray matrix = line.reshape(12, 35);
+            using NDArray reversed = matrix[":, ::-1"];
+            using NDArray spectrum = np.fft.rfft(reversed);
+            foreach (string norm in new[] { "backward", "ortho" })
+            {
+                Func<NDArray>[] transforms =
+                {
+                    () => np.fft.fft(reversed, n: 33, norm: norm),
+                    () => np.fft.rfft(reversed, n: 34, norm: norm),
+                    () => np.fft.irfft(spectrum, n: 34, norm: norm),
+                };
+                foreach (Func<NDArray> transform in transforms)
+                {
+                    NDArray reference;
+                    PocketFFTDriver.DisableBatchedRun = true;
+                    try { reference = transform(); }
+                    finally { PocketFFTDriver.DisableBatchedRun = false; }
+                    using (reference)
+                    {
+                        long before = PocketFFTDriver.BatchedRuns;
+                        using NDArray result = transform();
+                        if (FftLaneWidth.Double > 1 && FftLaneWidth.Single > 1)
+                            Assert.AreEqual(before + 1, PocketFFTDriver.BatchedRuns);
+                        Assert.AreEqual(reference.dtype, result.dtype);
+                        CollectionAssert.AreEqual(reference.tobytes(), result.tobytes());
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public unsafe void NativeSinglePrecisionPreservesWriteOrderInOverlappingOutput(bool ownsData)
+        {
+            using NDArray line = np.arange(32, dtype: np.float32);
+            using NDArray input = line.reshape(8, 4);
+            for (int row = 0; row < 8; row++)
+                input.SetAtIndex((float)(2 * (4 * row + 1)), 4 * row + 1L);
+            using NDArray backing = ownsData ? null : np.zeros(11, DType.Complex64);
+            Shape shape = new(8, 4);
+            long[] strides = { 8L, 8L };
+            using NDArray output = ownsData ? np.ndarray(shape, dtype: DType.Complex64, strides: strides)
+                : np.lib.stride_tricks.as_strided(backing, shape: shape, strides: strides, writeable: true);
+            Assert.AreEqual(ownsData, output.flags.owndata);
+            long before = PocketFFTDriver.BatchedRuns;
+            Assert.AreSame(output, np.fft.fft(input, @out: output));
+            Assert.AreEqual(before, PocketFFTDriver.BatchedRuns);
+            Complex64[] expected =
+            {
+                new(7, 0), new(27, 0), new(47, 0), new(67, 0), new(87, 0), new(107, 0),
+                new(127, 0), new(147, 0), new(-2, -27), new(-31, 0), new(-2, 27)
+            };
+            CollectionAssert.AreEqual(expected, new ReadOnlySpan<Complex64>(output.Address, expected.Length).ToArray());
+        }
+
+        [TestMethod]
         public void ExceptionalStridedLinesKeepTheScalarNaNPayloadAndSign()
         {
             const int rows = 9, length = 97;

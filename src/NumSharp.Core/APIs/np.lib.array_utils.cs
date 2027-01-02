@@ -39,7 +39,7 @@ namespace NumSharp
                     long itemsize = a.dtypesize;
                     // __array_interface__['data'][0]: the address of the view's first element (the buffer start plus the
                     // view's offset, which counts items).
-                    long low = (long)((byte*)a.Storage.Address + shape.offset * itemsize);
+                    long low = (long)a.Storage.DataAddress;
                     long high = low;
 
                     if (shape.IsContiguous)
@@ -51,10 +51,11 @@ namespace NumSharp
 
                     long[] dims = shape.dimensions ?? System.Array.Empty<long>();
                     long[] strides = shape.strides ?? System.Array.Empty<long>();
+                    int unit = a.Storage.StrideUnit;
                     for (int i = 0; i < dims.Length; i++)
                     {
                         // NumSharp's strides count items; the interface's count bytes.
-                        long reach = (dims[i] - 1) * strides[i] * itemsize;
+                        long reach = (dims[i] - 1) * strides[i] * unit;
                         if (strides[i] < 0)
                             low += reach;
                         else

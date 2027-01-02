@@ -83,6 +83,12 @@ A view keeps its source's engine (`UnmanagedStorage.Engine`: `Alias`, the new-st
   `NDArray.Greater.cs` / `NDArray.Lower.cs` (comparisons returning `NDArray<bool>`). Indexing is
   `Selection/NDArray.Indexing*.cs` (`selection-indexing.md`).
 
+- A packed record field can start an `int32` every five bytes, and a non-native field retains its byte order.
+  These views keep the same counted buffer and use byte units for `Shape.offset`, `Shape.strides` and the buffer extent.
+  Use `UnmanagedStorage.StrideUnit` to scale a layout quantity, `ItemBytes` for the size of a cell, and `DataAddress`
+  for the first cell's address in a byte-aware path. `Address` and `InternalArray` guard paths that assume offsets
+  are typed element indices. Typed element access and descriptor transfers read and write the underlying bytes directly.
+
 A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
 - Every NDArray holds one counted reference on its storage's slice (`TryAddRef` at construction, `Release` on `Dispose`),
   and an ordinary view shares the owner's slice.
@@ -131,8 +137,9 @@ dimensions, so `np.empty(x.Shape)` must not hand the allocator the view's addres
   is always writeable.
 - A zero-size allocation gets ALL-ZERO strides, whatever layout was asked for (`PyArray_NewFromDescr_int`: "Make sure all
   the strides are 0"): `np.zeros((2, 0, 3))`, an empty ufunc result, an empty keepdims reduction. A VIEW of extent 0
-  is not an allocation and keeps the strides its slicing computed in NumPy (`a[:0]` of a (4, 3) int64 array has
-  `(24, 8)`; NumSharp zeroes the empty axis's stride there, `OpenBugs.EmptyStrides.cs`). The buffer export recomputes
+  is not an allocation and keeps the strides its slicing computed (`a[:0]` of a (4, 3) int64 array has `(24, 8)`).
+  On an empty indexed axis NumPy resets the step to 1 and start to 0, so `Shape.Slice` uses the parent's stride.
+  The buffer export recomputes
   strides for every contiguous array (`MemoryView.strides`, NumPy's `_buffer_info_new`), so
   `np.empty((0, 3)).data.strides` is `(24, 8)`.
 - A shape used only for its dimensions (NumPy's `size` tuple, every `np.random` sampler) goes through the stricter

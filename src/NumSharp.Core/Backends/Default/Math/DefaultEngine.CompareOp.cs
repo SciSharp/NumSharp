@@ -64,6 +64,13 @@ namespace NumSharp.Backends
             var lhsType = lhs.GetTypeCode;
             var rhsType = rhs.GetTypeCode;
 
+            if (lhs.Storage.UsesByteStrides || rhs.Storage.UsesByteStrides)
+            {
+                NDArray<bool> typed = ExecuteComparisonUfuncInto(lhs, rhs, op, lhsType, rhsType, null, null).IntoGeneric<bool>();
+                typed.PyArray_Return();
+                return typed;
+            }
+
             // Handle scalar × scalar case
             if (lhs.Shape.IsScalar && rhs.Shape.IsScalar)
             {
@@ -349,6 +356,7 @@ namespace NumSharp.Backends
                 NPTypeCode.Single => InvokeComparisonScalarLhs(func, lhs.GetSingle(Array.Empty<long>()), rhs, rhsType),
                 NPTypeCode.Double => InvokeComparisonScalarLhs(func, lhs.GetDouble(Array.Empty<long>()), rhs, rhsType),
                 NPTypeCode.Decimal => InvokeComparisonScalarLhs(func, lhs.GetDecimal(Array.Empty<long>()), rhs, rhsType),
+                NPTypeCode.Complex64 => InvokeComparisonScalarLhs(func, lhs.GetAtIndex<Complex64>(0), rhs, rhsType),
                 NPTypeCode.Complex => InvokeComparisonScalarLhs(func, lhs.GetComplex(Array.Empty<long>()), rhs, rhsType),
                 _ => throw new NotSupportedException($"LHS type {lhsType} not supported")
             };
@@ -386,6 +394,7 @@ namespace NumSharp.Backends
                 NPTypeCode.Single => NewTypedScalar(((Func<TLhs, float, bool>)func)(lhsVal, rhs.GetSingle(Array.Empty<long>()))),
                 NPTypeCode.Double => NewTypedScalar(((Func<TLhs, double, bool>)func)(lhsVal, rhs.GetDouble(Array.Empty<long>()))),
                 NPTypeCode.Decimal => NewTypedScalar(((Func<TLhs, decimal, bool>)func)(lhsVal, rhs.GetDecimal(Array.Empty<long>()))),
+                NPTypeCode.Complex64 => NewTypedScalar(((Func<TLhs, Complex64, bool>)func)(lhsVal, rhs.GetAtIndex<Complex64>(0))),
                 NPTypeCode.Complex => NewTypedScalar(((Func<TLhs, System.Numerics.Complex, bool>)func)(lhsVal, rhs.GetComplex(Array.Empty<long>()))),
                 _ => throw new NotSupportedException($"RHS type {rhsType} not supported")
             };

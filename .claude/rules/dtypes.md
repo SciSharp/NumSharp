@@ -30,13 +30,22 @@ and the `dtype_text` tier. The string classes' storage and computation: `strings
   (`DatetimeMetadata`, a string class's width, `StringDType`'s `VStringParameters`), with NumPy's surface:
   `num`/`kind`/`char`/`itemsize`/`alignment`/`name`/`str`/`descr`/`isbuiltin`/`isnative`/`hasobject`/`flags`/
   `newbyteorder`; `ToString()` = `str(dtype)`, `ToString(true)` = `repr(dtype)`.
+- A fixed-shape field uses a void descriptor with a base dtype and immutable dimensions. For example,
+  `np.dtype(DType.Single, [3])` builds the descriptor for a `float32[3]` field. Selecting the field keeps each record's byte
+  strides, appends the subarray dimensions with C-order strides, and shares storage with the records. For each nontrivial
+  record axis, the byte stride must be a whole multiple of the base element size. Non-native numeric base dtypes keep
+  their byte order in the record and follow the existing non-native field-view restriction.
+  `np.empty`, `np.zeros`, `np.ones` and `np.full` expand positive-width standalone subarray descriptors before allocating.
+  NumSharp supports zero-width subarrays as fields. The raw storage constructors, view casts and raw buffer or mapping
+  entry points require an already-expanded element dtype.
 - `NPTypeCode` is the storage/kernel discriminator: every storage class exposes it as `Meta.TypeCode` and kernels
   dispatch on it. Several classes can share one lane: the three string classes share `NPTypeCode.String`, and each
   lane-sharing C-type class shares its owner's lane, so a lane names no ONE class - tell classes apart by the
   descriptor (`descr.Meta is VStringDTypeMeta`), never by the code. `DType.From(NPTypeCode.String)` (and
   `(DType)NPTypeCode.String`) refuse (`StringLaneHasNoDType`: the lane carries neither the string class nor the width).
-  A class without storage (the datetime pair) has `TypeCode == Empty`: its descriptors parse, print, promote and
-  cast-check, but converting one to `NPTypeCode`/`Type` raises `NotSupportedException` (NumSharp has no datetime storage).
+  The temporal lanes use eight-byte `DateTime64Value` and `TimeDelta64Value` cells. Their descriptors store the unit
+  and multiplier. Raw signed counts use `long.MinValue` for NaT. Copy a matching descriptor byte for byte and use
+  descriptor-aware casts when changing units, even when both storage codes match.
 - Classes: `LegacyBuiltinDTypeMeta` for the 15 numeric storage types (NumPy type numbers of the host's C `long` model:
   Windows `int32 = 7 'l'`, `int64 = 9 'q'`, LP64 `int32 = 5 'i'`, `int64 = 7 'l'`; `Half = 23`; Decimal 256 / Char 257
   are in the user-defined range, so their descriptors report `isbuiltin == 2` and repr `dtype(decimal)`) and for the
@@ -147,10 +156,10 @@ A port of `_convert_from_str`:
 - a comma string (a top-level comma, a leading digit or a leading `()`) is NumPy's `_commastring` +
   `_convert_from_tuple` / `_convert_from_list` (`Creation/np.dtype.commastring.cs`): `(type, ())` is the type itself
   (`'()f8'` is the float64 singleton), a count sizes an unsized class (`'5U'` is a fresh `<U5`, `'2>U'` `>U2`, `'0U'` a
-  fresh `U0`), any other count is a sub-array and several fields a structured dtype, both `NotSupportedException`
-  `NumPy dtype '3f8' (a sub-array dtype) is not supported by NumSharp`. NumPy's errors keep their type, text and ORDER:
+  fresh `U0`). Several fields produce a packed structured descriptor. A repeat over a sized dtype creates
+  a fixed-shape subarray (`'3f8'` or `'(2,3)i4'`). NumPy's errors keep their type, text and order:
   every field is split and literal-evaluated before any converts, fields convert left to right, and a NumSharp-limit
-  refusal inside (`'F'`, `'O8'`, `'V'`) is deferred, carrying NumPy's item size in `Exception.Data`
+  refusal inside (`'F'`, `'O8'`) is deferred, carrying NumPy's item size in `Exception.Data`
   (`NumPyOnlyDType`), so `'F,xyz'` is the TypeError for `'xyz'` and `'300000000F'` the byte-size ValueError. The repeat
   group's `ast.literal_eval` is a decision model of CPython 3.12's two parser passes (tokenizer errors first; the
   "Perhaps you forgot a comma?" hint only inside `(`, and `'(' was never closed` when the second number ends the
@@ -175,12 +184,13 @@ A port of `_convert_from_str`:
   `'>d'`); `'str'` is `<U0`, `'bytes'` / `'bytes_'` / `'a'` the bytes class, `'cdouble'` complex128.
 - A string NumPy rejects raises NumPy's `TypeError`: `data type %R not understood` / `Alias %R was removed in NumPy 2.0.
   Use a name without a digit at the end.`, quoted by Python's `repr` (`data type "a'b" not understood`). A valid NumPy
-  dtype of a class NumSharp lacks (complex64 / `F` / `csingle`, `V` / `void`, `O` / `object` / `O4` / `O8`, and the C
+  dtype of a class NumSharp lacks (`O` / `object` / `O4` / `O8`, and the C
   long double width where it is not 8 bytes, `DTypeRegistry.CLongDoubleSize`: `f16` / `c32` / `float128` /
-  `complex256` on 64-bit Linux, a sub-array or structured comma string) is a `NotSupportedException` "is not supported
+  `complex256` on 64-bit Linux) is a `NotSupportedException` "is not supported
   by NumSharp", raised only where NumPy returns a dtype. `np.can_cast(str, …)`
   replaces a FROM string's parse error with NumPy's `did not understand one of the types; 'None' not accepted`. The 24
   C# spellings (`Int32`, `Single`, `Decimal`, …) are NumSharp's superset, asserted refused by NumPy.
+- A fixed-shape subarray descriptor such as `3f8` or `(2,3)i4` keeps its base dtype and shape and can be used as a record field.
 - Builtins are singletons (`np.dtype("i8")` is the same object every call, `isbuiltin 1`), and so are the datetime
   letters (`np.dtype("M")`) and the unsized string classes (`np.dtype("U")`, `np.dtype("S")`); datetime typestrs (`M8`,
   `M8[ns]`), sized strings and non-native descriptors are fresh.
@@ -228,7 +238,7 @@ public. They run once per call or per Python value; bulk moves keep their typed 
   scanners stay one typed kernel per scan family (`NumPyTextScan`).
 - `DTypeMeta.NPY_LIST_PICKLE` (0x02) is the descriptor flag that refuses `ndarray.tofile`'s binary mode
   (`PyArray_ToFile`'s `PyDataType_FLAGCHK`); `StringDType` carries it.
-- The classes without storage (the datetime pair, the abstract Python scalar classes) refuse every slot but `fill`.
+- The abstract Python scalar classes have no storage and refuse every slot but `fill`.
   Gate `DTypes/DTypeSlotTests.cs`: every class against the path its slot comes from (the flat iterator's store,
   `np.nonzero`, the slices' `SetIndex` / `GetIndex`) and NumPy's bytes; `copyswapn` against an independent byte reversal
   over its three swap paths and an overlapping source in both directions.
@@ -251,7 +261,9 @@ public. They run once per call or per Python value; bulk moves keep their typed 
 4. NumPy's `dtype.__eq__` (`PyArray_EquivTypes`) is asymmetric for the metric-prefix folds (`M8[1000ms] == M8[s]` but
    not the reverse); `DType.Equals` stays structural, and the NumPy relation is `DTypeCasting.EquivTypes`
    (`[Misaligned]`).
-5. `result_type(f4, 1j)` is complex128 (NumPy: complex64): NumSharp has one complex width (`[Misaligned]`).
+5. `result_type(f4, 1j)` lifts float32 to complex64. The eight-byte `Complex64` element packs two float32
+   components. The descriptor supports `F`, `c8`, `complex64` and `csingle`; `real` and `imag` share
+   the backing memory as float32 views.
 6. The legacy `DType._kind_list_map` (`'?'` for bool, `'S'` for char) is what `np._FindCommonType` orders kinds through
    and must not move; the descriptor's own `kind` is `'b'`/`'u'`.
 
@@ -304,7 +316,7 @@ prefix (`GetCastingImpl`, `DTypePromotion.CommonDType`). PascalCase members (`Na
   each model are compared like every other class. Exemptions are listed with reasons and retire themselves (each must
   stay absent or divergent): the dunders C# has no use for (`__bool__`, pickle, typing, `__mul__`/`__rmul__`
   sub-arrays), the unported slots (`setitem`, `getitem`, `finalize_descr`, `get_constant`, ArrFuncs,
-  `sort_meth`/`argsort_meth`), the absent classes (`Complex64DType`, `ObjectDType`, `VoidDType`), the long-double pair
+  `sort_meth`/`argsort_meth`), the absent classes (`ObjectDType`), the long-double pair
   where Linux NumPy's is the 16-byte x87 type (`LongDoubleClasses`: the attributes compared where NumPy's size equals
   NumSharp's, `num` and `char` always), the datetime `type`, and the asymmetric `M8[1000ms] == M8[s]` (trap 4).
 
@@ -366,8 +378,8 @@ prefix (`GetCastingImpl`, `DTypePromotion.CommonDType`). PascalCase members (`Na
 - The `np.float64` family (`np.bool_` … `np.clongdouble`, `np.@decimal`, `np.intp` / `np.@long` / `np.@uint`, `np.str_`
   (`<U0`), `np.bytes_` (`S0`), the throwing `np.chars`) are `DType` descriptors, not `Type`s: NumSharp has no scalar-type
   objects (a C# `double` IS the scalar), so the descriptor is the one currency, and `np.float64.itemsize` / `.name` /
-  `.kind` read as in NumPy. `np.complex64` / `np.csingle` / `np.object_` / `np.void` are dtype-less `NDScalarType`
-  classes (below), so `np.zeros(3, np.complex64)` is a compile error.
+  `.kind` read as in NumPy. `np.complex64` and `np.csingle` share an `NDScalarType`; use
+  `np.dtype(np.complex64)` where a descriptor is required. `np.object_` and `np.void` have no storage dtype.
 - Every `dtype`/`typeCode` parameter across `np.*`/NDArray takes one `DType` (creation, IO, `frombuffer`, `indices`,
   `trace`, `clip`, `cumsum`/`cumprod`/`prod`/`sum`, `nancumsum`/`nancumprod`, `amax`/`amin`/`std`/`var`,
   `cov`/`corrcoef`, `getfield`/`setfield`, `finfo`/`iinfo`, Generator/`randint`/`uniform`, `concatenate`/`concat`,

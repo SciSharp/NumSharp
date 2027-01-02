@@ -47,7 +47,7 @@ namespace NumSharp.Backends
         /// <param name="self">The array.</param>
         /// <returns>False when nobody shares the buffer. True proves nothing: a view that was dropped still counts.</returns>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool CountsAnother(NDArray self) => !self.Storage.InternalArray.IsUniquelyReferenced;
+        private static bool CountsAnother(NDArray self) => !self.Storage.BufferOwner.IsUniquelyReferenced;
 
         /// <summary>A copy of an array's elements in the array's own layout.</summary>
         /// <param name="self">The array, contiguous in one order or the other.</param>
@@ -81,7 +81,7 @@ namespace NumSharp.Backends
         {
             if (!LetGo(self, replacement, out var owner, out var old, out var inScopes))
             {
-                replacement.InternalArray.Release();
+                replacement.BufferOwner.Release();
                 return false;
             }
 
@@ -112,7 +112,7 @@ namespace NumSharp.Backends
         {
             (owner, old, inScopes) = (default, default, null);
             var storage = self.Storage;
-            if (storage.InternalArray.Owner is not { } ownerOfOld)
+            if (storage.BufferOwner.Owner is not { } ownerOfOld)
                 return false;
             owner = GCHandle.Alloc(ownerOfOld, GCHandleType.Weak);
             old = new DependentHandle(ownerOfOld, storage);
@@ -138,10 +138,10 @@ namespace NumSharp.Backends
             if (owner.Target is null)
                 return false;
             self.Storage = storage;
-            replacement.InternalArray.Release();
+            replacement.BufferOwner.Release();
             // Never the last one: the array's own is still counted.
             for (; owed > 0; owed--)
-                storage.InternalArray.Release();
+                storage.BufferOwner.Release();
             return true;
         }
 

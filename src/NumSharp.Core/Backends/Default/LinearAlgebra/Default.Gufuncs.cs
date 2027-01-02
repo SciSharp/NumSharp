@@ -33,6 +33,15 @@ namespace NumSharp.Backends
             GufuncGuard.RequireCasting(casting);
             order = GufuncGuard.RequireOrder(order);   // a lowercase letter is NumPy's too
             GufuncGuard.ThrowIfText("matmul", x1, x2, dtype);
+            if (dtype is null)
+            {
+                char leftKind = x1.dtype.kind, rightKind = x2.dtype.kind;
+                if (leftKind == 'V' || rightKind == 'V')
+                    throw new UFuncNoLoopError("matmul", 2, NDRecArray.OperatorDType(x1), NDRecArray.OperatorDType(x2), null);
+                if (leftKind is 'm' or 'M' || rightKind is 'm' or 'M')
+                    throw new UFuncNoLoopError("matmul", 2,
+                        Strings.NDStringUfuncs.DispatchMeta(x1), Strings.NDStringUfuncs.DispatchMeta(x2), null);
+            }
             // NumPy's validate_casting, before the gufunc checks: each input's cast to the loop, then the loop's cast to
             // out=, under `casting`.
             var loop = GufuncGuard.ResolveLoop(x1, x2, dtype);

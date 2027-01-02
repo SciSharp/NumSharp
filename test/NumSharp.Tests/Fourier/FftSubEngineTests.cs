@@ -260,15 +260,14 @@ namespace NumSharp.Tests.Fourier
                 provider.Calls.ConvertAll(k => k.Kernel).Should().Equal("r2c", "c2c", "c2c", "c2r", "c2r", "r2c");
                 provider.Calls.Clear();
 
-                // A float32 operand: the factor is computed in float32 (ortho, n = 5), and the precision thread reaches the
-                // N-D transform's complex128 intermediate too.
+                // Both the float32 input and the complex64 intermediate resolve a float32 factor.
                 np.fft.fft(f32, norm: "ortho");
                 provider.Calls.Should().Equal(new KernelCall("c2c", NPTypeCode.Single, 5, 0, true,
                     (double)(1f / MathF.Sqrt(5f)), false, true, false));
                 provider.Calls.Clear();
                 np.fft.rfftn(np.arange(6.0).reshape(2, 3).astype(np.float32), norm: "forward");
                 provider.Calls.ConvertAll(k => (k.Kernel, k.Operand, k.SinglePrecision)).Should().Equal(
-                    ("r2c", NPTypeCode.Single, true), ("c2c", NPTypeCode.Complex, true));
+                    ("r2c", NPTypeCode.Single, true), ("c2c", NPTypeCode.Complex64, true));
                 provider.Calls.Clear();
 
                 // The kernel's result is what the public function returns.

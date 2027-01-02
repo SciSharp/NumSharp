@@ -145,7 +145,7 @@ namespace NumSharp.Backends
             NPTypeCode into = result.GetTypeCode;
             new Utilities.UnmanagedSpan<byte>((byte*)result.Address + result.Shape.offset * into.SizeOf(), result.size * into.SizeOf()).Clear();
             var it = NumPyReduceIterator.Build(rows.Shape, flags, keepdims, result.Shape, null, false, false, NDIterBufferManager.CurrentBufferSize);
-            RunAddMul(it, result, rows, null, loop, multiply: false);
+            RunAddMul(it, result, rows, null, loop, multiply: false, skip: 0);
             return true;
         }
 

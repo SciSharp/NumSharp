@@ -35,8 +35,8 @@ namespace NumSharp
         {
             // Complex: a strided float64 view onto the real lane (writes through, shares memory) — the
             // same strided complex->real lane read the FFT driver relies on, exposed as a view.
-            if (val.typecode == NPTypeCode.Complex)
-                return new NDArray(val.Storage.AliasComplexLane(imaginary: false));
+            if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
+                return val.WrapStorageView(val.Storage.AliasComplexLane(imaginary: false));
 
             // Real / int / bool: NumPy's `val.real` IS `val` for a real array (same object, shared memory,
             // dtype preserved). Return it unchanged.
@@ -62,9 +62,14 @@ namespace NumSharp
         internal static NDArray imag_(NDArray val)
         {
             // Complex: a strided float64 view onto the imaginary lane (writes through, shares memory).
-            if (val.typecode == NPTypeCode.Complex)
-                return new NDArray(val.Storage.AliasComplexLane(imaginary: true));
+            if (val.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
+                return val.WrapStorageView(val.Storage.AliasComplexLane(imaginary: true));
 
+            return val is NDRecord record ? record.CreateImaginaryScalar() : ImaginaryZeros(val);
+        }
+
+        internal static NDArray ImaginaryZeros(NDArray val)
+        {
             // Real / int / bool: NumPy returns a READ-ONLY all-zeros array of the SAME shape and dtype
             // (probed: `np.imag(real).flags.writeable` is False, dtype preserved — and it OWNS its zeros:
             // owndata=True, base=None, so clear WRITEABLE on the owned array itself rather than aliasing
@@ -85,7 +90,7 @@ namespace NumSharp
             // part is a scalar (np.float64(2.5).imag is np.float64(0.0)).
             if (zeros.ndim == 0 && !(val.IsNumPyScalar && !val.Shape.IsWriteable))
                 zeros.MarkExplicitZeroDimArray();
-            return zeros;
+            return val.TakeDetachedResult(zeros);
         }
 
         /// <summary>
@@ -108,7 +113,7 @@ namespace NumSharp
         [NDScoped]
         private static void ImagSet(NDArray self, NDArray value)
         {
-            if (self.typecode != NPTypeCode.Complex)
+            if (self.typecode is not (NPTypeCode.Complex64 or NPTypeCode.Complex))
                 throw new TypeError("array does not have imaginary part to set");
             UnmanagedStorage.Copyto(imag_(self), value, NPY_CASTING.NPY_UNSAFE_CASTING, null);
         }

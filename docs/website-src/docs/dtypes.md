@@ -25,6 +25,7 @@ NumSharp supports the following dtypes:
 | `Single`   | `float`                    | `float32`    | 4  | `f` | Yes |
 | `Double`   | `double`                   | `float64`    | 8  | `f` | Yes |
 | `Decimal`  | `decimal`                  | *no equiv*   | 16 | `f` | Scalar arithmetic |
+| `Complex64` | `NumSharp.Complex64`      | `complex64`  | 8  | `c` | SIMD for contiguous casts |
 | `Complex`  | `System.Numerics.Complex`  | `complex128` | 16 | `c` | Operation-dependent |
 | `Char`     | `char`                     | *no equiv*   | 2  | `u` | Through uint16 kernels where supported |
 | `String`   | `byte[]` values            | `bytes_` (`S`) | n | `S` | Specialized kernels |
@@ -78,7 +79,7 @@ Use strings when the dtype is dynamic (from config, JSON, a file header), or to 
 
 ## Dtype String Parsing
 
-NumSharp's `np.dtype(string)` mirrors NumPy 2.x exactly for every form NumSharp has a type for, throws NumPy's `TypeError` for a string NumPy rejects too, and throws `NotSupportedException` for valid NumPy forms it has no type for (`V`, `O`, `complex64`, sub-array and structured dtypes).
+NumSharp's `np.dtype(string)` mirrors NumPy 2.x for supported dtypes. It raises NumPy's `TypeError` for invalid strings and `NotSupportedException` for recognized forms such as `O`.
 
 ### Single-char codes
 
@@ -97,12 +98,13 @@ NumSharp's `np.dtype(string)` mirrors NumPy 2.x exactly for every form NumSharp 
 | `"f"` | `Single` | NumPy: float32 |
 | `"d"` / `"g"` | `Double` | `g` is the long double: its own class `np.longdouble`, stored as float64 (8 bytes, as on NumPy's Windows build) |
 | `"D"` / `"G"` | `Complex` | `G` is the long-double complex: its own class `np.clongdouble`, stored as complex128 |
-| `"F"` | **throws** | complex64 - NumSharp only has complex128 |
+| `"F"` | `Complex64` | two float32 components |
 | `"c"` | `S1` | a 1-byte bytestring (NumPy's `'c'`) |
 | `"S"` / `"a"` / `"U"` | `S` / `S` / `<U` | unsized string descriptors (`itemsize` 0): a creation or a cast sizes them from the data |
 | `"T"` | `StringDType()` | variable-width UTF-8; use `np.dtypes.StringDType(na_object: ..., coerce: ...)` for parameters |
-| `"V"` / `"O"` | **throws** | void, object-not supported |
-| `"M"` / `"m"` | datetime64 / timedelta64 descriptors | parse, promote and cast-check; arrays cannot be allocated yet |
+| `"V8"` | void | eight opaque bytes per element |
+| `"O"` | **throws** | object arrays are unsupported |
+| `"M8[D]"` / `"m8[us]"` | datetime64 / timedelta64 | eight-byte date or duration cells with descriptor units |
 
 A single control character below `"\x18"` is a type NUMBER, as in NumPy (`np.dtype("\x0c")` is float64, `np.dtype("\x00")` bool, `np.dtype("\x13")` the unsized `<U`).
 
@@ -115,7 +117,7 @@ A single control character below `"\x18"` is a type NUMBER, as in NumPy (`np.dty
 | `"i2"` / `"u2"` / `"f2"` | `Int16` / `UInt16` / `Half` | |
 | `"i4"` / `"u4"` / `"f4"` | `Int32` / `UInt32` / `Single` | |
 | `"i8"` / `"u8"` / `"f8"` / `"c16"` | `Int64` / `UInt64` / `Double` / `Complex` | |
-| `"c8"` | **throws** | complex64-not supported |
+| `"c8"` | `Complex64` | |
 | `"S5"` / `"a5"` / `"\|S5"` | `\|S5` | a 5-byte bytestring (`itemsize` 5) |
 | `"U5"` / `"<U5"` / `">U5"` | `<U5` / `<U5` / `>U5` | 5 UCS-4 code points (`itemsize` 20); a `>` prefix is kept |
 | `"i3"`, `"f3"`, `"f16"`, `"b4"`, ... | **throws** | invalid NumPy dtype strings |
@@ -142,7 +144,7 @@ A single control character below `"\x18"` is a type NUMBER, as in NumPy (`np.dty
 | `"float64"` / `"double"` | `Double` |
 | `"float"` | `Double` (NumPy: `float` → float64) |
 | `"complex128"` / `"complex"` / `"cdouble"` | `Complex` |
-| `"complex64"` / `"csingle"` | **throws** |
+| `"complex64"` / `"csingle"` | `Complex64` |
 | `"bool"` / `"bool_"` | `Boolean` |
 | `"str"` / `"str_"` / `"unicode"` | `<U` (unsized) |
 | `"bytes"` / `"bytes_"` | `S` (unsized) |
@@ -151,7 +153,7 @@ Byte-order prefixes (`<`, `>`, `=`, `|`) are parsed, not discarded, before a sin
 
 An invalid string throws NumPy's `TypeError` with NumPy's text, the string quoted the way Python's `repr` quotes it
 (`data type "a'b" not understood`); a removed alias says `Alias 'bool8' was removed in NumPy 2.0. Use a name without a
-digit at the end.` A string that NumPy accepts but whose dtype NumSharp has no storage for (complex64, void, object,
+digit at the end.` A string that NumPy accepts but whose dtype NumSharp has no storage for (object,
 and the 16-byte long double `f16` / `float128` where the platform has one, as 64-bit Linux does) throws
 `NotSupportedException` saying `is not supported by NumSharp`, so a caller can tell "not a dtype" from "a dtype
 NumSharp lacks".
@@ -159,14 +161,15 @@ NumSharp lacks".
 A comma string - a top-level comma, a leading digit or a leading `()` - is read the way NumPy's `_commastring` reads
 it: each field is `[byte order][repeat count][byte order]dtype`. A field whose NumPy result is a plain dtype parses:
 `np.dtype("()f8")` is float64 (an empty repeat count is the type itself), and a count sizes an unsized string class,
-so `np.dtype("5U")` is `<U5`, `np.dtype("2>U")` is `>U2` and `np.dtype("3S")` is `S3`. A sub-array (`"3f8"`,
-`"(2,3)i4"`) or a structured dtype (`"i4,f8"`) throws `NotSupportedException` (`NumPy dtype '3f8' (a sub-array
-dtype) is not supported by NumSharp`), and only after NumPy's own errors in the string, which keep NumPy's type and
-text: a `ValueError` such as `invalid shape in fixed-type tuple: dimension does not fit into a C int.`,
+so `np.dtype("5U")` is `<U5`, `np.dtype("2>U")` is `>U2` and `np.dtype("3S")` is `S3`. A subarray descriptor such as
+`"3f8"` or `"(2,3)i4"` keeps the element dtype and fixed shape. Invalid strings keep NumPy's error type and message,
+including `ValueError` such as `invalid shape in fixed-type tuple: dimension does not fit into a C int.`,
 `inconsistent byte-order specification < and >` or `invalid itemsize in generic type tuple` (`"()U"`), a `TypeError`
 for a field NumPy does not understand (`np.dtype("F,xyz")` names `'xyz'`, although NumSharp has no `F`), and a
 `SyntaxError` for a repeat count that is not a Python literal (`np.dtype("01f8")`: `leading zeros in decimal integer
 literals are not permitted; use an 0o prefix for octal integers (<unknown>, line 1)`).
+
+Use `np.dtype(np.float32, [3])` or `np.dtype("3f4")` to describe a field of three `float32` elements. See [Structured arrays](fundamentals/structured-arrays.md#views-and-storage).
 
 ---
 
@@ -210,9 +213,15 @@ Use `.type` or an explicit `(Type)` cast only when a .NET API needs the CLR elem
 
 ---
 
-## Complex: Only 128-bit Is Supported
+## Complex Numbers
 
-NumSharp uses `System.Numerics.Complex`, which is two 64-bit floats-equivalent to NumPy's **`complex128`**. There is no 32-bit variant.
+Use `NumSharp.Complex64` for two float32 components per element and `System.Numerics.Complex` for two float64
+components. A million `complex64` elements use 8 MB of element storage. `np.real` and `np.imag` return views
+of the two components, with the matching real dtype.
+Native-width loops cover addition, subtraction, multiplication, division, magnitude, exponential, and FFT.
+Some unary operations evaluate each element using the complex128 scalar kernel before storing a complex64
+result. Fused multiplication over reversed views can round differently in the last bit from eager
+multiplication because the latter selects its loop using the input strides.
 
 ```csharp
 // These all resolve to Complex (complex128):
@@ -225,24 +234,24 @@ np.dtype("D");
 np.dtype("c16");
 np.dtype("G");
 
-// Class objects exist, but no complex64 array storage exists:
+// These resolve to the complex64 class or dtype:
 np.complex64;           // NDScalarType, usable in type checks
 np.csingle;             // the same scalar class
-
-// These descriptor requests throw NotSupportedException:
+np.dtype(np.complex64);
 np.dtype("complex64");
 np.dtype("F");
 np.dtype("c8");
+
+using NDArray values = np.array(new[] { new Complex64(1f, 2f), new Complex64(3f, -4f) });
+using NDArray imaginary = np.imag(values);
 ```
 
-Why throw instead of silently widening to complex128? Because quietly upgrading a user's `complex64` request to `complex128` doubles their memory use without telling them. If you need complex arrays in NumSharp, use `complex128` explicitly-the throw is there to prevent surprise.
-
-**Converting from complex arrays to real arrays:** `(int)complexScalar` and `(float)complexScalar` throw `TypeError` with Python's text (`int() argument must be a string, a bytes-like object or a real number, not 'complex'`), matching Python's built-in behavior. NumPy 2.x emits a `ComplexWarning` and drops the imaginary part; NumSharp has no warning system, so we treat this as a hard error. If you want the real part, use `np.real(arr)` first.
+C# scalar casts such as `(int)complexScalar` raise Python's `TypeError`. Use `np.real(arr)` to work with the real component.
 
 ```csharp
-var c = NDArray.Scalar<Complex>(new Complex(3, 4));
-var x = (int)c;        // throws TypeError
-var r = (int)np.real(c);  // 3 - explicit, unambiguous
+using NDArray c = NDArray.Scalar(new Complex(3, 4));
+using NDArray real = np.real(c);
+int r = (int)real;      // 3
 ```
 
 ---
@@ -253,23 +262,9 @@ NumPy has several dtype families that NumSharp does not store as arrays. They ar
 
 | NumPy dtype | NumPy character | Why not in NumSharp |
 |-------------|-----------------|---------------------|
-| `complex64` | `F`, `c8` | NumSharp has only one complex type (`complex128`). Silently widening would double memory without asking. See [Complex: Only 128-bit Is Supported](#complex-only-128-bit-is-supported). |
-| `void` / `V` | `V` | NumPy "raw bytes" scalar. No .NET equivalent; use `byte[]` or `Memory<byte>`. |
 | `object` / `O` | `O` | Arbitrary Python-object arrays. Use .NET collections; `NDArray<object>` is not supported. The string split functions return the specialized `NDListArray`, not a general object dtype. |
-| `datetime64` | `M`, `M8[ns]` etc. | The descriptors exist (they parse, print, promote and cast-check with NumPy's unit rules), but arrays of them cannot be allocated yet. Use `DateTime[]` directly, or `long[]` with epoch seconds. |
-| `timedelta64` | `m`, `m8[us]` etc. | Same as `datetime64`: descriptors only. Use `TimeSpan[]` or `long[]`. |
-| Structured / record dtypes | comma strings with several fields: `"f8,i4"`, `"f8,"` | NumPy allows composite dtypes like `np.dtype([('x', 'f4'), ('y', 'i4')])` for heterogeneous records. NumSharp throws on every comma string whose NumPy result is structured, after NumPy's own errors in it. Use a struct array or multiple parallel `NDArray`s. |
-| Sub-array dtypes | `('f4', (3,))`; comma strings with a repeat count: `"3f8"`, `"(2,)f8"` | NumPy dtype-with-subshape. Not supported. A count on an unsized string class is no sub-array: `"5U"` is `<U5`, and `"()f8"` is float64. |
 
-Every row above is tested in `test/NumSharp.Tests/Creation/DTypeStringParityTests.cs` with an `ExpectThrow` assertion. If you run into one of these in ported NumPy code, the exception message tells you which NumSharp alternative to use.
-
-### Why Throw Instead of Silent Approximation?
-
-A recurring temptation is to "do the nearest thing"-e.g., widen `complex64` to `complex128` or map `V7` to `byte[]`. NumSharp refuses this because:
-
-1. **Memory surprise**: doubling precision doubles allocation; a user loading a gigabyte of `complex64` data would unexpectedly use two gigabytes.
-2. **Precision surprise**: downstream computations on the "wrong" type produce results the user didn't request.
-3. **Signal clarity**: a `NotSupportedException` with a clear message ("use np.complex128 instead") is actionable. Silent widening is a ticking bug.
+`ExpectUnsupported` in `test/NumSharp.Tests/Creation/DTypeStringParityTests.cs` covers the object dtype spellings.
 
 ---
 
@@ -575,7 +570,7 @@ object (Python's)
       |    |    \-> unsignedinteger   uint8 uint16 uintc° uint32 uint64 ulonglong° (char)
       |    \-> inexact
       |         +-> floating          float16 float32 float64 (+ float) longdouble (decimal)
-      |         \-> complexfloating   complex64* complex128 (+ complex) clongdouble
+      |         \-> complexfloating   complex64 complex128 (+ complex) clongdouble
       +-> flexible
       |    +-> character            bytes_ (+ bytes) str_ (+ str)
       |    \-> void*
@@ -594,9 +589,10 @@ is NumPy's `dtype.type`. NumSharp's own `decimal` and `char` dtypes sit in the f
 The hierarchy is NumPy's whole one. Python's built-in classes are part of it (`NDScalarType.PyObject`, `PyInt`,
 `PyBool`, `PyFloat`, `PyComplex`, `PyStr`, `PyBytes`, `PyMemoryView`): `numpy.generic` derives from `object`,
 `numpy.float64` also from `float`, `numpy.complex128` from `complex`, and `numpy.bytes_` / `numpy.str_` from `bytes` /
-`str`, so every `__mro__` is NumPy's tuple. The NumPy classes NumSharp has no dtype for, `np.complex64` (`np.csingle`),
-`np.object_` and `np.void`, are classes too: every type test sees them, and only the conversion to a dtype refuses
-(`np.dtype(np.complex64)` raises `NotSupportedException`).
+`str`, so every `__mro__` is NumPy's tuple. `np.dtype(np.@void)` gives the unsized void descriptor.
+Use `np.dtype("V8")` to size an opaque void descriptor. [Structured arrays](fundamentals/structured-arrays.md)
+describes named fields and layouts. `np.object_` participates in type tests and raises
+`NotSupportedException` when converted to a dtype.
 
 ```csharp
 np.issubdtype(a.dtype, np.integer);          // the most common NumPy type test
@@ -640,7 +636,7 @@ Rules worth knowing:
   with NumPy's `TypeError`.
 
 The type tables are there too: `np.typecodes` (NumPy's type-code strings), `np.sctypeDict` (NumPy's type names, each
-mapped to the NumSharp dtype; the names of `complex64`, `object_` and `void`, which have no dtype, are absent),
+mapped to the NumSharp dtype, omitting classes without descriptors such as `object_`),
 `np.ScalarType` (every scalar class, Python's seven first, in NumPy's order: 31 classes), and `np.True_` / `np.False_`
 (C# `bool`s).
 
@@ -703,7 +699,8 @@ Quick reference for common pairs:
 | `float16` | `float32` | `float32` | higher precision wins |
 | numeric | `complex128` | `complex128` | complex absorbs numeric operands; text follows descriptor promotion |
 
-For any pair, ask `np.promote_types(a, b)` or `np.result_type(...)`; the full 15×15 table is `_nptypemap_arr_arr` in `src/NumSharp.Core/Logic/np.find_common_type.cs`. Tests in `test/NumSharp.Tests/Casting/DtypeConversionMatrixTests.cs` verify every pair against NumPy 2.4.2.
+Use `np.promote_types(a, b)` or `np.result_type(...)` to resolve a common dtype. With a weak complex scalar and
+a float32 array, `np.result_type` returns `complex64`.
 
 `np.find_common_type` is not this rule. It is NumPy 1.26.4's older function (deprecated in 1.25, removed in 2.0), ported as it was: the arrays' type is the first entry of the list `?bBhHiIlLqQefdgFDGO` that every array type casts to safely, and a scalar type changes it only when it is of a higher kind. So `np.find_common_type(new[] { np.int8 }, new[] { np.int64 })` is int8, where `np.result_type(np.int8, np.int64)` is int64.
 
@@ -746,12 +743,10 @@ DType t = np.@byte;  // int8; t.type == typeof(sbyte)
 DType u = np.uint8;  // or np.ubyte
 ```
 
-### `np.complex64` is a class without a dtype
+### Creating an array with the `np.complex64` scalar class
 
-Previously it was a silent alias for `np.complex128`. It is now NumPy's scalar class (an `NDScalarType`, as are
-`np.csingle`, `np.object_` and `np.void`): type tests over it work, and converting it to a dtype raises
-`NotSupportedException` with a message pointing users to `np.complex128`. `np.zeros(3, np.complex64)` does not compile
-(a class converts to a dtype only explicitly). Same refusal for `np.dtype("complex64")` / `"F"` / `"c8"`.
+Use `np.zeros(3, np.dtype(np.complex64))` to create an array with the descriptor of the scalar class. The string
+spellings `"complex64"`, `"F"` and `"c8"` produce the same descriptor.
 
 ### `np.intp` / `np.uintp` now return `long` / `ulong` (not `IntPtr` / `UIntPtr`)
 
@@ -783,10 +778,7 @@ np.dtype("   i4");     // throws - no whitespace trimming
 It throws `NotSupportedException` instead for NumPy dtypes NumSharp doesn't implement:
 
 ```csharp
-np.dtype("V7");        // throws - raw void bytes
 np.dtype("object");    // throws - object dtype
-np.dtype("3f8");       // throws - a sub-array of three float64
-np.dtype("i4,f8");     // throws - a structured dtype
 ```
 
 A comma string NumPy refuses throws NumPy's error instead:
@@ -797,7 +789,19 @@ np.dtype("1 2f8");         // SyntaxError - invalid syntax (<unknown>, line 1)
 ```
 
 `np.dtype("S10")` and `np.dtype("U32")` are NumPy's fixed-width string dtypes, which NumSharp supports, and so are
-their comma-string spellings `np.dtype("10S")` and `np.dtype("32U")`. A `datetime64` descriptor (`np.dtype("M8")`) parses, but `np.zeros(3, np.dtype("M8[s]"))` throws until its storage lands.
+their comma-string spellings `np.dtype("10S")` and `np.dtype("32U")`.
+
+### Dates and durations
+
+`datetime64` and `timedelta64` use eight-byte `DateTime64Value` and `TimeDelta64Value` cells. The array dtype carries the unit and multiplier. Specify a unit when creating a date or duration array and use `np.isnat` to find missing values.
+
+```csharp
+using NDArray dates = np.array(new[] { "2020-01-01", "NaT" }, np.dtype("M8[D]"));
+using NDArray missing = np.isnat(dates);
+using NDArray formatted = np.datetime_as_string(dates);
+```
+
+Date arithmetic, unit conversion, and the business-day helpers use descriptor units. The units and missing values round-trip through `.npy` and `.npz`.
 
 This is strict on purpose: silently accepting "close enough" dtype strings produces hard-to-debug corruption downstream.
 
@@ -884,7 +888,7 @@ On `NDArray` itself the key properties are `.dtype` (a `DType`, NumPy's `ndarray
 |-----------|------|
 | `TypeError` | A dtype string NumPy rejects too (`data type 'xyz' not understood`, a removed alias such as `'bool8'`) |
 | `ValueError` / `SyntaxError` | A comma string NumPy refuses (`invalid shape in fixed-type tuple.`, `format number 2 of "f8,x y" is not recognized`; a repeat count that is not a Python literal) |
-| `NotSupportedException` | A NumPy dtype NumSharp doesn't implement (`V`/`O`/`complex64`/…, a sub-array or structured comma string); an array of a descriptor with no storage yet (`M8`, `m8`); the conversion of `np.complex64` / `np.csingle` / `np.object_` / `np.void` to a dtype |
+| `NotSupportedException` | An unsupported NumPy descriptor such as object |
 | `StringComputationNotSupportedException` | A delegate node of the expression engine (`NDExpr.Call` inside `np.evaluate`) given a text argument: its parameters are numbers. Every other node computes on text as NumPy does, or raises NumPy's own error |
 | `DTypePromotionError` | No common dtype, such as `StringDType` with a numeric dtype or `S` |
 | `UnicodeEncodeError` / `UnicodeDecodeError` | An invalid encoding conversion, such as non-ASCII `U` → `S` or invalid UTF-8 `S` → `T` |

@@ -1,3 +1,4 @@
+using System;
 using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Backends
@@ -86,14 +87,17 @@ namespace NumSharp.Backends
             if (a.Shape.IsContiguous && a.size > 0 && !descr.Meta.HasReferences)
             {
                 // The descriptor allocates: a string's width lives on it, not on the storage lane.
-                var result = new NDArray(descr, new Shape(a.Shape.dimensions, copy: false), fillZeros: false);
+                NDArray result = new(descr, new Shape(a.Shape.dimensions, copy: false), fillZeros: false);
+                if (a.Storage.UsesByteStrides && result.dtype != descr)
+                    result.Storage.SetByteOrderForCopy(descr);
                 unsafe
                 {
                     int itemsize = descr.itemsize;
-                    byte* src = (byte*)a.Storage.Address + a.Shape.offset * (long)itemsize;
                     // A fresh result: offset 0, its run disjoint from the source's.
-                    descr.Meta.copyswapn(descr, (byte*)result.Storage.Address, itemsize, src, itemsize, a.size, swap: true);
+                    descr.Meta.copyswapn(descr, result.Storage.DataAddress, itemsize, a.Storage.DataAddress,
+                        itemsize, a.size, swap: true);
                 }
+                GC.KeepAlive(a);
                 return result;
             }
 
@@ -119,8 +123,8 @@ namespace NumSharp.Backends
             // (a column-major layout is still one block), so one call swaps it wholesale.
             if (a.Shape.IsContiguous || a.Shape.IsFContiguous)
             {
-                byte* p = (byte*)a.Storage.Address + a.Shape.offset * (long)itemsize;
-                descr.Meta.copyswapn(descr, p, itemsize, null, itemsize, a.size, swap: true);
+                descr.Meta.copyswapn(descr, a.Storage.DataAddress, itemsize, null, itemsize, a.size, swap: true);
+                GC.KeepAlive(a);
                 return;
             }
 
@@ -131,6 +135,11 @@ namespace NumSharp.Backends
             DTypeMeta meta = descr.Meta;
             NDInnerLoopFunc swapChunk = (dataptrs, strides, count, auxdata) =>
                 meta.copyswapn(descr, (byte*)dataptrs[0], strides[0], null, strides[0], count, swap: true);
+            if (a.Storage.UsesByteStrides)
+            {
+                RawArrayAssignArray(a.Storage, a.Storage, null, swapChunk);
+                return;
+            }
             var iter = NDIterRef.AdvancedNew(1, new[] { a }, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_NO_CASTING,
                 new[] { NDIterPerOpFlags.READWRITE });

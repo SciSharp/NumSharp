@@ -25,7 +25,7 @@ namespace NumSharp
             // the NDIter copy primitive. Absorbs every layout — scalar, (1,), strided, broadcast,
             // transposed — so copy() and astype() share one path.
             // The descriptor (not the type code) so a fixed-width string copy keeps its width (<U5 stays <U5).
-            return NDIter.CopyAs(this.dtype, this, order, TensorEngine);
+            return TakeDetachedResult(NDIter.CopyAs(this.dtype, this, order, TensorEngine));
         }
     }
 }

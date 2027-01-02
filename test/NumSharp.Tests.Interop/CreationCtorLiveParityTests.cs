@@ -17,11 +17,8 @@ namespace NumSharp.Tests.Interop
     ///     <c>AuditV2_NDArrayCreation</c> (probed-and-hardcoded); this suite proves the same claims
     ///     against a REAL numpy running beside NumSharp.
     ///
-    ///     <para>Two of the seven fixes are DELIBERATE divergences, not parity, and their tests pin
-    ///     that honestly: numpy has no equivalent of the removed <c>find_common_type</c> (T1.47), and
-    ///     NumSharp has no 32-bit complex so it rejects <c>c8</c>/<c>F</c> where numpy reads complex64
-    ///     (T1.54). Those two run live numpy to record exactly what numpy does and assert NumSharp's
-    ///     documented, self-consistent departure. The other five (T1.44/50/56) are strict byte-parity.</para>
+    ///     <para>The test for <c>find_common_type</c> uses NumPy 1.26 because NumPy 2.x removed the API.
+    ///     The constructor tests check byte parity, including complex64 buffers.</para>
     /// </summary>
     [TestClass]
     public class CreationCtorLiveParityTests : InteropTestBase
@@ -184,10 +181,6 @@ namespace NumSharp.Tests.Interop
         }
 
         // ============================================================ T1.54 — frombuffer dtypes
-        // The SUPPORTED dtypes are true byte-parity. 'c8'/'F' (complex64) are a DELIBERATE divergence:
-        // NumSharp has no 32-bit complex, so it rejects them (consistent with np.dtype()) where numpy
-        // reads complex64 — this test runs live numpy to pin exactly that.
-
         [TestMethod]
         public void T1_54_Frombuffer_SupportedDtypes_ByteExact_Match_Numpy()
         {
@@ -204,41 +197,17 @@ namespace NumSharp.Tests.Interop
             {
                 using PyObject src = Python.np.eval(npLiteralExpr);
                 byte[] raw = src.bytes_c();
-                var ns = np.frombuffer(raw, nsDtype);
+                using NDArray ns = np.frombuffer(raw, nsDtype);
                 ByteContract.AssertSameBytes(ns, src, $"frombuffer('{nsDtype}') must reproduce numpy's array");
                 ns.size.Should().Be((int)src.shape_dims()[0], $"frombuffer('{nsDtype}') element count");
             }
         }
 
         [TestMethod]
-        public void T1_54_Frombuffer_c8_F_NumpyReadsComplex64_NumSharpDeliberatelyRejects()
+        public void T1_54_Frombuffer_Complex64Aliases_MatchNumPy()
         {
-            // Live numpy: 'c8' / 'F' ARE complex64 — 16 bytes -> 2 elements. NumSharp cannot reproduce
-            // this (it has no 32-bit complex type).
-            using (Gil())
-            {
-                PyExec("c8 = np.frombuffer(np.array([1.,2.,3.,4.], dtype='<f4').tobytes(), dtype='c8')");
-                PyStr("c8.dtype.name").Should().Be("complex64", "numpy: 'c8' is complex64");
-                PyLong("c8.size").Should().Be(2, "numpy: 16 bytes / 8-byte complex64 = 2 elements");
-                PyStr("np.dtype('F').name").Should().Be("complex64", "numpy: 'F' typechar is complex64");
-            }
-
-            // NumSharp: deliberate, self-consistent divergence — reject across frombuffer AND np.dtype.
-            var bytes16 = new byte[16];
-            ((Action)(() => np.frombuffer(bytes16, "c8"))).Should().Throw<NotSupportedException>();
-            ((Action)(() => np.frombuffer(bytes16, "F"))).Should().Throw<NotSupportedException>();
-            ((Action)(() => np.frombuffer(bytes16, "complex64"))).Should().Throw<NotSupportedException>();
-            ((Action)(() => np.dtype("c8"))).Should().Throw<NotSupportedException>("frombuffer must agree with np.dtype");
-            ((Action)(() => np.dtype("F"))).Should().Throw<NotSupportedException>();
-
-            // The 128-bit sibling still resolves and is byte-exact — only the 32-bit width is refused.
-            using (Gil())
-            {
-                using PyObject src = Python.np.eval("np.array([1+2j, 3-4j], dtype='<c16')");
-                byte[] raw = src.bytes_c();
-                var ns = np.frombuffer(raw, "c16");
-                ByteContract.AssertSameBytes(ns, src, "c16 (complex128) is supported while c8 is rejected");
-            }
+            foreach (string descriptor in new[] { "c8", "F", "complex64" })
+                AssertFrombufferParity(descriptor, "np.array([1+2j, 3-4j], dtype='<c8')");
         }
 
         // ============================================================ T1.47 — find_common_type crash fix

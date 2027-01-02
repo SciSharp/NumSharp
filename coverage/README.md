@@ -17,7 +17,7 @@ Members are reflected with both `Static` and `Instance` flags (per-member `stati
 
 ## Expanded API scope and object members
 
-The existing DocFX dashboard defaults to **All NumPy APIs**: the five historical headline surfaces plus public extended submodules and object members. The scope selector also offers the historical headline, extended APIs, full NumPy catalog (including types/constants/modules), and NumSharp extensions. Every summary, surface card, capability category, and explorer result uses that selected scope. Types/constants/modules remain searchable but never enter an API availability denominator. Neither do two kinds of API row that describe nothing NumSharp could implement (`excluded_from_percentages`, since generator 1.17.0): a call NumPy itself refuses (`applicability: not_applicable`: a unary ufunc's `reduce`, `del a[i]`, ordering comparisons of `ndarray.flags`), and a member that a class NumSharp has no type for (memmap, recarray, record, MaskedRecords) inherits unchanged from a class the catalog lists itself (`inherited_repeat`: numpy.ndarray, numpy.ma.MaskedArray or a scalar type, whose own row counts the API; the missing class shows through its class row and its own members). Both stay in the artifact and in the explorer, which shows them as "Not counted"; `summary.api_scope.excluded` counts them by reason.
+The existing DocFX dashboard defaults to **All NumPy APIs**: the five historical headline surfaces plus public extended submodules and object members. The scope selector also offers the historical headline, extended APIs, full NumPy catalog (including types/constants/modules), and NumSharp extensions. Every summary, surface card, capability category, and explorer result uses that selected scope. Types/constants/modules remain searchable but never enter an API availability denominator. The generator also excludes calls NumPy refuses and duplicate inherited members (`excluded_from_percentages`, since generator 1.17.0): a call NumPy itself refuses (`applicability: not_applicable`: a unary ufunc's `reduce`, `del a[i]`, ordering comparisons of `ndarray.flags`), and a member that a class NumSharp has no type for (memmap, recarray, record, MaskedRecords) inherits unchanged from a class the catalog lists itself (`inherited_repeat`: numpy.ndarray, numpy.ma.MaskedArray or a scalar type, whose own row counts the API; the missing class shows through its class row and its own members). Reviewed Python runtime contracts join these exclusions under `applicability: python_runtime`. Each one includes its runtime dependency and a pinned NumPy test. The explorer shows all excluded rows as "Not counted" and `summary.api_scope.excluded` reports a count for each reason.
 
 Extended namespaces cover complex-domain math, polynomials, masked arrays (with masked record arrays), legacy and modern strings, records, dtype classes, exceptions and warnings, static typing, version strings, Fortran bindings, ctypes interop, and object contracts: every public class's members and Python protocols, and the members of NumPy's scalar types. Each carries `extended=true`, `in_default_scope=false`, and a disposition. `summary.api_scope` reports the expanded counts and categories; `summary.default_scope` preserves the historical comparison.
 
@@ -198,6 +198,22 @@ docfx docs/website-src/docfx.json
 `tools/dashboard_data/refresh_data.py --type inventory` performs the repository's snapshot publication flow (pull and local commit on the data branch). It is separate from a local preview.
 
 Documentation URLs resolve from `numpy_documentation_inventory.json`, a checked-in index of identifiers and URLs from NumPy's official Sphinx inventory. Exact API targets are preferred; undocumented standalone exports link to their nearest documented parent. No guessed generated-page URLs are emitted. The live audit validates both pages and anchors. Refresh the offline link index explicitly with `python coverage/audit_documentation.py --refresh-inventory`; this does not change the pinned runtime NumPy version.
+
+### Batch 016 baseline
+
+[`fixtures/016-api-scope.json`](fixtures/016-api-scope.json) freezes the 269 counted dashboard gaps at NumSharp
+`8039d1138b787eb637b9cef6a3b7dc17b356bc69` with NumPy 2.5.4. The snapshot contained 266 missing and 3 partially
+supported APIs, with 4,224 of 4,493 available. The captured Windows x64 compiled reflection JSON has SHA-256
+`59a5ea249e44cc16801e7b125dd5c24018b2974aa74db38bf141f6e7d774015d`.
+
+To reproduce the list, generate the coverage artifact at that commit and load its `coverage.json`. Select rows for
+which `generate_coverage.is_api_row(row)` is true and `row["status"]` is `"missing"` or `"partial"`, then sort the
+`(id, status)` pairs by ID for comparison. The generator has already applied the dashboard projection to this file.
+Compare a new artifact against the same IDs to see implemented rows, reviewed runtime contracts and NumPy refusals.
+
+Batch 016 covers 265 of the historical gaps. It adds 193 available rows and verifies 51 Python-runtime contracts
+and 21 NumPy refusals. The four deferred rows are `numpy.genfromtxt`, `numpy.seterr`,
+`numpy.longdouble.__buffer__` and `numpy.clongdouble.__buffer__`. The snapshot remains the historical 269-row input.
 
 ## What the numbers mean
 

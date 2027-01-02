@@ -168,6 +168,7 @@ namespace NumSharp.Tests.Fuzz
             // ~80% of the 3,660 committed cases (the put port, 2026-10-08).
             ["ma_put.jsonl"] = 2900,
             ["ma_fill.jsonl"] = 3500,
+            ["ma_ufunc_extension.jsonl"] = 7320,
         };
 
         /// <summary>

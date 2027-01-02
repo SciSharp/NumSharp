@@ -361,7 +361,7 @@ namespace NumSharp.Tests.Fourier
         }
 
         // =====================================================================================
-        // 6. dtype policy (int/bool -> complex128; float32 -> complex128 [Misaligned]; irfft -> double)
+        // 6. Dtype resolution
         // =====================================================================================
 
         [TestMethod]
@@ -373,14 +373,13 @@ namespace NumSharp.Tests.Fourier
         }
 
         [TestMethod]
-        [Misaligned]
-        public void Rfft_Float32Input_PromotesToComplex128_NumpyGivesComplex64()
+        public void Rfft_Float32Input_ReturnsComplex64()
         {
-            // NumSharp has only complex128, so float32 -> complex128 (compute-in-double).
-            // NumPy 2.x returns complex64 here. Values are the correctly-rounded double result.
-            var r = np.fft.rfft(np.arange(4).astype(np.float32));
-            r.typecode.Should().Be(NPTypeCode.Complex);   // NumPy: complex64
-            AssertCloseArraysC(r, np.fft.rfft(np.arange(4).astype(np.float64)));
+            using NDArray a = np.array(new float[] { 0, 1, 2, 3 });
+            using NDArray r = np.fft.rfft(a);
+            Assert.AreSame(DType.Complex64, r.dtype);
+            CollectionAssert.AreEqual(new[] { new Complex64(6, 0), new Complex64(-2, 2), new Complex64(-2, 0) },
+                r.ToArray<Complex64>());
         }
 
         [TestMethod]

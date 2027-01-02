@@ -124,24 +124,26 @@ namespace NumSharp.Tests.DTypes
 
         /// <summary>
         ///     Every class NumSharp.Core registers defines the slots its storage needs: a class with element storage
-        ///     overrides <c>setitem</c>, <c>getitem</c>, <c>copyswapn</c> and <c>nonzero</c>; only the numeric classes define
+        ///     overrides <c>setitem</c>, <c>getitem</c>, <c>copyswapn</c> and <c>nonzero</c>.
+        ///     Only the numeric classes define
         ///     <c>fill</c> (NumPy's <c>S</c>, <c>U</c> and <c>StringDType</c> have no fill function); a class without storage
-        ///     (the datetime pair until its storage lands, the three abstract Python scalar classes) overrides none. The count
+        ///     (the three abstract Python scalar classes) overrides none. The count
         ///     is a tripwire: a new class must decide its slots before it is counted.
         /// </summary>
         [TestMethod]
         public void EveryClass_DefinesTheSlotsItsStorageNeeds()
         {
-            var classes = CoreClasses();
-            classes.Should().HaveCount(27,
-                "19 numeric classes, S and U, the datetime pair, StringDType and three abstract Python scalar classes; a new class decides its slots, then updates this count");
+            DTypeMeta[] classes = CoreClasses();
+            classes.Should().HaveCount(29,
+                "20 numeric classes, S and U, the datetime pair, StringDType, VoidDType and three abstract Python scalar classes");
             foreach (var m in classes)
             {
                 var type = m.GetType();
                 bool Overrides(string slot)
                     => type.GetMethod(slot, BindingFlags.Instance | BindingFlags.NonPublic)!.DeclaringType == type;
-                foreach (var slot in new[] { "setitem", "getitem", "copyswapn", "nonzero" })
+                foreach (string slot in new[] { "setitem", "getitem", "copyswapn" })
                     Overrides(slot).Should().Be(m.HasStorage, $"{m.Name}.{slot}");
+                Overrides("nonzero").Should().Be(m.HasStorage, $"{m.Name}.nonzero");
                 Overrides("fill").Should().Be(m is LegacyBuiltinDTypeMeta, $"{m.Name}.fill");
                 // NumPy's funcs->fill != NULL, the test np.arange makes before it computes anything
                 m.HasFill.Should().Be(m is LegacyBuiltinDTypeMeta, $"{m.Name}.HasFill");
@@ -178,7 +180,7 @@ namespace NumSharp.Tests.DTypes
         {
             var without = CoreClasses().Where(m => !m.HasStorage).ToArray();
             without.Select(m => m.Name).Should().BeEquivalentTo(
-                new[] { "DateTime64DType", "TimeDelta64DType", "_PyLongDType", "_PyFloatDType", "_PyComplexDType" });
+                new[] { "_PyLongDType", "_PyFloatDType", "_PyComplexDType" });
             foreach (var m in without)
             {
                 var d = m.default_descr();
@@ -736,6 +738,12 @@ namespace NumSharp.Tests.DTypes
                     return np.array(new[] { 0f, -0f, float.NaN, float.Epsilon, 1f, float.NegativeInfinity }).astype(d);
                 case NPTypeCode.Double:
                     return np.array(new[] { 0.0, -0.0, double.NaN, double.Epsilon, 1.0 }).astype(d);
+                case NPTypeCode.Complex64:
+                    return np.array(new[]
+                    {
+                        new Complex64(0, 0), new Complex64(0, -0f), new Complex64(-0f, 0),
+                        new Complex64(0, 1), new Complex64(float.NaN, 0),
+                    });
                 case NPTypeCode.Complex:
                     return np.array(new[]
                     {
@@ -782,6 +790,7 @@ namespace NumSharp.Tests.DTypes
                     case NPTypeCode.Half: indices.Should().Equal(new long[] { 2, 3, 4, 5, 6 }, m.Name); break;
                     case NPTypeCode.Single: indices.Should().Equal(new long[] { 2, 3, 4, 5 }, m.Name); break;
                     case NPTypeCode.Double: indices.Should().Equal(new long[] { 2, 3, 4 }, m.Name); break;
+                    case NPTypeCode.Complex64:
                     case NPTypeCode.Complex: indices.Should().Equal(new long[] { 3, 4 }, m.Name); break;
                     case NPTypeCode.Decimal: indices.Should().Equal(new long[] { 2, 4 }, m.Name); break;
                 }

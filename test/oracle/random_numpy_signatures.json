@@ -3,6 +3,20 @@
  "numpy": "2.5.4",
  "note": "NumPy's parameter names per random-API member (gen_random_oracle.py); read by RandomApiCoverageTests' parameter-name gate.",
  "members": {
+  "BitGenerator.__getstate__": {
+   "numpy": "numpy.random.BitGenerator.__getstate__",
+   "params": []
+  },
+  "BitGenerator.__reduce__": {
+   "numpy": "numpy.random.BitGenerator.__reduce__",
+   "params": []
+  },
+  "BitGenerator.__setstate__": {
+   "numpy": "numpy.random.BitGenerator.__setstate__",
+   "params": [
+    "state_seed_seq"
+   ]
+  },
   "BitGenerator.random_raw": {
    "numpy": "numpy.random.BitGenerator.random_raw",
    "params": [
@@ -14,6 +28,24 @@
    "numpy": "numpy.random.BitGenerator.spawn",
    "params": [
     "n_children"
+   ]
+  },
+  "Generator.__getstate__": {
+   "numpy": "numpy.random.Generator.__getstate__",
+   "params": []
+  },
+  "Generator.__reduce__": {
+   "numpy": "numpy.random.Generator.__reduce__",
+   "params": []
+  },
+  "Generator.__repr__": {
+   "numpy": "numpy.random.Generator.__repr__",
+   "params": []
+  },
+  "Generator.__setstate__": {
+   "numpy": "numpy.random.Generator.__setstate__",
+   "params": [
+    "bit_gen"
    ]
   },
   "Generator.beta": {
@@ -450,6 +482,24 @@
     "spawn_key",
     "pool_size",
     "n_children_spawned"
+   ]
+  },
+  "NumPyRandom.__getstate__": {
+   "numpy": "numpy.random.RandomState.__getstate__",
+   "params": []
+  },
+  "NumPyRandom.__reduce__": {
+   "numpy": "numpy.random.RandomState.__reduce__",
+   "params": []
+  },
+  "NumPyRandom.__repr__": {
+   "numpy": "numpy.random.RandomState.__repr__",
+   "params": []
+  },
+  "NumPyRandom.__setstate__": {
+   "numpy": "numpy.random.RandomState.__setstate__",
+   "params": [
+    "state"
    ]
   },
   "NumPyRandom.beta": {
@@ -900,6 +950,16 @@
    "numpy": "numpy.random.SFC64",
    "params": [
     "seed"
+   ]
+  },
+  "SeedSequence.__reduce__": {
+   "numpy": "numpy.random.SeedSequence.__reduce__",
+   "params": []
+  },
+  "SeedSequence.__setstate__": {
+   "numpy": "numpy.random.SeedSequence.__setstate__",
+   "params": [
+    "*"
    ]
   },
   "SeedSequence.ctor": {

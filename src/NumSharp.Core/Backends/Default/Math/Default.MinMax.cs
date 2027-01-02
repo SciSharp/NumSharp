@@ -1,4 +1,3 @@
-using System;
 using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
@@ -13,26 +12,30 @@ namespace NumSharp.Backends
 
         /// <summary>Element-wise maximum, NaN-propagating (np.maximum).</summary>
         public override NDArray Maximum(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
-        {
-            return ExecuteBinaryOp(lhs, rhs, BinaryOp.Maximum, @out, where, UfuncLoopCode(dtype, "maximum", lhs, rhs, @out, where));
-        }
+            => ExecuteExtremum(lhs, rhs, BinaryOp.Maximum, dtype, @out, where);
 
         /// <summary>Element-wise minimum, NaN-propagating (np.minimum).</summary>
         public override NDArray Minimum(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
-        {
-            return ExecuteBinaryOp(lhs, rhs, BinaryOp.Minimum, @out, where, UfuncLoopCode(dtype, "minimum", lhs, rhs, @out, where));
-        }
+            => ExecuteExtremum(lhs, rhs, BinaryOp.Minimum, dtype, @out, where);
 
         /// <summary>Element-wise maximum, NaN-ignoring (np.fmax).</summary>
         public override NDArray FMax(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
-        {
-            return ExecuteBinaryOp(lhs, rhs, BinaryOp.FMax, @out, where, UfuncLoopCode(dtype, "fmax", lhs, rhs, @out, where));
-        }
+            => ExecuteExtremum(lhs, rhs, BinaryOp.FMax, dtype, @out, where);
 
         /// <summary>Element-wise minimum, NaN-ignoring (np.fmin).</summary>
         public override NDArray FMin(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
+            => ExecuteExtremum(lhs, rhs, BinaryOp.FMin, dtype, @out, where);
+
+        private NDArray ExecuteExtremum(NDArray lhs, NDArray rhs, BinaryOp op, DType dtype, NDArray @out, NDArray where)
         {
-            return ExecuteBinaryOp(lhs, rhs, BinaryOp.FMin, @out, where, UfuncLoopCode(dtype, "fmin", lhs, rhs, @out, where));
+            if (HasTemporalOperand(lhs, rhs))
+                return ExecuteTemporalExtremum(lhs, rhs, op, dtype, @out, where);
+            NDArray result = ExecuteBinaryOp(lhs, rhs, op, @out, where,
+                UfuncLoopCode(dtype, UfuncName(op), lhs, rhs, @out, where));
+            if (@out is null && (lhs.dtype.Meta is LegacyBuiltinDTypeMeta { OwnsTypeCode: false } ||
+                                 rhs.dtype.Meta is LegacyBuiltinDTypeMeta { OwnsTypeCode: false }))
+                return NDArray.PreserveUfuncResultDescriptor(result, @out, lhs, rhs, dtype ?? DTypePromotion.PromoteTypes(lhs.dtype, rhs.dtype));
+            return result;
         }
     }
 }

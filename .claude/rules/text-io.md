@@ -232,7 +232,7 @@ Stream, sep="", format="%s")`. The facades (`APIs/np.{fromstring,fromfile,tofile
 - NumPy bugs not reproduced: the uninitialized tail of a counted `fromstring`; a non-native dtype's text read (NumPy
   byte-swaps the value its scanner wrote in native order): NumSharp returns the native dtype with the right values.
   Divergences: the result of a non-native request has the native dtype (no non-native storage); an unsized `S` / `U` read
-  with `count ≥ 0` is `NotSupportedException` (NumPy builds zero-width elements); `complex64` has no dtype.
+  with `count ≥ 0` is `NotSupportedException` (NumPy builds zero-width elements).
 - The speed floor is the file system's: `CREATE_ALWAYS` (Python's `open('wb')`) plus one `WriteFile` costs as much as the
   whole contiguous binary `tofile` on both sides. (Opening with `OPEN_ALWAYS` and truncating after the write would be 2×
   faster for a file that exists, but it is not `'wb'`: a hidden file would open instead of failing, and an interrupted
@@ -243,7 +243,17 @@ Stream, sep="", format="%s")`. The facades (`APIs/np.{fromstring,fromfile,tofile
   `PyArray_ToString`), `UnmanagedStorage.Byteswap.cs` (ndarray.byteswap's `PyArray_Byteswap`), `Utilities/NDByteOrder.cs`
   (the byte-order kernels behind `DTypeMeta.copyswapn`); np.frombuffer: `creation-manipulation.md`.
 
-## Not implemented
+## `np.genfromtxt`
 
-`genfromtxt` / `fromregex`: both require structured/record dtypes, and `genfromtxt` masked arrays and missing values;
-their non-structured subset would only re-expose `loadtxt`.
+- `GenFromTxtLineSplitter` follows `numpy.lib._iotools.LineSplitter` for comment removal, whitespace, multi-character
+  delimiters and fixed-width fields. The reader reuses the `loadtxt` line sources for paths, streams and sequences.
+- Missing markers are compared with stripped text for the optional mask. Successful conversions retain their values
+  even when masked. Failed conversions use the column's fill value when `loose` is on or the field matches a
+  missing marker. Custom converters receive a first-row probe. Inference checks locked converter columns before
+  row-count validation. Output conversion runs by column after validation and footer removal.
+  `encoding="bytes"` passes Latin-1 characters to the C# converter and narrows an inferred Unicode array
+  when every value fits in Latin-1.
+- A homogeneous float64 read with ordinary fills writes directly to the same pooled numeric staging as `loadtxt`.
+  Other paths retain one string per selected row and the selected column ranges. Text parsing shares CPython's
+  numeric grammar with the dtype element setter. `usemask=true` returns an `NDMaskedArray`.
+- Named and heterogeneous columns become fixed-width records. `fromregex` populates a supplied record dtype from capture groups.

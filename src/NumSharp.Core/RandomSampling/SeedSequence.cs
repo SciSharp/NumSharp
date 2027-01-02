@@ -32,10 +32,25 @@ namespace NumSharp
         /// <summary>NumPy's <c>DEFAULT_POOL_SIZE</c>: 4 words, a 128-bit pool (also the minimum).</summary>
         public const int DEFAULT_POOL_SIZE = 4;
 
-        private readonly uint[] _pool;
-        private readonly object _entropy;
-        private readonly BigInteger[] _spawnKey;
-        private uint _nChildrenSpawned;
+        private sealed class SeedMaterial
+        {
+            internal readonly object Entropy;
+            internal readonly BigInteger[] SpawnKey;
+            internal readonly uint[] Pool;
+            internal readonly long PoolSize;
+            internal volatile uint ChildrenSpawned;
+
+            internal SeedMaterial(object entropy, BigInteger[] spawnKey, uint[] pool, long poolSize, uint childrenSpawned)
+            {
+                Entropy = entropy;
+                SpawnKey = spawnKey;
+                Pool = pool;
+                PoolSize = poolSize;
+                ChildrenSpawned = childrenSpawned;
+            }
+        }
+
+        private volatile SeedMaterial _material;
 
         /// <summary>
         ///     The entropy this sequence was built from (NumPy's <c>SeedSequence.entropy</c>): the integer or sequence as
@@ -43,7 +58,7 @@ namespace NumSharp
         ///     <see cref="BigInteger"/> drawn from the OS, which is what to log for reproducibility
         ///     (<c>new SeedSequence(seq.entropy)</c> rebuilds the same pool).
         /// </summary>
-        public object entropy => _entropy;
+        public object entropy => _material.Entropy;
 
         /// <summary>
         ///     The position of this sequence in its spawn tree (NumPy's <c>spawn_key</c> tuple): empty for a root, and the
@@ -55,38 +70,44 @@ namespace NumSharp
         ///     nested sequences is stored as the flat ints NumPy's coercion reads (the same pool, a plainer repr). A copy;
         ///     changing it changes nothing here.
         /// </remarks>
-        public BigInteger[] spawn_key => (BigInteger[])_spawnKey.Clone();
+        public BigInteger[] spawn_key => (BigInteger[])_material.SpawnKey.Clone();
 
-        /// <summary>The number of uint32 words in the entropy pool (NumPy's <c>pool_size</c>, a <c>Py_ssize_t</c>; at least 4).</summary>
-        public long pool_size => _pool.LongLength;
+        /// <summary>The declared entropy pool size in uint32 words. Construction requires at least four words.</summary>
+        public long pool_size => _material.PoolSize;
 
         /// <summary>
         ///     The number of children already spawned — the next child's index (NumPy's <c>n_children_spawned</c>, stored as
         ///     a <c>uint32_t</c>: <see cref="spawn"/> refuses to pass <c>2**32 - 1</c>).
         /// </summary>
-        public uint n_children_spawned => _nChildrenSpawned;
+        public uint n_children_spawned => _material.ChildrenSpawned;
 
         /// <summary>
-        ///     The mixed uint32 entropy pool (NumPy's <c>SeedSequence.pool</c>, a uint32 ndarray of <see cref="pool_size"/>
-        ///     words), as a fresh copy.
+        ///     The mixed uint32 entropy pool (NumPy's <c>SeedSequence.pool</c>), as a fresh copy.
         /// </summary>
         /// <remarks>
-        ///     NumPy hands out the pool array itself, so writing into it there changes every later
-        ///     <see cref="generate_state"/>; the copy keeps this sequence immutable, as its documentation promises.
+        ///     The copy protects the pool used by <see cref="generate_state"/> from writes to the returned array.
+        ///     A restored pool may contain a different number of words than the declared <see cref="pool_size"/>.
         /// </remarks>
-        public NDArray pool => np.array((uint[])_pool.Clone());
+        public NDArray pool => np.array((uint[])_material.Pool.Clone());
 
         /// <summary>
         ///     NumPy's <c>SeedSequence.state</c>: the constructor arguments that rebuild this sequence —
         ///     <c>{'entropy', 'spawn_key', 'pool_size', 'n_children_spawned'}</c>, in NumPy's key order.
         /// </summary>
-        public Dictionary<string, object> state => new Dictionary<string, object>
+        public Dictionary<string, object> state
         {
-            ["entropy"] = _entropy,
-            ["spawn_key"] = spawn_key,
-            ["pool_size"] = pool_size,
-            ["n_children_spawned"] = n_children_spawned,
-        };
+            get
+            {
+                SeedMaterial current = _material;
+                return new Dictionary<string, object>
+                {
+                    ["entropy"] = current.Entropy,
+                    ["spawn_key"] = (BigInteger[])current.SpawnKey.Clone(),
+                    ["pool_size"] = current.PoolSize,
+                    ["n_children_spawned"] = current.ChildrenSpawned,
+                };
+            }
+        }
 
         /// <summary>Constructs a sequence from fresh, unpredictable OS entropy (NumPy's <c>SeedSequence()</c>).</summary>
         public SeedSequence() : this((object)null) { }
@@ -188,17 +209,15 @@ namespace NumSharp
                 throw new TypeError($"SeedSequence expects int or sequence of ints for entropy not {PythonInt.Str(entropy)}");
             }
 
-            _entropy = entropy;
             // NumPy's `self.spawn_key = tuple(spawn_key)` runs here, so only the key's ITERATION can fail now; its elements
             // are coerced after the entropy (get_assembled_entropy coerces self.entropy first), so an invalid entropy is
             // reported before an invalid key element.
             CheckSpawnKeyIterable(spawn_key);
-            _nChildrenSpawned = n_children_spawned;
-
-            _pool = new uint[pool_size];
-            EntropyPiece run = CoercePiece(_entropy);
-            _spawnKey = ToSpawnKey(spawn_key);
-            MixEntropy(_pool, AssembleEntropy(run));
+            uint[] pool = new uint[pool_size];
+            EntropyPiece run = CoercePiece(entropy);
+            BigInteger[] spawnKey = ToSpawnKey(spawn_key);
+            MixEntropy(pool, AssembleEntropy(run, spawnKey, pool.Length));
+            _material = new SeedMaterial(entropy, spawnKey, pool, pool_size, n_children_spawned);
         }
 
         // ---- entropy coercion (numpy get_assembled_entropy / _coerce_to_uint32_array / _int_to_uint32_array) ----
@@ -214,17 +233,17 @@ namespace NumSharp
         /// <exception cref="ValueError">A passed-through uint32 array that is 0-d or not 1-D (NumPy's <c>np.concatenate</c>
         /// errors).</exception>
         /// <exception cref="TypeError">A 0-d uint32 array when a spawn key is present (<c>len() of unsized object</c>).</exception>
-        private uint[] AssembleEntropy(EntropyPiece run)
+        private static uint[] AssembleEntropy(EntropyPiece run, BigInteger[] spawnKey, int poolSize)
         {
-            EntropyPiece spawn = CoerceSequence(_spawnKey);
+            EntropyPiece spawn = CoerceSequence(spawnKey);
             if (spawn.Words.Length > 0)
             {
                 // NumPy evaluates len(run_entropy) only when a key is present — which is why a 0-d uint32 entropy
                 // is a TypeError with a key and a concatenate ValueError without one.
                 if (run.NDim == 0)
                     throw new TypeError("len() of unsized object");
-                if (run.Shape[0] < _pool.Length)
-                    run = Concatenate(new[] { run, new EntropyPiece(new uint[_pool.Length - run.Shape[0]]) });
+                if (run.Shape[0] < poolSize)
+                    run = Concatenate(new[] { run, new EntropyPiece(new uint[poolSize - run.Shape[0]]) });
             }
             return Concatenate(new[] { run, spawn }).Words;
         }
@@ -839,12 +858,20 @@ namespace NumSharp
                 throw new ValueError("Maximum allowed dimension exceeded");
             // Otherwise NumPy allocates `np.zeros(n_words, dtype=np.uint32)` (twice the words for uint64 — the same bytes as
             // n_words uint64s), so a negative or unaddressable count is the allocator's error, raised after the dtype check.
-            var state = new NDArray(tc, new Shape(n_words), false);
-            unsafe
+            NDArray state = new NDArray(tc, new Shape(n_words), false);
+            try
             {
-                FillState((uint*)state.Address, tc == NPTypeCode.UInt64 ? 2 * n_words : n_words);
+                unsafe
+                {
+                    FillState((uint*)state.Address, tc == NPTypeCode.UInt64 ? 2 * n_words : n_words);
+                }
+                return state;
             }
-            return state;
+            catch
+            {
+                state.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -857,10 +884,13 @@ namespace NumSharp
         {
             uint hashConst = INIT_B;
             int cyc = 0;
+            uint[] pool = _material.Pool;
+            if (pool.Length == 0 && count != 0)
+                throw new StopIteration();
             for (long i = 0; i < count; i++)
             {
-                uint dataVal = _pool[cyc];
-                if (++cyc == _pool.Length) cyc = 0;
+                uint dataVal = pool[cyc];
+                if (++cyc == pool.Length) cyc = 0;
                 dataVal ^= hashConst;
                 hashConst *= MULT_B;
                 dataVal *= hashConst;
@@ -939,22 +969,47 @@ namespace NumSharp
             // NumPy 2.5's first statement: the count is checked before the loop and the uint32 update.
             if (n_children < 0)
                 throw new ValueError("n_children must be non-negative");
-            long start = _nChildrenSpawned;
-            uint next = ToUInt32Count(start + n_children); // validated before any child exists (see the remarks)
-            var seqs = new SeedSequence[n_children];
-            for (int c = 0; c < seqs.Length; c++)
+            SeedMaterial current = _material;
+            lock (current)
             {
-                var key = new BigInteger[_spawnKey.Length + 1];
-                _spawnKey.CopyTo(key, 0);
-                key[_spawnKey.Length] = start + c;
-                seqs[c] = new SeedSequence(_entropy, key, _pool.Length);
+                long start = current.ChildrenSpawned;
+                uint next = ToUInt32Count(start + n_children); // validated before any child exists (see the remarks)
+                SeedSequence[] seqs = new SeedSequence[n_children];
+                for (int c = 0; c < seqs.Length; c++)
+                {
+                    BigInteger[] key = new BigInteger[current.SpawnKey.Length + 1];
+                    current.SpawnKey.CopyTo(key, 0);
+                    key[current.SpawnKey.Length] = start + c;
+                    seqs[c] = new SeedSequence(current.Entropy, key, current.PoolSize);
+                }
+                current.ChildrenSpawned = next;
+                return seqs;
             }
-            _nChildrenSpawned = next;
-            return seqs;
         }
 
         /// <inheritdoc/>
         ISpawnableSeedSequence[] ISpawnableSeedSequence.spawn(int n_children) => spawn(n_children);
+
+        /// <summary>Returns a managed reconstruction callable and a snapshot of the precise mixed pool.</summary>
+        /// <remarks>The callable builds a destination for the state. The pool and spawn key are independent copies.</remarks>
+        public (Func<SeedSequence> constructor, ValueTuple args, (object entropy, uint n_children_spawned, uint[] pool, long pool_size, BigInteger[] spawn_key) state) __reduce__()
+        {
+            SeedMaterial current = _material;
+            return (static () => new SeedSequence(0), default,
+                (current.Entropy, current.ChildrenSpawned, (uint[])current.Pool.Clone(), current.PoolSize,
+                    (BigInteger[])current.SpawnKey.Clone()));
+        }
+
+        /// <summary>Restores the exact pool and child position from a reduction snapshot.</summary>
+        /// <remarks>The pool and spawn key are managed arrays. An empty pool can produce an empty result.</remarks>
+        public void __setstate__((object entropy, uint n_children_spawned, uint[] pool, long pool_size, BigInteger[] spawn_key) state)
+        {
+            if (state.pool is null || state.spawn_key is null)
+                throw new ValueError("The seed sequence state requires a pool and a spawn key.");
+            // A restored pool's declared size is used for future children, while generation cycles through its actual words.
+            _material = new SeedMaterial(state.entropy, (BigInteger[])state.spawn_key.Clone(),
+                (uint[])state.pool.Clone(), state.pool_size, state.n_children_spawned);
+        }
 
         // ---- repr ----
 
@@ -965,15 +1020,17 @@ namespace NumSharp
         /// <returns>E.g. <c>SeedSequence(\n    entropy=42,\n)</c>.</returns>
         public override string ToString()
         {
-            var sb = new StringBuilder();
+            SeedMaterial current = _material;
+            uint childrenSpawned = current.ChildrenSpawned;
+            StringBuilder sb = new StringBuilder();
             sb.Append("SeedSequence(\n");
-            sb.Append("    entropy=").Append(ReprEntropy(_entropy)).Append(",\n");
-            if (_spawnKey.Length > 0)
-                sb.Append("    spawn_key=").Append(ReprTuple(_spawnKey)).Append(",\n");
-            if (_pool.Length != DEFAULT_POOL_SIZE)
-                sb.Append("    pool_size=").Append(_pool.Length.ToString(CultureInfo.InvariantCulture)).Append(",\n");
-            if (_nChildrenSpawned != 0)
-                sb.Append("    n_children_spawned=").Append(_nChildrenSpawned.ToString(CultureInfo.InvariantCulture)).Append(",\n");
+            sb.Append("    entropy=").Append(ReprEntropy(current.Entropy)).Append(",\n");
+            if (current.SpawnKey.Length > 0)
+                sb.Append("    spawn_key=").Append(ReprTuple(current.SpawnKey)).Append(",\n");
+            if (current.PoolSize != DEFAULT_POOL_SIZE)
+                sb.Append("    pool_size=").Append(current.PoolSize.ToString(CultureInfo.InvariantCulture)).Append(",\n");
+            if (childrenSpawned != 0)
+                sb.Append("    n_children_spawned=").Append(childrenSpawned.ToString(CultureInfo.InvariantCulture)).Append(",\n");
             sb.Append(')');
             return sb.ToString();
         }

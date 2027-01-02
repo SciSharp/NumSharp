@@ -41,7 +41,10 @@ namespace NumSharp
         ///     <c>order: 'F'</c>.</para>
         /// </remarks>
         public static NDArray empty(Shape shape, DType dtype = null, char order = 'C', string device = null)
-            => new NDArray(dtype ?? DType.Double, CreationLayout(shape, order, device), false);
+        {
+            Shape layout = CreationLayout(shape, order, device, ref dtype);
+            return new NDArray(dtype ?? DType.Double, layout, false);
+        }
 
         /// <summary>
         ///     The argument handling NumPy's <c>array_empty</c> / <c>array_zeros</c> do before they allocate, shared by
@@ -52,11 +55,12 @@ namespace NumSharp
         /// <param name="shape">The requested dimensions (their layout, if the <see cref="Shape"/> carries one, is ignored).</param>
         /// <param name="order">The order argument as passed.</param>
         /// <param name="device">The device argument as passed.</param>
+        /// <param name="dtype">The allocation descriptor, replaced by its element dtype when the shape contains subarray axes.</param>
         /// <returns>A C- or F-ordered layout of <paramref name="shape"/>'s dimensions, sharing its dimension array (nothing
         ///     writes into it).</returns>
         /// <exception cref="ValueError">The order letter, the device, then an A / K order, each with NumPy's text; a negative
         ///     dimension is the allocation's (NumPy's <c>PyArray_NewFromDescr</c>), raised by the caller's allocation.</exception>
-        private static Shape CreationLayout(Shape shape, char order, string device)
+        private static Shape CreationLayout(Shape shape, char order, string device, ref DType dtype)
         {
             // NumPy's argument parser converts the order letter (PyArray_OrderConverter) before the device
             // (PyArray_DeviceConverterOptional); the body then switches on C / F, refusing A and K. Each error therefore
@@ -67,7 +71,14 @@ namespace NumSharp
             // Only the dimensions are NumPy's: a Shape taken from a view (transposed, permuted, stepped) would otherwise hand
             // its own layout to the allocator, which keeps a dense F / KEEPORDER one (gap VS01: np.zeros(t.Shape) of a
             // transposed t came back F-ordered where NumPy's np.zeros(t.shape) is C).
-            return new Shape(shape.dimensions ?? Array.Empty<long>(), cOrder ? 'C' : 'F', copy: false);
+            long[] dims = shape.dimensions ?? Array.Empty<long>();
+            if (dtype?.SubarrayLayout is not null)
+            {
+                if (dtype.itemsize == 0)
+                    throw new NotSupportedException("Zero-width standalone subarray allocation is not supported.");
+                dims = SubarrayDTypeLayout.ExpandDimensions(dims, dtype, out dtype);
+            }
+            return new Shape(dims, cOrder ? 'C' : 'F', copy: false);
         }
     }
 }

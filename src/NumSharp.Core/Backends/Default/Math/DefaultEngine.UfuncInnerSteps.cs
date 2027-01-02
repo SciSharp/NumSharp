@@ -106,7 +106,7 @@ namespace NumSharp.Backends
                 for (int i = 0; i < nin && trivial; i++)
                 {
                     ref var o = ref ops[i];
-                    if (o.Dtype == loop && o.Aligned)
+                    if (!o.NeedsLoopCast(loop))
                         continue;
                     // A cast (already validated) or an unaligned operand: a 0-d or a 1-D input no longer than the
                     // buffer is copied eagerly into a contiguous, aligned array of the loop dtype, which keeps the
@@ -118,7 +118,8 @@ namespace NumSharp.Backends
                 }
                 // An out of another dtype (or unaligned) needs a cast on the way out, which the trivial loop
                 // cannot do; outputs are never copied there.
-                if (trivial && @out is not null && (@out.typecode != loop || !UfuncLoopOperand.IsAligned(@out)))
+                if (trivial && @out is not null
+                    && (@out.typecode != loop || !@out.dtype.isnative || !UfuncLoopOperand.IsAligned(@out)))
                     trivial = false;
             }
 
@@ -311,9 +312,9 @@ namespace NumSharp.Backends
             for (int i = 0; i < nop; i++)
             {
                 if (i < nin)
-                    cast[i] = (opnd[i].Dtype != loop || !opnd[i].Aligned) && opnd[i].NDim != 0;
+                    cast[i] = opnd[i].NeedsLoopCast(loop) && opnd[i].NDim != 0;
                 else if (i == iout)
-                    cast[i] = !outAllocated && (opnd[i].Dtype != loop || !opnd[i].Aligned);
+                    cast[i] = !outAllocated && opnd[i].NeedsLoopCast(loop);
                 // Buffer elements have the requested (loop) dtype; the mask keeps its own bool.
                 itemSize[i] = i <= iout ? loopSize : opnd[i].ItemSize;
             }
@@ -648,6 +649,9 @@ namespace NumSharp.Backends
             /// <summary>True for a copy or converted scalar, which cannot share memory with anything.</summary>
             public bool IsFresh => Array is null;
 
+            public bool NeedsLoopCast(NPTypeCode loop)
+                => Dtype != loop || !Aligned || Array?.dtype.isnative == false;
+
             /// <summary>
             /// NumPy's <c>PyArray_ISALIGNED</c> for a NumSharp array: the ALIGNED shape bit (cleared by
             /// <c>setflags(align=False)</c>) and the memory's real alignment (an array laid over a caller's buffer at a
@@ -663,12 +667,12 @@ namespace NumSharp.Backends
             /// <returns>The operand view of <paramref name="x"/>.</returns>
             public static unsafe UfuncLoopOperand Of(NDArray x)
             {
-                int item = x.dtypesize;
-                var dims = (long[])x.Shape.dimensions.Clone();
-                var strides = new long[dims.Length];
+                int unit = x.Storage.StrideUnit;
+                long[] dims = (long[])x.Shape.dimensions.Clone();
+                long[] strides = new long[dims.Length];
                 for (int i = 0; i < dims.Length; i++)
-                    strides[i] = x.Shape.strides[i] * item;
-                long start = (long)((byte*)x.Address + x.Shape.offset * item);
+                    strides[i] = x.Shape.strides[i] * unit;
+                long start = (long)x.Storage.DataAddress;
                 return new UfuncLoopOperand(dims, strides, x.typecode, x.Shape.IsContiguous, x.Shape.IsFContiguous,
                                             IsAligned(x), start, x);
             }

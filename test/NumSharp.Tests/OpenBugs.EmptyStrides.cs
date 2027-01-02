@@ -26,17 +26,16 @@ namespace NumSharp.Tests
     // FIXED 2026-11-08 (the ufunc result-layout port, branch qa/ufunc-keeporder re-ported onto the 0.80.0 release):
     // every fresh zero-size allocation gets all-zero strides (Shape.ForFreshAllocation, the funnel of every allocator),
     // so the allocation rule's pin moved to View/Shape.ForFreshAllocation.Tests.cs (EmptyAllocation_HasAllZeroStrides).
-    // The slice rule below is still open.
+    // Empty slice views now keep their source strides. The reshape rule below is still open.
     // =====================================================================
     public partial class OpenBugs
     {
         /// <summary>
         ///     A slice keeps the strides its slicing computed, even along an axis of extent 0. With
         ///     <c>a = np.arange(12).reshape(4, 3)</c>: <c>a[:0]</c> → <c>(24, 8)</c>, <c>a[:, :0]</c> → <c>(24, 8)</c>,
-        ///     <c>a[1:1, ::2]</c> → <c>(24, 16)</c>, <c>a[:0].T</c> → <c>(8, 24)</c>. NumSharp zeroes the stride of the empty
-        ///     axis: <c>(0, 8)</c>, <c>(24, 0)</c>, <c>(0, 16)</c>, <c>(8, 0)</c>.
+        ///     <c>a[1:1, ::2]</c> → <c>(24, 16)</c>, <c>a[:0].T</c> → <c>(8, 24)</c>.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "empty-strides")]
+        [TestMethod]
         public void EmptySlice_ShouldKeepTheParentStrides()
         {
             using var a = np.arange(12).reshape(4, 3);

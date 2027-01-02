@@ -55,6 +55,12 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "ndarray.Contains", "value", f => Box(f.M.Contains(1.75)));
             E(l, "ndarray.__contains__", "value", f => Box(f.M.__contains__(1.75)));
+            E(l, "ndarray.__dlpack__", "dispose unconsumed capsule", f =>
+            {
+                using NumSharp.Interop.DLPackCapsule capsule = f.M.__dlpack__();
+                return null;
+            });
+            E(l, "ndarray.__dlpack_device__", "CPU", f => Box(f.M.__dlpack_device__()));
             E(l, "ndarray.Dispose", "construct + dispose", f =>
             {
                 np.zeros(new Shape(64)).Dispose();

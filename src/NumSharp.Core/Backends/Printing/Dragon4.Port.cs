@@ -327,6 +327,10 @@ namespace NumSharp.Backends.Printing
         /// <exception cref="RuntimeError">The padding or the zeros NumPy adds do not fit its 16384-character buffer
         ///     (<c>Float formatting result too large</c>).</exception>
         internal static string Print(ulong bits, FloatKind kind, in Dragon4Options opt)
+            => new(PrintSpan(bits, kind, opt));
+
+        // The result borrows this thread's scratch until the next Dragon4 print.
+        internal static ReadOnlySpan<char> PrintSpan(ulong bits, FloatKind kind, in Dragon4Options opt)
         {
             char[] buffer = t_repr ??= new char[ReprBufferSize + ScratchSlack];
             int length = kind switch
@@ -335,7 +339,7 @@ namespace NumSharp.Backends.Printing
                 FloatKind.Single => PrintBinary32((uint)bits, buffer, opt),
                 _ => PrintBinary64(bits, buffer, opt),
             };
-            return new string(buffer, 0, length);
+            return buffer.AsSpan(0, length);
         }
 
         /// <summary>NumPy's <c>Dragon4_PrintFloat_IEEE_binary16</c>: 1 sign bit, 5 exponent bits, 10 mantissa bits.</summary>

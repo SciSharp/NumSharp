@@ -31,6 +31,6 @@ namespace NumSharp
         ///     </para>
         ///     <para>https://numpy.org/doc/stable/reference/generated/numpy.ndarray.byteswap.html</para>
         /// </remarks>
-        public NDArray byteswap(bool inplace = false) => UnmanagedStorage.Byteswap(this, inplace);
+        public NDArray byteswap(bool inplace = false) => TakeDetachedResult(UnmanagedStorage.Byteswap(this, inplace));
     }
 }

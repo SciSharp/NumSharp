@@ -75,10 +75,9 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual("property", self.by_id[row_id]["kind"], row_id)
         self.assertEqual("property", self.by_id["numpy.dtype.type"]["kind"])
         self.assertEqual("available", self.by_id["numpy.finfo.eps"]["status"])
-        # An instance-only field NumSharp still lacks is reported missing, not dropped: iinfo.key (set in iinfo's
-        # __init__). finfo.nmant was this example until API-parity batch 7 added it.
+        # The inventory can discover and match an instance-only NumPy field set in iinfo's __init__.
         self.assertEqual("property", self.by_id["numpy.iinfo.key"]["kind"])
-        self.assertEqual("missing", self.by_id["numpy.iinfo.key"]["status"])
+        self.assertEqual("available", self.by_id["numpy.iinfo.key"]["status"])
 
     def test_modern_rng_exact_owner_mapping_and_genuine_gaps(self):
         expected = {
@@ -103,6 +102,20 @@ class ObjectSurfaceTests(unittest.TestCase):
                        "numpy.random.SFC64.capsule", "numpy.random.BitGenerator.ctypes"):
             self.assertEqual("missing", self.by_id[row_id]["status"], row_id)
 
+    def test_random_protocols_have_managed_owner_and_source(self):
+        for owner in ("BitGenerator", "MT19937", "PCG64", "PCG64DXSM", "Philox", "SFC64",
+                      "Generator", "RandomState", "SeedSequence"):
+            members = {"__setstate__", "__reduce__"}
+            if owner != "SeedSequence":
+                members.add("__getstate__")
+            if owner in ("Generator", "RandomState"):
+                members.add("__repr__")
+            for member in sorted(members):
+                row = self.by_id[f"numpy.random.{owner}.{member}"]
+                self.assertEqual("available", row["status"], row["id"])
+                self.assertTrue(row["numsharp_target"].endswith("." + member), row["id"])
+                self.assertTrue(row["numsharp_source_paths"], row["id"])
+
     def test_matrix_members_map_to_ndmatrix(self):
         # numpy.matrix is NumSharp.NDMatrix (src/NumSharp.Core/Matrixlib): its own members, the ndarray members
         # it re-declares to return a matrix, and the ones it inherits unchanged all resolve on that owner.
@@ -120,12 +133,9 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_unrelated_top_level_or_ndarray_member_is_not_credited(self):
-        # NumSharp's np.add / np.ma.add are functions: a namesake never credits an object member.
-        for row_id in ("numpy.ufunc.outer", "numpy.add.reduce", "numpy.add.outer",
-                       "numpy.add.resolve_dtypes", "numpy.ma.add.reduce", "numpy.strings.add.reduce",
-                       "numpy.ma.MaskedArray.ctypes",
-                       "numpy.recarray.reshape", "numpy.random.PCG64.ctypes"):
-            self.assertIsNone(self.by_id[row_id]["numsharp_target"], row_id)
+        # Only a method on the matching ufunc host credits an object member.
+        self.assertEqual("NumSharp.NDUFunc.outer", self.by_id["numpy.ufunc.outer"]["numsharp_target"])
+        self.assertIsNone(self.by_id["numpy.random.PCG64.ctypes"]["numsharp_target"])
         # NpzFile's members carry NumPy's names since API-parity batch 13: keys() is NumSharp's own method and files an
         # exact match, no spelling adapter.
         self.assertEqual("available", self.by_id["numpy.lib.npyio.NpzFile.keys"]["status"])
@@ -134,33 +144,33 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_masked_array_and_vectorize_members_credit_their_numsharp_owners(self):
         """numpy.ma.MaskedArray maps to NDMaskedArray and numpy.vectorize to Vectorized.
 
-        Without an owner type every member read missing (94 named MaskedArray rows, NumSharp implements 82: API-parity
-        batch 12 added base, device, to_device, getfield and setfield);
-        each credit comes from a member NDMaskedArray declares itself (it has no NDArray base), and the
-        members NumSharp lacks stay missing. Since generator 1.14.0 the class's 86 Python protocols are
-        listed too, 26 of them credited through NDMaskedArray's operators, indexer and ToString.
+        Each credit comes from NDMaskedArray's members, including its Python-named methods, C# operators,
+        indexer and ToString.
         """
         masked = [row for row in self.rows if row["object_type"] == "numpy.ma.MaskedArray" and row["kind"] != "class"]
         named = [row for row in masked if not row.get("python_protocol")]
         credited = [row for row in named if row["status"] == "available"]
         self.assertEqual(94, len(named))
-        self.assertEqual(82, len(credited))
+        member_aliases = {"get_fill_value": "GetFillValue", "set_fill_value": "SetFillValue",
+                          "get_imag": "GetImag", "get_real": "GetReal"}
         for row in credited:
-            self.assertEqual("NumSharp.NDMaskedArray." + row["name"], row["numsharp_target"], row["id"])
+            target = member_aliases.get(row["name"], row["name"])
+            self.assertEqual("NumSharp.NDMaskedArray." + target, row["numsharp_target"], row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
         protocols = [row for row in masked if row.get("python_protocol")]
         self.assertEqual(86, len(protocols))
-        aliases = [row for row in protocols if row["status"] == "available"]
-        self.assertEqual(26, len(aliases))
-        for row in aliases:
-            self.assertEqual("alias", row["availability"], row["id"])
+        available = [row for row in protocols if row["status"] == "available"]
+        for row in available:
+            self.assertIn(row["availability"], ("alias", "exact"), row["id"])
             self.assertTrue(row["numsharp_target"].startswith("NumSharp.NDMaskedArray."), row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
-        for gap in ("ctypes", "dump", "dumps", "flags", "toflex", "torecords", "sharedmask"):
-            self.assertEqual("missing", self.by_id[f"numpy.ma.MaskedArray.{gap}"]["status"], gap)
+        for name in ("flags", "toflex", "torecords", "setflags", "get_real", "get_imag", "ctypes", "dump", "dumps"):
+            self.assertEqual("available", self.by_id[f"numpy.ma.MaskedArray.{name}"]["status"], name)
+        self.assertEqual("NumSharp.NDMaskedArray.sharedmask",
+                         self.by_id["numpy.ma.MaskedArray.sharedmask"]["numsharp_target"])
         self.assertEqual("NumSharp.NDMaskedArray.filled", self.by_id["numpy.ma.MaskedArray.filled"]["numsharp_target"])
         self.assertEqual("NumSharp.Vectorized.signature", self.by_id["numpy.vectorize.signature"]["numsharp_target"])
-        self.assertEqual("missing", self.by_id["numpy.vectorize.pyfunc"]["status"])
+        self.assertEqual("NumSharp.Vectorized.pyfunc", self.by_id["numpy.vectorize.pyfunc"]["numsharp_target"])
 
     def test_ufunc_methods_are_read_from_the_ufunc_type(self):
         """The per-export method list is numpy.ufunc's public methods, not a hand-written list.
@@ -177,6 +187,149 @@ class ObjectSurfaceTests(unittest.TestCase):
 
     def test_all_106_ufunc_exports_have_every_ufunc_method_including_aliases(self):
         """Every top-level ufunc export (aliases included) has a row per ufunc method."""
+        targets = {
+            "numpy.add.outer": "NumSharp.np.ufunc.add.outer",
+            "numpy.subtract.outer": "NumSharp.np.ufunc.subtract.outer",
+            "numpy.multiply.outer": "NumSharp.np.ufunc.multiply.outer",
+            "numpy.true_divide.outer": "NumSharp.np.ufunc.true_divide.outer",
+            "numpy.floor_divide.outer": "NumSharp.np.ufunc.floor_divide.outer",
+            "numpy.power.outer": "NumSharp.np.ufunc.power.outer",
+            "numpy.float_power.outer": "NumSharp.np.ufunc.float_power.outer",
+            "numpy.remainder.outer": "NumSharp.np.ufunc.remainder.outer",
+            "numpy.fmod.outer": "NumSharp.np.ufunc.fmod.outer",
+            "numpy.maximum.outer": "NumSharp.np.ufunc.maximum.outer",
+            "numpy.minimum.outer": "NumSharp.np.ufunc.minimum.outer",
+            "numpy.fmax.outer": "NumSharp.np.ufunc.fmax.outer",
+            "numpy.fmin.outer": "NumSharp.np.ufunc.fmin.outer",
+            "numpy.equal.outer": "NumSharp.np.ufunc.equal.outer",
+            "numpy.not_equal.outer": "NumSharp.np.ufunc.not_equal.outer",
+            "numpy.less.outer": "NumSharp.np.ufunc.less.outer",
+            "numpy.less_equal.outer": "NumSharp.np.ufunc.less_equal.outer",
+            "numpy.greater.outer": "NumSharp.np.ufunc.greater.outer",
+            "numpy.greater_equal.outer": "NumSharp.np.ufunc.greater_equal.outer",
+            "numpy.logical_and.outer": "NumSharp.np.ufunc.logical_and.outer",
+            "numpy.logical_or.outer": "NumSharp.np.ufunc.logical_or.outer",
+            "numpy.logical_xor.outer": "NumSharp.np.ufunc.logical_xor.outer",
+            "numpy.bitwise_and.outer": "NumSharp.np.ufunc.bitwise_and.outer",
+            "numpy.bitwise_or.outer": "NumSharp.np.ufunc.bitwise_or.outer",
+            "numpy.bitwise_xor.outer": "NumSharp.np.ufunc.bitwise_xor.outer",
+            "numpy.left_shift.outer": "NumSharp.np.ufunc.left_shift.outer",
+            "numpy.right_shift.outer": "NumSharp.np.ufunc.right_shift.outer",
+            "numpy.gcd.outer": "NumSharp.np.ufunc.gcd.outer",
+            "numpy.lcm.outer": "NumSharp.np.ufunc.lcm.outer",
+            "numpy.hypot.outer": "NumSharp.np.ufunc.hypot.outer",
+            "numpy.arctan2.outer": "NumSharp.np.ufunc.arctan2.outer",
+            "numpy.logaddexp.outer": "NumSharp.np.ufunc.logaddexp.outer",
+            "numpy.logaddexp2.outer": "NumSharp.np.ufunc.logaddexp2.outer",
+            "numpy.nextafter.outer": "NumSharp.np.ufunc.nextafter.outer",
+            "numpy.copysign.outer": "NumSharp.np.ufunc.copysign.outer",
+            "numpy.heaviside.outer": "NumSharp.np.ufunc.heaviside.outer",
+            "numpy.divmod.outer": "NumSharp.np.ufunc.divmod.outer",
+            "numpy.logical_and.reduce": "NumSharp.np.ufunc.logical_and.reduce",
+            "numpy.logical_and.accumulate": "NumSharp.np.ufunc.logical_and.accumulate",
+            "numpy.logical_and.reduceat": "NumSharp.np.ufunc.logical_and.reduceat",
+            "numpy.logical_or.reduce": "NumSharp.np.ufunc.logical_or.reduce",
+            "numpy.logical_or.accumulate": "NumSharp.np.ufunc.logical_or.accumulate",
+            "numpy.logical_or.reduceat": "NumSharp.np.ufunc.logical_or.reduceat",
+            "numpy.logical_xor.reduce": "NumSharp.np.ufunc.logical_xor.reduce",
+            "numpy.logical_xor.accumulate": "NumSharp.np.ufunc.logical_xor.accumulate",
+            "numpy.logical_xor.reduceat": "NumSharp.np.ufunc.logical_xor.reduceat",
+            "numpy.bitwise_and.reduce": "NumSharp.np.ufunc.bitwise_and.reduce",
+            "numpy.bitwise_and.accumulate": "NumSharp.np.ufunc.bitwise_and.accumulate",
+            "numpy.bitwise_and.reduceat": "NumSharp.np.ufunc.bitwise_and.reduceat",
+            "numpy.bitwise_or.reduce": "NumSharp.np.ufunc.bitwise_or.reduce",
+            "numpy.bitwise_or.accumulate": "NumSharp.np.ufunc.bitwise_or.accumulate",
+            "numpy.bitwise_or.reduceat": "NumSharp.np.ufunc.bitwise_or.reduceat",
+            "numpy.bitwise_xor.reduce": "NumSharp.np.ufunc.bitwise_xor.reduce",
+            "numpy.bitwise_xor.accumulate": "NumSharp.np.ufunc.bitwise_xor.accumulate",
+            "numpy.bitwise_xor.reduceat": "NumSharp.np.ufunc.bitwise_xor.reduceat",
+            "numpy.fmax.reduce": "NumSharp.np.ufunc.fmax.reduce",
+            "numpy.fmax.accumulate": "NumSharp.np.ufunc.fmax.accumulate",
+            "numpy.fmax.reduceat": "NumSharp.np.ufunc.fmax.reduceat",
+            "numpy.fmin.reduce": "NumSharp.np.ufunc.fmin.reduce",
+            "numpy.fmin.accumulate": "NumSharp.np.ufunc.fmin.accumulate",
+            "numpy.fmin.reduceat": "NumSharp.np.ufunc.fmin.reduceat",
+            "numpy.add.reduce": "NumSharp.np.ufunc.add.reduce",
+            "numpy.add.accumulate": "NumSharp.np.ufunc.add.accumulate",
+            "numpy.multiply.reduce": "NumSharp.np.ufunc.multiply.reduce",
+            "numpy.multiply.accumulate": "NumSharp.np.ufunc.multiply.accumulate",
+            "numpy.multiply.reduceat": "NumSharp.np.ufunc.multiply.reduceat",
+            "numpy.maximum.reduce": "NumSharp.np.ufunc.maximum.reduce",
+            "numpy.maximum.reduceat": "NumSharp.np.ufunc.maximum.reduceat",
+            "numpy.minimum.reduce": "NumSharp.np.ufunc.minimum.reduce",
+            "numpy.minimum.reduceat": "NumSharp.np.ufunc.minimum.reduceat",
+            "numpy.subtract.at": "NumSharp.np.ufunc.subtract.at",
+            "numpy.multiply.at": "NumSharp.np.ufunc.multiply.at",
+            "numpy.true_divide.at": "NumSharp.np.ufunc.true_divide.at",
+            "numpy.remainder.at": "NumSharp.np.ufunc.remainder.at",
+            "numpy.minimum.at": "NumSharp.np.ufunc.minimum.at",
+            "numpy.fmax.at": "NumSharp.np.ufunc.fmax.at",
+            "numpy.fmin.at": "NumSharp.np.ufunc.fmin.at",
+            "numpy.logical_and.at": "NumSharp.np.ufunc.logical_and.at",
+            "numpy.logical_or.at": "NumSharp.np.ufunc.logical_or.at",
+            "numpy.logical_xor.at": "NumSharp.np.ufunc.logical_xor.at",
+            "numpy.bitwise_and.at": "NumSharp.np.ufunc.bitwise_and.at",
+            "numpy.bitwise_or.at": "NumSharp.np.ufunc.bitwise_or.at",
+            "numpy.bitwise_xor.at": "NumSharp.np.ufunc.bitwise_xor.at",
+            "numpy.negative.at": "NumSharp.np.ufunc.negative.at",
+            "numpy.absolute.at": "NumSharp.np.ufunc.absolute.at",
+            "numpy.square.at": "NumSharp.np.ufunc.square.at",
+            "numpy.add.at": "NumSharp.np.ufunc.add.at",
+            "numpy.add.reduceat": "NumSharp.np.ufunc.add.reduceat",
+            "numpy.maximum.at": "NumSharp.np.ufunc.maximum.at",
+            "numpy.maximum.accumulate": "NumSharp.np.ufunc.maximum.accumulate",
+            "numpy.minimum.accumulate": "NumSharp.np.ufunc.minimum.accumulate",
+        }
+        for name in (
+            "positive", "sign", "reciprocal", "invert", "logical_not", "sqrt", "cbrt", "exp",
+            "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos",
+            "tan", "arcsin", "arccos", "arctan", "isfinite", "isinf", "isnan", "signbit",
+            "floor", "ceil", "trunc", "rint",
+        ):
+            targets[f"numpy.{name}.at"] = f"NumSharp.np.ufunc.{name}.at"
+        for name in (
+            "arccosh", "arcsinh", "arctanh", "bitwise_count", "conjugate", "cosh", "deg2rad", "degrees",
+            "fabs", "isnat", "rad2deg", "radians", "sinh", "spacing", "tanh",
+        ):
+            for method in ("at", "resolve_dtypes"):
+                targets[f"numpy.{name}.{method}"] = f"NumSharp.np.ufunc.{name}.{method}"
+        for name in (
+            "add", "subtract", "multiply", "true_divide", "floor_divide", "power", "float_power", "remainder",
+            "fmod", "maximum", "minimum", "fmax", "fmin", "equal", "not_equal", "less", "less_equal",
+            "greater", "greater_equal", "logical_and", "logical_or", "logical_xor", "bitwise_and", "bitwise_or",
+            "bitwise_xor", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
+            "logaddexp2", "nextafter", "copysign", "heaviside", "divmod",
+            "positive", "sign", "reciprocal", "invert", "logical_not", "sqrt", "cbrt", "exp", "exp2", "expm1",
+            "log", "log2", "log10", "log1p", "sin", "cos", "tan", "arcsin", "arccos", "arctan",
+            "isfinite", "isinf", "isnan", "signbit", "floor", "ceil", "trunc", "rint", "negative",
+            "absolute", "square", "modf", "frexp", "matmul", "matvec", "vecdot", "vecmat",
+        ):
+            targets[f"numpy.{name}.resolve_dtypes"] = f"NumSharp.np.ufunc.{name}.resolve_dtypes"
+        new_binary_at = (
+            "floor_divide", "power", "float_power", "fmod", "equal", "not_equal", "less", "less_equal", "greater",
+            "greater_equal", "left_shift", "right_shift", "gcd", "lcm", "hypot", "arctan2", "logaddexp",
+            "logaddexp2", "nextafter", "copysign", "heaviside",
+        )
+        for name in new_binary_at:
+            targets[f"numpy.{name}.at"] = f"NumSharp.np.ufunc.{name}.at"
+        for name in ("subtract", "true_divide", "remainder", *new_binary_at):
+            for method in ("reduce", "accumulate", "reduceat"):
+                targets[f"numpy.{name}.{method}"] = f"NumSharp.np.ufunc.{name}.{method}"
+        for method in ("at", "outer", "reduce", "resolve_dtypes"):
+            targets[f"numpy.ldexp.{method}"] = f"NumSharp.np.ufunc.ldexp.{method}"
+        aliases = {
+            "abs": "absolute", "acos": "arccos", "acosh": "arccosh", "asin": "arcsin",
+            "asinh": "arcsinh", "atan": "arctan", "atan2": "arctan2", "atanh": "arctanh",
+            "bitwise_invert": "invert", "bitwise_not": "invert", "bitwise_left_shift": "left_shift",
+            "bitwise_right_shift": "right_shift", "conj": "conjugate", "divide": "true_divide",
+            "mod": "remainder", "pow": "power",
+        }
+        for alias, owner in aliases.items():
+            self.assertIs(getattr(np, alias), getattr(np, owner))
+            for method in ufunc_protocol_methods(np):
+                target = targets.get(f"numpy.{owner}.{method}")
+                if target:
+                    targets[f"numpy.{alias}.{method}"] = target
         exports = {name for name, obj in vars(np).items() if not name.startswith("_") and isinstance(obj, np.ufunc)}
         self.assertEqual(106, len(exports))
         for name in exports:
@@ -186,7 +339,9 @@ class ObjectSurfaceTests(unittest.TestCase):
                 self.assertEqual(f"{name}.{method}", row["name"])
                 self.assertEqual("numpy." + name, row["object_type"])
                 self.assertEqual(documentation_url("ufunc", method, "method"), row["documentation_url"])
-                self.assertEqual("missing", row["status"])
+                target = targets.get(row["id"])
+                self.assertEqual(target, row["numsharp_target"], row["id"])
+                self.assertEqual("available" if target else "missing", row["status"], row["id"])
 
     def test_submodule_ufunc_exports_have_every_ufunc_method(self):
         """Ufuncs exported by a compared submodule (numpy.strings, numpy.char) are protocol owners too.
@@ -211,10 +366,24 @@ class ObjectSurfaceTests(unittest.TestCase):
         # "conditional" means the dtype still decides: a variable-width StringDType reduction
         # concatenates, while fixed-width <U1 fails dtype resolution (the result needs <U2).
         self.assertEqual("conditional", self.by_id["numpy.strings.add.reduce"]["applicability"])
+        for alias in ("numpy.strings.add", "numpy.char.add", "numpy.strings.greater", "numpy.strings.equal"):
+            owner = "numpy." + alias.rpartition(".")[2]
+            for method in ufunc_protocol_methods(np):
+                self.assertEqual(self.by_id[f"{owner}.{method}"]["numsharp_target"],
+                                 self.by_id[f"{alias}.{method}"]["numsharp_target"])
         self.assertEqual("abc", np.strings.add.reduce(np.array(["a", "b", "c"], dtype=np.dtypes.StringDType())))
         with self.assertRaises(TypeError):
             np.strings.add.reduce(np.array(["a", "b", "c"]))
         self.assertEqual("not_applicable", self.by_id["numpy.strings.isalpha.reduce"]["applicability"])
+        for name in ("str_len", "isalnum", "isalpha", "isdecimal", "isdigit", "islower", "isnumeric",
+                     "isspace", "istitle", "isupper"):
+            self.assertIs(getattr(np.strings, name), getattr(np.char, name))
+            for method in ("at", "resolve_dtypes"):
+                target = f"NumSharp.np.ufunc.strings.{name}.{method}"
+                for module in ("strings", "char"):
+                    self.assertEqual(target, self.by_id[f"numpy.{module}.{name}.{method}"]["numsharp_target"])
+        self.assertIsNot(np.char.equal, np.strings.equal)
+        self.assertNotIn("numpy.char.equal.at", self.by_id)
         with self.assertRaises(ValueError):
             np.strings.isalpha.reduce(np.array(["a", "b"]))
 
@@ -238,8 +407,35 @@ class ObjectSurfaceTests(unittest.TestCase):
         for absent in ("numpy.ma.equal.reduce", "numpy.ma.maximum.accumulate", "numpy.ma.divide.reduce",
                        "numpy.ma.sqrt.at", "numpy.ma.add.at", "numpy.ma.add.resolve_dtypes"):
             self.assertNotIn(absent, self.by_id, absent)
-        for row in rows.values():
-            self.assertEqual(("missing", "conditional", "ma"), (row["status"], row["applicability"], row["surface"]))
+        implemented = {
+            "add": ("reduce", "accumulate", "outer"),
+            "multiply": ("reduce", "accumulate", "outer"),
+            "maximum": ("reduce", "outer"),
+            "minimum": ("reduce", "outer"),
+            "logical_and": ("reduce", "accumulate", "outer"),
+            "logical_or": ("reduce", "accumulate", "outer"),
+            "logical_xor": ("reduce", "accumulate", "outer"),
+            "bitwise_and": ("reduce", "accumulate", "outer"),
+            "bitwise_or": ("reduce", "accumulate", "outer"),
+            "bitwise_xor": ("reduce", "accumulate", "outer"),
+            "subtract": ("reduce", "accumulate", "outer"),
+            "hypot": ("reduce", "accumulate", "outer"),
+            "arctan2": ("reduce", "accumulate", "outer"),
+            "equal": ("accumulate", "outer"),
+            "not_equal": ("accumulate", "outer"),
+            "less": ("accumulate", "outer"),
+            "less_equal": ("accumulate", "outer"),
+            "greater": ("accumulate", "outer"),
+            "greater_equal": ("accumulate", "outer"),
+        }
+        targets = {f"numpy.ma.{name}.{method}": f"NumSharp.np.ufunc.ma.{name}.{method}"
+                   for name, methods in implemented.items() for method in methods}
+        self.assertEqual(set(rows), set(targets))
+        for row_id, row in rows.items():
+            target = targets.get(row_id)
+            self.assertEqual(target, row["numsharp_target"], row_id)
+            self.assertEqual("available" if target else "missing", row["status"], row_id)
+            self.assertEqual(("conditional", "ma"), (row["applicability"], row["surface"]), row_id)
         # The rows describe NumPy's real behaviour.
         data = np.ma.array([1, 2, 3], mask=[False, True, False])
         self.assertEqual(4, np.ma.add.reduce(data))
@@ -261,7 +457,8 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertIsNone(ufunc_method_rejection(np.matmul, "not_a_ufunc_method"))
 
     def test_numpy_protocol_applicability_does_not_claim_invalid_calls(self):
-        for row_id in ("numpy.sqrt.reduce", "numpy.matmul.at", "numpy.divmod.reduce", "numpy.modf.at"):
+        for row_id in ("numpy.sqrt.reduce", "numpy.matmul.at", "numpy.divmod.reduce", "numpy.modf.at",
+                       "numpy.ldexp.accumulate", "numpy.ldexp.reduceat"):
             self.assertEqual("not_applicable", self.by_id[row_id]["applicability"])
         for row_id in ("numpy.add.reduce", "numpy.sqrt.at", "numpy.divmod.outer"):
             self.assertEqual("conditional", self.by_id[row_id]["applicability"])
@@ -269,6 +466,10 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(2, len(np.divmod.outer([1, 2], [1, 2])))
         with self.assertRaises(ValueError):
             np.divmod.reduce([1, 2])
+        with self.assertRaisesRegex(TypeError, "not compatible with ldexp.accumulate"):
+            np.ldexp.accumulate(np.array([1, 2], dtype="i4"))
+        with self.assertRaisesRegex(TypeError, "not compatible with ldexp.reduceat"):
+            np.ldexp.reduceat(np.array([1, 2], dtype="i4"), [0])
 
     def test_every_method_carries_its_overloads_as_data(self):
         """Schema 7: each method lists every overload with its parameters, the input signature parity compares.
@@ -342,6 +543,16 @@ class ObjectSurfaceTests(unittest.TestCase):
             "__bool__": ("alias", "op_Explicit"), "__str__": ("alias", "ToString"), "__repr__": ("alias", "ToString"),
             "__getitem__": ("exact", "__getitem__"), "__setitem__": ("exact", "__setitem__"),
             "__len__": ("exact", "__len__"), "__iter__": ("exact", "__iter__"), "__contains__": ("exact", "__contains__"),
+            "__dlpack__": ("exact", "__dlpack__"), "__dlpack_device__": ("exact", "__dlpack_device__"),
+            "__abs__": ("exact", "__abs__"), "__index__": ("exact", "__index__"),
+            "__floordiv__": ("exact", "__floordiv__"), "__rfloordiv__": ("exact", "__rfloordiv__"),
+            "__pow__": ("exact", "__pow__"), "__rpow__": ("exact", "__rpow__"),
+            "__divmod__": ("exact", "__divmod__"), "__rdivmod__": ("exact", "__rdivmod__"),
+            **{slot: ("exact", slot) for slot in (
+                "__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__",
+                "__iand__", "__ior__", "__ixor__", "__ilshift__", "__irshift__", "__imatmul__", "__matmul__", "__rmatmul__",
+                "__array__", "__array_wrap__", "__copy__", "__deepcopy__", "__format__",
+            )},
         }
         for name, (availability, member) in expected.items():
             row = self.by_id[f"numpy.ndarray.{name}"]
@@ -350,24 +561,34 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["python_protocol"], name)
             self.assertTrue(row["numsharp_source_paths"], name)
             self.assertEqual("ndarray", row["surface"], name)
-        for name in ("__iadd__", "__imul__", "__itruediv__", "__floordiv__", "__pow__", "__matmul__", "__abs__",
-                     "__index__", "__divmod__", "__array__", "__array_interface__", "__dlpack__", "__copy__"):
-            self.assertEqual("missing", self.by_id[f"numpy.ndarray.{name}"]["status"], name)
+        for owner in ("ndarray", "matrix", "char.chararray", "memmap", "recarray",
+                      "ma.MaskedArray", "ma.mrecords.MaskedRecords"):
+            for member in ("__array_interface__", "__array_namespace__", "__array_struct__"):
+                row = self.by_id[f"numpy.{owner}.{member}"]
+                self.assertEqual("available", row["status"], row["id"])
+                self.assertTrue(row["numsharp_target"].endswith("." + member), row["id"])
         # A protocol NumPy fills only to refuse, and one NumPy declares absent.
         self.assertEqual("not_applicable", self.by_id["numpy.ndarray.__delitem__"]["applicability"])
         self.assertNotIn("numpy.ndarray.__hash__", self.by_id)
         # The invented ids of the hand-written interop list are gone.
         self.assertFalse(any(row_id.startswith("numpy.ndarray.interop.") for row_id in self.by_id))
 
-    def test_reflected_protocols_need_an_overload_for_another_left_operand(self):
-        """`x + p` reaches __radd__ only when x is not a poly1d, so `operator +(poly1d, poly1d)` does not credit it.
+    def test_array_operator_slots_and_memmap_operator_credits(self):
+        binary = "add and divmod floordiv lshift matmul mod mul or pow rshift sub truediv xor".split()
+        operators = {f"__{prefix}{name}__" for prefix in ("", "r") for name in binary}
+        operators.update(f"__i{name}__" for name in binary if name != "divmod")
+        operators.update(f"__{name}__" for name in "abs eq ge gt invert le lt ne neg pos".split())
+        for owner in ("ndarray", "matrix", "memmap", "recarray", "char.chararray", "ma.MaskedArray"):
+            for slot in operators:
+                row_id = f"numpy.{owner}.{slot}"
+                self.assertEqual("available", self.by_id[row_id]["status"], row_id)
+        self.assertEqual("alias", self.by_id["numpy.memmap.__add__"]["availability"])
+        self.assertEqual("NumSharp.NDMemmap.op_Addition", self.by_id["numpy.memmap.__add__"]["numsharp_target"])
 
-        poly1d declares `operator *(double, poly1d)`, the reflected product, and no addition with another type on
-        the left (C# would bind `2.0 + p` to NDArray's operator through poly1d's conversion to its coefficients,
-        adding 2 to every coefficient instead of to the constant term).
-        """
+    def test_reflected_protocols_credit_a_named_method_or_matching_operator(self):
+        """poly1d declares its reflected addition protocol and credits reflected product through an operator."""
         self.assertEqual("available", self.by_id["numpy.poly1d.__add__"]["status"])
-        self.assertEqual("missing", self.by_id["numpy.poly1d.__radd__"]["status"])
+        self.assertEqual("NumSharp.poly1d.__radd__", self.by_id["numpy.poly1d.__radd__"]["numsharp_target"])
         self.assertEqual(("available", "NumSharp.poly1d.op_Multiply"),
                          (self.by_id["numpy.poly1d.__rmul__"]["status"], self.by_id["numpy.poly1d.__rmul__"]["numsharp_target"]))
         self.assertEqual("available", self.by_id["numpy.matrix.__radd__"]["status"])  # operator +(object, NDMatrix)
@@ -378,15 +599,16 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(np.poly1d([1, 2]) + 2, 2 + np.poly1d([1, 2]))  # NumPy: polyadd from either side
 
     def test_matrix_and_masked_array_protocols_follow_their_own_types(self):
-        """NDMatrix's Python-named members credit exactly; NDMaskedArray has no == operator, so __eq__ stays missing."""
+        """Named operator protocols are credited to the class implementing them."""
         for name in ("__mul__", "__imul__", "__pow__", "__ipow__", "__rmul__", "__rpow__", "__array_priority__"):
             row = self.by_id[f"numpy.matrix.{name}"]
             self.assertEqual(("available", "exact", "NumSharp.NDMatrix." + name),
                              (row["status"], row["availability"], row["numsharp_target"]), name)
         self.assertEqual("NumSharp.NDMatrix.op_Addition", self.by_id["numpy.matrix.__add__"]["numsharp_target"])
-        # C# compiles `m1 == m2` for NDMaskedArray as reference equality, which is not NumPy's elementwise ==.
         for name in ("__eq__", "__ne__", "__lshift__", "__pos__"):
-            self.assertEqual("missing", self.by_id[f"numpy.ma.MaskedArray.{name}"]["status"], name)
+            row = self.by_id[f"numpy.ma.MaskedArray.{name}"]
+            self.assertEqual(("available", "exact", "NumSharp.NDMaskedArray." + name),
+                             (row["status"], row["availability"], row["numsharp_target"]), name)
         self.assertEqual("NumSharp.NDMaskedArray.op_LessThan", self.by_id["numpy.ma.MaskedArray.__lt__"]["numsharp_target"])
 
     def test_reviewed_protocol_adapters_credit_only_what_numsharp_documents(self):
@@ -404,11 +626,13 @@ class ObjectSurfaceTests(unittest.TestCase):
             self.assertTrue(row["numsharp_target"].endswith("." + member), row["id"])
             self.assertIn("Reviewed protocol adapter", row["notes"], row["id"])
             self.assertTrue(row["numsharp_source_paths"], row["id"])
-        # finfo.ToString and poly1d.ToString render NumPy's repr; Generator.ToString NumPy's str (repr adds the
-        # address); NpzFile's enumeration yields key/value pairs where Python's iter() yields keys.
-        for row_id in ("numpy.finfo.__str__", "numpy.poly1d.__str__", "numpy.random.Generator.__repr__",
-                       "numpy.lib.npyio.NpzFile.__iter__", "numpy.nditer.__next__", "numpy.ndindex.__next__"):
-            self.assertEqual("missing", self.by_id[row_id]["status"], row_id)
+        for row_id, target in (("numpy.finfo.__str__", "NumSharp.finfo.__str__"),
+                               ("numpy.poly1d.__str__", "NumSharp.poly1d.__str__"),
+                               ("numpy.random.Generator.__repr__", "NumSharp.Generator.__repr__"),
+                               ("numpy.nditer.__next__", "NumSharp.np.NDIterator.__next__"),
+                               ("numpy.ndindex.__next__", "NumSharp.np.NDIndex.__next__")):
+            self.assertEqual(target, self.by_id[row_id]["numsharp_target"], row_id)
+        self.assertEqual("missing", self.by_id["numpy.lib.npyio.NpzFile.__iter__"]["status"])
         self.assertEqual("NumSharp.np.FlatIterator.next", self.by_id["numpy.flatiter.__next__"]["numsharp_target"])
 
     def test_protocol_credit_rules_on_synthetic_types(self):
@@ -491,15 +715,28 @@ class ObjectSurfaceTests(unittest.TestCase):
                 "void": structured[0], "dtypes.StringDType": np.dtypes.StringDType(),
             }
             orderings = {"__lt__": operator.lt, "__le__": operator.le, "__gt__": operator.gt, "__ge__": operator.ge}
+            record_unary = {"__pos__": np.positive, "__neg__": np.negative, "__invert__": np.invert}
             for (owner, name) in REFUSED_PROTOCOLS:
-                value = instances[owner]
-                if name == "__delitem__":
+                if name == "__class_getitem__":
+                    value = getattr(np, owner)
+                    for key in (int, np.float32, (), (int, str)):
+                        with self.assertRaisesRegex(TypeError, r"^There are no type variables left in numpy\.", msg=(owner, key)):
+                            value.__class_getitem__(key)
+                elif name == "__delitem__":
                     for key in (0, "a", "WRITEABLE", Ellipsis):
                         with self.assertRaises((ValueError, TypeError, KeyError, AttributeError), msg=(owner, key)):
-                            del value[key]
+                            del instances[owner][key]
+                elif owner == "record" and name in record_unary:
+                    self.assertTrue(all("V" not in loop.split("->")[0] for loop in record_unary[name].types))
+                    for dtype in (structured.dtype, np.dtype([]), 3):
+                        record = np.zeros(1, dtype=(np.record, dtype))[0]
+                        self.assertIs(type(record), np.record)
+                        self.assertEqual("V", record.dtype.kind)
+                        with self.assertRaises(TypeError, msg=(owner, name, dtype)):
+                            getattr(record, name)()
                 else:
                     with self.assertRaises(TypeError, msg=(owner, name)):
-                        orderings[name](value, value)
+                        orderings[name](instances[owner], instances[owner])
                 if f"numpy.{owner}.{name}" in self.by_id:
                     self.assertEqual("not_applicable", self.by_id[f"numpy.{owner}.{name}"]["applicability"], owner)
             # Release the memmap before the folder is removed: Windows refuses to delete a mapped file.
@@ -509,8 +746,7 @@ class ObjectSurfaceTests(unittest.TestCase):
     def test_class_members_credit_the_type_matched_numsharp_type(self):
         """A class's members are credited against the NumSharp type of its simple name, case-sensitively.
 
-        NumSharp.AxisError has Axis and NDim, so numpy.exceptions.AxisError.axis and .ndim stay missing; mapping
-        the class to a type that does declare ndim (NumSharp.DType, a stand-in) credits it with source evidence.
+        The three AxisError members resolve to their own exported NumSharp declarations with source evidence.
         """
         class_row = {"id": "numpy.exceptions.AxisError", "origin": "numpy", "kind": "class", "name": "AxisError",
                      "category": "Exceptions & warnings", "disposition": "candidate"}
@@ -520,8 +756,10 @@ class ObjectSurfaceTests(unittest.TestCase):
             np, [class_row], set(), self.inventory, types_by_simple_name={"AxisError": "NumSharp.AxisError"}, **common)}
         self.assertEqual({"numpy.exceptions.AxisError.axis", "numpy.exceptions.AxisError.ndim",
                           "numpy.exceptions.AxisError.__str__"}, set(real))
-        self.assertTrue(all(row["status"] == "missing" for row in real.values()))
-        self.assertIn("NumSharp.AxisError", real["numpy.exceptions.AxisError.axis"]["notes"])
+        for id, row in real.items():
+            self.assertEqual(("available", "exact", "NumSharp.AxisError." + id.rsplit(".", 1)[1]),
+                             (row["status"], row["availability"], row["numsharp_target"]))
+            self.assertIn("src/NumSharp.Core/Exceptions/AxisError.cs", row["numsharp_source_paths"])
         stand_in = {row["id"]: row for row in class_member_rows(
             np, [class_row], set(), self.inventory, types_by_simple_name={"AxisError": "NumSharp.DType"}, **common)}
         ndim = stand_in["numpy.exceptions.AxisError.ndim"]
@@ -555,32 +793,25 @@ class ObjectSurfaceTests(unittest.TestCase):
             signature=signature, documentation_url=documentation_url, types_by_simple_name={})}
         for name, target in (("na_object", "na_object"), ("coerce", "coerce"), ("__eq__", "op_Equality"),
                              ("__ne__", "op_Inequality"), ("__hash__", "GetHashCode"), ("__repr__", "ToString"),
-                             ("__str__", "ToString")):
+                             ("__str__", "ToString"), ("__reduce__", "__reduce__")):
             row = rows[f"numpy.dtypes.StringDType.{name}"]
             self.assertEqual(("available", "NumSharp.DType." + target), (row["status"], row["numsharp_target"]), name)
             self.assertTrue(row["numsharp_source_paths"], name)
         for name in ("__lt__", "__le__", "__gt__", "__ge__"):
             row = rows[f"numpy.dtypes.StringDType.{name}"]
             self.assertEqual(("missing", "not_applicable"), (row["status"], row["applicability"]), name)
-        self.assertEqual("missing", rows["numpy.dtypes.StringDType.__reduce__"]["status"])
 
-    def test_classes_numsharp_lacks_mark_their_inherited_members_as_repeats(self):
-        """On memmap / recarray / record / MaskedRecords (no NumSharp type), a member inherited unchanged from a class
-        the catalog lists itself names that class in ``inherited_repeat``; what the class defines is its own API."""
-        expected = {
-            "numpy.memmap.sum": "numpy.ndarray", "numpy.memmap.flush": None, "numpy.memmap.__getitem__": None,
-            "numpy.recarray.reshape": "numpy.ndarray", "numpy.recarray.field": None, "numpy.recarray.__getitem__": None,
-            "numpy.record.item": "numpy.generic", "numpy.record.pprint": None,
-            "numpy.ma.mrecords.MaskedRecords.filled": "numpy.ma.MaskedArray",
-            "numpy.ma.mrecords.MaskedRecords.harden_mask": None,
-        }
-        for row_id, repeat_of in expected.items():
-            self.assertEqual(repeat_of, self.by_id[row_id].get("inherited_repeat"), row_id)
-        # A class NumSharp has a type for credits its inherited members by inheritance instead: none is a repeat.
-        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray"):
+    def test_mapped_array_surfaces_credit_their_inherited_members(self):
+        """An array surface with a CLR type credits inherited members against that type."""
+        for owner in ("numpy.ndarray", "numpy.matrix", "numpy.char.chararray", "numpy.ma.MaskedArray", "numpy.memmap",
+                      "numpy.recarray", "numpy.record", "numpy.ma.mrecords.MaskedRecords"):
             self.assertFalse([row["id"] for row in self.rows
                               if row.get("object_type") == owner and row.get("inherited_repeat")], owner)
-        self.assertIn("Inherited unchanged from numpy.ndarray", self.by_id["numpy.memmap.sum"]["notes"])
+        self.assertEqual("NumSharp.NDMemmap.flush", self.by_id["numpy.memmap.flush"]["numsharp_target"])
+        self.assertEqual("available", self.by_id["numpy.memmap.sum"]["status"])
+        for row_id in ("numpy.recarray.field", "numpy.recarray.reshape", "numpy.record.pprint",
+                       "numpy.ma.mrecords.MaskedRecords.filled", "numpy.ma.mrecords.MaskedRecords.harden_mask"):
+            self.assertEqual("available", self.by_id[row_id]["status"], row_id)
 
     def test_scalar_type_members_are_credited_against_ndarray(self):
         """A NumPy scalar is a read-only 0-d NDArray: a scalar-type member is credited against NDArray by name or by
@@ -596,8 +827,15 @@ class ObjectSurfaceTests(unittest.TestCase):
         add = rows["numpy.double.__add__"]
         self.assertEqual(("available", "alias", "NumSharp.NDArray.op_Addition"),
                          (add["status"], add["availability"], add["numsharp_target"]))
-        self.assertEqual("missing", rows["numpy.generic.__pow__"]["status"], "C# has no ** operator")
-        self.assertEqual("missing", rows["numpy.integer.is_integer"]["status"])
+        power = rows["numpy.generic.__pow__"]
+        self.assertEqual(("available", "exact", "NumSharp.NDArray.__pow__"),
+                         (power["status"], power["availability"], power["numsharp_target"]))
+        for owner, members in (("integer", ("is_integer", "numerator", "denominator")),
+                               ("intc", ("bit_count",)),
+                               ("double", ("is_integer", "as_integer_ratio"))):
+            for name in members:
+                row = rows[f"numpy.{owner}.{name}"]
+                self.assertEqual(("available", "NumSharp.NDArray." + name), (row["status"], row["numsharp_target"]))
         refused = rows["numpy.void.__delitem__"]
         self.assertEqual(("missing", "not_applicable"), (refused["status"], refused["applicability"]))
         self.assertTrue(all(row["disposition"] == "candidate" for row in rows.values()))
@@ -614,7 +852,7 @@ class ObjectSurfaceTests(unittest.TestCase):
             "surface": "np", "category": "Types", "notes": "Existing namespace class row.",
         }
         excluded = [
-            {**flatiter, "id": "numpy.recarray"},
+            {**flatiter, "id": "numpy.lib.Arrayterator"},
             {**flatiter, "id": "numpy.dtype", "status": "unsupported", "support": "unsupported"},
             {**flatiter, "id": "numpy.flatiter.base", "kind": "property"},
         ]
@@ -624,7 +862,7 @@ class ObjectSurfaceTests(unittest.TestCase):
         self.assertEqual(1, count)
         self.assertEqual("available", flatiter["status"])
         self.assertEqual("NumSharp.np.FlatIterator", flatiter["numsharp_target"])
-        self.assertIn("src/NumSharp.Core/APIs/np.flatiter.cs", flatiter["numsharp_source_paths"])
+        self.assertIn("src/NumSharp.Core/Indexing/FlatIterator.cs", flatiter["numsharp_source_paths"])
         self.assertFalse(flatiter["in_default_scope"])
         self.assertEqual("np", flatiter["surface"])
         self.assertEqual("Types", flatiter["category"])

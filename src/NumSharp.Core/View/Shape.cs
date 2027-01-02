@@ -247,7 +247,7 @@ namespace NumSharp
         ///     relaxation (a <c>(1,4)</c> child of a C-only parent is BOTH C- and F-contiguous).
         /// </remarks>
         [MethodImpl(Inline)]
-        internal static (bool isC, bool isF) ComputeContiguousFlagsStatic(long[] dims, long[] strides)
+        internal static (bool isC, bool isF) ComputeContiguousFlagsStatic(long[] dims, long[] strides, int initialStride = 1)
         {
             if (dims == null || dims.Length == 0)
                 return (true, true); // scalar is both
@@ -262,7 +262,7 @@ namespace NumSharp
             // C-contiguity: scan right-to-left, stride[-1] must be 1, stride[i] = shape[i+1] * stride[i+1]
             bool isC = true;
             {
-                long sd = 1;
+                long sd = initialStride;
                 for (int i = dims.Length - 1; i >= 0; i--)
                 {
                     long dim = dims[i];
@@ -277,7 +277,7 @@ namespace NumSharp
             // F-contiguity: scan left-to-right, stride[0] must be 1, stride[i] = shape[i-1] * stride[i-1]
             bool isF = true;
             {
-                long sd = 1;
+                long sd = initialStride;
                 for (int i = 0; i < dims.Length; i++)
                 {
                     long dim = dims[i];
@@ -1519,9 +1519,9 @@ namespace NumSharp
                 long count = Math.Abs(slice_def.Count);
                 sliced_axes[kept] = count;
 
-                // new_stride = parent.stride * step
-                // Negative step produces negative stride (for reversed iteration)
-                sliced_strides_list[kept] = strides[i] * slice_def.Step;
+                // NumPy's get_view_from_index uses step 1 for an empty selection, even when the
+                // requested slice had a different step. Keep the parent byte stride for that axis.
+                sliced_strides_list[kept] = count == 0 ? strides[i] : strides[i] * slice_def.Step;
                 kept++;
             }
 

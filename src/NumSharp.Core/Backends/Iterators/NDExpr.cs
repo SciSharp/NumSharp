@@ -1826,6 +1826,12 @@ namespace NumSharp.Backends.Iteration
             if (_op == BinaryOp.Power && NDExprTypeRules.IsSignedInteger(my))
                 EmitNegativeExponentGuard(il, my);
 
+            if (my == NPTypeCode.Complex64)
+            {
+                EmitComplex64Binary(il);
+                return;
+            }
+
             DirectILKernelGenerator.EmitScalarOperation(il, _op, my, NaNOrder(ctx));
             EmitNormalizeNarrowInt(il, my);
         }
@@ -2168,6 +2174,13 @@ namespace NumSharp.Backends.Iteration
                 ctx.EmitScalar(il, _child);
                 DirectILKernelGenerator.EmitUnaryScalarOperation(il, _op, childType);
                 DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, my);
+                return;
+            }
+
+            if (childType == NPTypeCode.Complex64 && _op is UnaryOp.Abs or UnaryOp.Real or UnaryOp.Imag or UnaryOp.Angle)
+            {
+                ctx.EmitScalar(il, _child);
+                EmitComplex64Projection(il);
                 return;
             }
 
@@ -3297,6 +3310,10 @@ namespace NumSharp.Backends.Iteration
                     // a mixed where(cond, complex, real) promotes the real operand to complex.
                     var cZero = typeof(System.Numerics.Complex).GetField(nameof(System.Numerics.Complex.Zero));
                     il.Emit(OpCodes.Ldsfld, cZero!);
+                    break;
+                case NPTypeCode.Complex64:
+                    il.Emit(OpCodes.Ldc_R4, 0f);
+                    DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Single, NPTypeCode.Complex64);
                     break;
                 case NPTypeCode.Half:
                     // Half has no Zero constant; push float 0 and convert via the explicit operator.

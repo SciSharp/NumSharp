@@ -97,7 +97,7 @@ namespace NumSharp.IO
         /// <param name="value">The value, when accepted.</param>
         /// <returns>False when the text is not ASCII, holds an underscore, or is not one number: the caller then runs the
         ///     full <c>float()</c> (which accepts what this refuses or raises the error).</returns>
-        private static bool TryPythonFloatAscii(ReadOnlySpan<char> tok, out double value)
+        internal static bool TryPythonFloatAscii(ReadOnlySpan<char> tok, out double value)
         {
             value = 0;
             int start = 0, end = tok.Length;

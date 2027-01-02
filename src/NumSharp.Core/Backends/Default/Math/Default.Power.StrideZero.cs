@@ -110,9 +110,21 @@ namespace NumSharp.Backends
             if (iterShape.size == 0 || !NumPyPowerTakesStrideZeroLoop(lhs, rhs, @out, where, loop, iterShape.dimensions))
                 return ExecuteBinaryOp(lhs, rhs, BinaryOp.Power, @out, where, typeCode);
 
-            return singleValued
-                ? PowerStrideZeroUniform(lhs, rhs, fastOp, loop, iterShape, @out, where)
-                : PowerStrideZeroElementwise(lhs, rhs, loop, iterShape, @out, where);
+            FloatingPointErrors.State errors = FloatingPointErrors.Active;
+            FloatingPointStatus status = errors is null ? FloatingPointStatus.None
+                : FloatingPointErrors.Scan(lhs, rhs, where, @out, loop, errors.Needed, binary: BinaryOp.Power, powerStrideZero: true);
+            using NDArray pending = ErrorWritebackBuffer(status, lhs, rhs, where, @out);
+            NDArray destination = pending ?? @out;
+            NDArray result = singleValued
+                ? PowerStrideZeroUniform(lhs, rhs, fastOp, loop, iterShape, destination, where)
+                : PowerStrideZeroElementwise(lhs, rhs, loop, iterShape, destination, where);
+            if (pending is not null)
+            {
+                errors.Report("power", status);
+                UnmanagedStorage.Copyto(@out, pending, NPY_CASTING.NPY_NO_CASTING, where);
+                return @out;
+            }
+            return status == FloatingPointStatus.None ? result : FloatingPointErrors.ReportResult(errors, "power", status, result, @out);
         }
 
         /// <summary>

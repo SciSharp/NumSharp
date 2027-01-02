@@ -118,7 +118,7 @@ namespace NumSharp.Backends.Iteration
                 long* shape = _state->Shape;
                 // The data pointers walk SOURCE memory, so element strides scale by the source element sizes (the
                 // string operands' descriptor widths among them), exactly as ExternalLoopNext scales them.
-                int* sizes = _state->SrcElementSizes;
+                int* sizes = _state->SrcStrideUnits;
 
                 // The block grows outward from the innermost outer axis while every operand walks the next axis out as
                 // a continuation of it (a broadcast operand's 0 == 0 * extent continues too).

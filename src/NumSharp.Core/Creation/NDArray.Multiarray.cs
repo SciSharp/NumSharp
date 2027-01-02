@@ -1008,6 +1008,9 @@ namespace NumSharp
                 return NDArray.NoneForStore(dtype);
             }
 
+            NDMemmap mapped = a as NDMemmap;
+            mapped?.ThrowIfDisposed();
+
             // A C# literal (NDArray.WasPythonLiteral) is NumPy's Python scalar, which np.asarray(value, dtype=...) converts
             // with PyArray_Pack into a NEW array: np.asarray(1000, dtype=np.int8) raises "Python integer 1000 out of bounds
             // for int8" and np.asarray(1.5, dtype=np.int8) is 1 — where a 0-d ndarray would be cast. A fresh array can never
@@ -1075,11 +1078,11 @@ namespace NumSharp
             // the array with that descriptor: np.asarray(u, dtype='<U2') shares u's memory but is not u (owndata false).
             if (noCopyNeeded)
             {
-                if (dtype is null || ReferenceEquals(dtype, a.dtype) || dtype.itemsize == 0)
+                if (mapped is null && (dtype is null || ReferenceEquals(dtype, a.dtype) || dtype.itemsize == 0))
                     return a;
                 // The view is a new object, and the explicit-0-d mark is per object: NumPy's view of an explicit 0-d array
                 // is an explicit 0-d array too, so the mark is carried over like on the copy paths.
-                var view = new NDArray(a.Storage.Alias(a.Shape)) { TensorEngine = a.TensorEngine };
+                NDArray view = a.WrapStorageView(a.Storage.Alias(a.Shape), subok: false);
                 return explicitZeroDim ? view.MarkExplicitZeroDimArray() : view;
             }
 
@@ -1191,6 +1194,7 @@ namespace NumSharp
             // PyArray_OrderConverter runs while NumPy parses the arguments: an invalid order raises before any element is
             // converted (a value the dtype refuses would otherwise be reported first).
             OrderResolver.ResolveBufferOrder(order);
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             // Text values (string elements, an object array holding text, or a string dtype over object / byte[][] data)
             // build a fixed-width S/U array: NumPy's discovery of the class and the longest value, then setitem per element.
             if (Backends.UnmanagedStorage.IsTextInput(array, dtype))
@@ -1200,21 +1204,24 @@ namespace NumSharp
             // through the requested descriptor (NumPy's PyArray_Pack: 300 into int8 raises).
             if (HoldsPythonObjects(array))
                 return ArrayFromPythonList(array, dtype, ndmin, order);
-            // A string dtype over a TYPED numeric C# array: the array is an ndarray of its element dtype (the house rule for
-            // typed arrays), so NumPy's np.array(arr, dtype='U') casts it — the unsized class adapted to the array
-            // (PyArray_AdaptDescriptorToArray: int32 -> <U11), each number written as its scalar's str().
-            if (Backends.Strings.NDStringStorage.IsString(dtype))
+            Type arrType = array.ResolveElementType();
+            // Typed arrays use the ndarray cast when the descriptor controls the conversion.
+            bool temporalCast = dtype is not null && (dtype.Meta is DatetimeDTypeMeta
+                || arrType == typeof(DateTime64Value) || arrType == typeof(TimeDelta64Value));
+            bool complex64Cast = dtype is not null && !dtype.Equals(arrType)
+                && (arrType == typeof(Complex64) || dtype.typecode == NPTypeCode.Complex64);
+            if (Backends.Strings.NDStringStorage.IsString(dtype) || temporalCast || complex64Cast)
             {
-                using var numbers = np.array(array, null, 0, true, order);
-                var text = numbers.astype(dtype, copy: true, order: 'K', casting: "unsafe");
-                if (ndmin <= text.ndim)
-                    return text;
-                var raised = AtLeastNdView(text, ndmin);
-                text.Dispose();
-                return raised;
+                using NDArray source = np.array(array, null, 0, copy: !(temporalCast || complex64Cast), order);
+                if (temporalCast && dtype.Meta is DatetimeDTypeMeta && dtype.typecode == source.typecode)
+                {
+                    source.Storage.AdoptLaneSharingDescr(dtype);
+                    NDArray raw = NDIter.CopyAs(dtype, source, 'K');
+                    return RaiseArrayMinimumRank(raw, ndmin);
+                }
+                NDArray cast = source.astype(dtype, copy: true, order: 'K', casting: "unsafe");
+                return RaiseArrayMinimumRank(cast, ndmin);
             }
-
-            var arrType = array.ResolveElementType();
 
             // A jagged array is NumPy's nested lists: its shape is NumPy's discovery, every child checked (a ragged one is
             // the inhomogeneous-shape ValueError; Shape.ExtractShape below reads only the first child at each level, which
@@ -1379,6 +1386,19 @@ namespace NumSharp
             }
         }
 
+        private static NDArray AsAnyArrayOfMemmap(NDMemmap operand, DType dtype, char order, bool? copy = null)
+        {
+            operand.ThrowIfDisposed();
+            if (copy != true && (dtype is null || ReferenceEquals(dtype, operand.dtype)) && LayoutAlreadyOK(operand.Shape, order))
+                return operand;
+
+            using NDArray converted = asarray(operand, dtype, order, copy);
+            UnmanagedStorage storage = converted.Storage;
+            return ReferenceEquals(storage._baseStorage, operand.Storage._baseStorage ?? operand.Storage)
+                ? operand.WrapView(storage)
+                : new NDMemmap(storage, null);
+        }
+
         /// <summary>
         ///     NumPy's copy modes of <c>_array_fromobject_generic</c> with <c>subok</c>, the body of
         ///     <see cref="np.asanyarray(in object, DType, char?, string, bool?)"/> once the order letter and the device were
@@ -1418,6 +1438,8 @@ namespace NumSharp
                 return asanyarray(a, dtype, order);
             }
 
+            if (copy == true && operand is NDMemmap mapped)
+                return AsAnyArrayOfMemmap(mapped, dtype, order, copy: true);
             if (copy == true)
                 // NPY_COPY_ALWAYS on an array: PyArray_NewCopy in the requested order, cast when the dtype differs; a subclass
                 // operand's copy is created as its class (the subok fast path keeps the type).
@@ -1477,6 +1499,8 @@ namespace NumSharp
                 case NDArray nd when NDSubclass.IsOperand(nd):
                     // subok=True keeps the subclass, where np.asarray (the plain route below) would strip it.
                     return AsAnyArrayOfSubclass(nd, dtype, order);
+                case NDMemmap mapped:
+                    return AsAnyArrayOfMemmap(mapped, dtype, order);
                 case NDArray nd:
                     return np.asarray(nd, dtype, order);
                 case Backends.Iteration.NDExpr expression:
@@ -1529,12 +1553,13 @@ namespace NumSharp
                 case IEnumerable<float> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
                 case IEnumerable<double> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
                 case IEnumerable<decimal> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
+                case IEnumerable<Complex64> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
                 case IEnumerable<Complex> e: ret = np.array(UnmanagedStorage.ToArrayFast(e)); break;
 
                 default:
-                    var type = a.GetType();
+                    Type type = a.GetType();
                     //is it a scalar
-                    if (type.IsPrimitive || type == typeof(decimal) || type == typeof(Half) || type == typeof(System.Numerics.Complex))
+                    if (type.IsPrimitive || a is decimal or Half or Complex64 or Complex)
                     {
                         // With a dtype, NumPy's PyArray_FromAny stores a PYTHON scalar (a C# bool, integer, float, double or
                         // Complex in the boundary map) with the dtype's setitem (PyArray_Pack): a Python int is range-checked
@@ -1609,12 +1634,16 @@ namespace NumSharp
         /// <returns>The new array, or its cast to <paramref name="dtype"/>.</returns>
         /// <exception cref="NotSupportedException"><paramref name="dtype"/> has no cast from <typeparamref name="T"/>'s
         ///     dtype.</exception>
-        /// <remarks>The array built from <paramref name="data"/> is left to the garbage collector when it is cast.</remarks>
+        /// <remarks>A cast disposes the temporary array built from <paramref name="data"/>.</remarks>
         internal static NDArray array<T>(T[] data, DType dtype) where T : unmanaged
         {
-            var arr = new NDArray(ArraySlice.FromArray(data, true), Shape.Vector(data.Length));
+            NDArray arr = new(ArraySlice.FromArray(data, true), Shape.Vector(data.Length));
             if (dtype != null && dtype.GetTypeCode() != InfoOf<T>.NPTypeCode)
-                return arr.astype(dtype);
+            {
+                using (arr)
+                    return arr.astype(dtype);
+            }
+            arr.Storage.AdoptLaneSharingDescr(dtype);
             return arr;
         }
 
@@ -1628,13 +1657,25 @@ namespace NumSharp
         /// <returns>The new array, or its cast to <paramref name="dtype"/>.</returns>
         /// <exception cref="NotSupportedException"><paramref name="dtype"/> has no cast from <typeparamref name="T"/>'s
         ///     dtype.</exception>
-        /// <remarks>The array built from <paramref name="data"/> is left to the garbage collector when it is cast.</remarks>
+        /// <remarks>A cast disposes the temporary array built from <paramref name="data"/>.</remarks>
         internal static NDArray array<T>(T[,] data, DType dtype) where T : unmanaged
         {
-            var arr = new NDArray(ArraySlice.FromArray(data, true), new Shape(data.GetLength(0), data.GetLength(1)));
+            NDArray arr = new(ArraySlice.FromArray(data, true), new Shape(data.GetLength(0), data.GetLength(1)));
             if (dtype != null && dtype.GetTypeCode() != InfoOf<T>.NPTypeCode)
-                return arr.astype(dtype);
+            {
+                using (arr)
+                    return arr.astype(dtype);
+            }
+            arr.Storage.AdoptLaneSharingDescr(dtype);
             return arr;
+        }
+
+        private static NDArray RaiseArrayMinimumRank(NDArray value, int ndmin)
+        {
+            if (ndmin <= value.ndim)
+                return value;
+            using (value)
+                return AtLeastNdView(value, ndmin);
         }
 
         /// <summary>
@@ -2118,11 +2159,11 @@ namespace NumSharp
         ///     <paramref name="self"/> is the caller's own array, never a copy to dispose.</remarks>
         private static NDArray conjugate(NDArray self, NDArray @out)
         {
-            if (self.typecode == NPTypeCode.Complex)
+            if (self.typecode is NPTypeCode.Complex64 or NPTypeCode.Complex)
                 return np.conjugate(self, @out);
 
             // PyArray_Conjugate accepts numbers only: text is "non-numeric" (NumPy's TypeError, verbatim).
-            if (self.typecode == NPTypeCode.String)
+            if (self.typecode is NPTypeCode.String or NPTypeCode.Void or NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64)
                 throw new TypeError("cannot conjugate non-numeric dtype");
 
             // Non-complex: PyArray_Conjugate returns `self` (out==NULL) or copies self into `out` under

@@ -39,7 +39,7 @@ input and reference hashes for the current fixtures.
 ## How it works
 
 NumPy is the oracle. Python (`test/oracle/`) generates a **committed, bytes-exact corpus**; the C# harness
-**replays the operand bytes** and bit-compares — *no Python at test time, none in CI*.
+**replays the operand bytes** and compares the results bit for bit. The portable replay requires only .NET.
 
 ```
 test/oracle/                         corpus generators (NumPy 2.5.4, numpy-version.txt)
@@ -83,6 +83,23 @@ test/NumSharp.Tests.Oracle/Fuzz/
 
 A divergence is one of: **bit-exact** (passes), a **documented difference** in `MisalignedRegistry`
 (excused + logged, never silent), or a **failure** (any unknown divergence — the gate is red).
+
+### OpenBLAS Oracle on Windows x64
+
+The `interop-test` Windows job replays the native byte-parity tiers and the backend ownership checks
+on .NET 8 and .NET 10. It loads OpenBLAS directly from the NumPy parity environment's `numpy.libs`
+directory and verifies the DLL against the manifest. The pinned Haswell kernel requires an AVX2/FMA-capable
+CPU. A selected test that is missing or skipped fails the job.
+
+To run the same check locally, install Python 3.12, the .NET SDK selected by `global.json`,
+and the .NET 8 and .NET 10 runtimes. Run these commands from the repository root.
+
+```powershell
+$parityPython = python test/NumSharp.Tests.Interop/python-envs/make_env.py parity
+& $parityPython test/oracle/run_openblas_oracle.py
+```
+
+The default Oracle suite still reports a native tier as inconclusive when the required backend is unavailable.
 
 ### Gate semantics — what is (and is not) asserted
 

@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.Numerics;
+using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp
 {
@@ -36,6 +38,17 @@ namespace NumSharp
         {
             if (value is null)
                 return false;
+
+            if (this is NDCharArray characters)
+            {
+                using NDArray matches = characters == value;
+                return matches.TensorEngine.Any(matches);
+            }
+            if (this is NDRecArray records)
+            {
+                using NDArray matches = records.__eq__(value);
+                return matches.TensorEngine.Any(matches);
+            }
 
             // NumPy: (self == el).any()
             // NumPy compares the raw object directly, not an array-converted version.
@@ -140,6 +153,8 @@ namespace NumSharp
         /// </remarks>
         public int __hash__()
         {
+            if (IsStructuredScalar && Shape.IsWriteable)
+                throw new TypeError("unhashable type: 'writeable void-scalar'");
             throw new NotSupportedException(
                 "NDArray is unhashable because it is mutable. " +
                 "Workarounds: use arr.tobytes() as key, use ReferenceEqualityComparer.Instance, " +
@@ -172,6 +187,8 @@ namespace NumSharp
         /// </remarks>
         public long __len__()
         {
+            if (IsStructuredScalar && dtype.RecordLayout is { } record)
+                return record.Ordered.Length;
             if (ndim == 0)
                 throw new TypeError("len() of unsized object");
             return this.Shape.dimensions[0];
@@ -239,10 +256,26 @@ namespace NumSharp
         ///     parse into its dtype.</exception>
         public void __setitem__(object key, object value)
         {
+            if (this is NDRecord item)
+                key = key switch
+                {
+                    int position => item.FieldName(position),
+                    long position => item.FieldName(position),
+                    _ => key,
+                };
+            if (key is string name && typecode == NPTypeCode.Void && dtype.RecordLayout is { } record &&
+                record.Fields.TryGetValue(name, out (DType DType, int Offset) field))
+            {
+                ThrowIfNotWriteable();
+                using NDArray target = new NDArray(Storage.GetFieldAliasDescr(field.DType, field.Offset)) { TensorEngine = TensorEngine };
+                target.__setitem__(Slice.Ellipsis, value);
+                return;
+            }
             // None, a Python int past every C# integer and a Python list have no literal array of their own here (NumPy's
             // coercion would discover an object array for them): NumPy converts them with THIS array's descriptor, after
             // the index, which SetItemConverted reproduces.
-            if (value is null || value is BigInteger || IsPythonListValue(value))
+            if (value is null || value is BigInteger || IsPythonListValue(value) ||
+                typecode == NPTypeCode.Void && dtype.RecordLayout is not null && IsStoreScalar(value))
             {
                 SetItemConverted(ItemKey(key), value);
                 return;
@@ -364,7 +397,17 @@ namespace NumSharp
                 this[key] = null;
                 return;
             }
-            var prepared = PrepareIndex(Shape, StoreIndexEntries(key), scanFancyBounds: false);
+            object[] entries = typecode == NPTypeCode.Void && dtype.RecordLayout is not null &&
+                key.Length == 1 && key[0] is string && TryIndexSlices(key, out Slice[] slices)
+                ? StoreIndexEntries(slices) : StoreIndexEntries(key);
+            PreparedIndex prepared = PrepareIndex(Shape, entries, scanFancyBounds: false);
+            if (prepared.Flags == IndexType.Integer && dtype.RecordLayout is not null)
+            {
+                using NDArray cell = this[key];
+                using NDArray packed = PackForStore(value);
+                RecordFieldTransfer.AssignRecordSelection(cell, packed);
+                return;
+            }
             if (prepared.Flags == IndexType.Integer || value is null || value is BigInteger)
             {
                 // PyArray_Pack into a 0-d array of this array's own descriptor (the scope reclaims it after the store).

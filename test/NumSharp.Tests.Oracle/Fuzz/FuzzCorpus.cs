@@ -329,12 +329,18 @@ namespace NumSharp.Tests.Fuzz
             "float16" => NPTypeCode.Half,
             "float32" => NPTypeCode.Single,
             "float64" => NPTypeCode.Double,
+            "complex64" => NPTypeCode.Complex64,
             "complex128" => NPTypeCode.Complex,
             // Decimal: no NumPy analog — its cases come from the independent C# oracle
             // (gen_decimal_oracle.cs), not the NumPy corpus. SliceFromBytes already handles it.
             "decimal" => NPTypeCode.Decimal,
+            _ when name.StartsWith("datetime64", StringComparison.Ordinal) => NPTypeCode.DateTime64,
+            _ when name.StartsWith("timedelta64", StringComparison.Ordinal) => NPTypeCode.TimeDelta64,
             _ => throw new NotSupportedException($"dtype '{name}' has no NumSharp NPTypeCode mapping")
         };
+
+        private static DType TemporalDescriptor(string name, NPTypeCode code)
+            => code is NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64 ? np.dtype(name) : null;
 
         public static byte[] FromHex(string h)
             => string.IsNullOrEmpty(h) ? Array.Empty<byte>() : Convert.FromHexString(h);
@@ -355,7 +361,10 @@ namespace NumSharp.Tests.Fuzz
             NPTypeCode.Single => ArraySlice.FromBuffer<float>(bytes, true),
             NPTypeCode.Double => ArraySlice.FromBuffer<double>(bytes, true),
             NPTypeCode.Decimal => ArraySlice.FromBuffer<decimal>(bytes, true),
+            NPTypeCode.Complex64 => ArraySlice.FromBuffer<Complex64>(bytes, true),
             NPTypeCode.Complex => ArraySlice.FromBuffer<System.Numerics.Complex>(bytes, true),
+            NPTypeCode.DateTime64 => ArraySlice.FromBuffer<DateTime64Value>(bytes, true),
+            NPTypeCode.TimeDelta64 => ArraySlice.FromBuffer<TimeDelta64Value>(bytes, true),
             _ => throw new NotSupportedException($"NPTypeCode {tc} unsupported in SliceFromBytes")
         };
 
@@ -371,6 +380,7 @@ namespace NumSharp.Tests.Fuzz
         public static NDArray Reconstruct(Operand o)
         {
             var tc = DtypeToTC(o.Dtype);
+            DType temporal = TemporalDescriptor(o.Dtype, tc);
 
             // Empty operands: with no buffer the strides/offset are vacuous (0 elements), so a plain empty array is the
             // operand. With a buffer the descriptor is an empty VIEW cut from it (NumPy's a[3:3]: the view keeps the
@@ -379,7 +389,7 @@ namespace NumSharp.Tests.Fuzz
             // exists to reach.
             for (int i = 0; i < o.Shape.Length; i++)
                 if (o.Shape[i] == 0 && (o.BufferSize == 0 || string.IsNullOrEmpty(o.Buffer)))
-                    return ApplyWriteable(new NDArray(tc, new Shape(o.Shape), false), o);
+                    return ApplyWriteable(new NDArray(temporal ?? DType.From(tc), new Shape(o.Shape), false), o);
 
             var bytes = FromHex(o.Buffer);
             var slice = SliceFromBytes(bytes, tc);                       // Count == bufferSize
@@ -390,10 +400,13 @@ namespace NumSharp.Tests.Fuzz
                 // contract) and the array gets no base — OWNDATA is set, exactly as for the NumPy operand. An owner is
                 // C- or F-contiguous at offset 0 by construction of the generator (_desc refuses anything else).
                 var ownShape = new Shape(o.Shape, o.Strides, o.Offset, o.BufferSize);
-                return ApplyWriteable(new NDArray(new UnmanagedStorage(slice, ownShape)), o);
+                UnmanagedStorage owner = new(slice, ownShape);
+                owner.AdoptLaneSharingDescr(temporal);
+                return ApplyWriteable(new NDArray(owner), o);
             }
             var baseShape = new Shape(new[] { o.BufferSize });          // 1-D contiguous, size == Count
             var storage = new UnmanagedStorage(slice, baseShape);
+            storage.AdoptLaneSharingDescr(temporal);
             var viewShape = new Shape(o.Shape, o.Strides, o.Offset, o.BufferSize); // operand view (alias, no checks)
             return ApplyWriteable(new NDArray(storage, viewShape), o);
         }
@@ -418,12 +431,13 @@ namespace NumSharp.Tests.Fuzz
         public static NDArray ReconstructCanonical(Operand o)
         {
             var tc = DtypeToTC(o.Dtype);
+            DType temporal = TemporalDescriptor(o.Dtype, tc);
             int nd = o.Shape.Length;
             long size = 1;
             for (int d = 0; d < nd; d++)
                 size *= o.Shape[d];
             if (size == 0)
-                return new NDArray(tc, new Shape(o.Shape), false);
+                return new NDArray(temporal ?? DType.From(tc), new Shape(o.Shape), false);
 
             var src = FromHex(o.Buffer);
             int isz = tc.SizeOf();
@@ -454,7 +468,9 @@ namespace NumSharp.Tests.Fuzz
                 strides[d] = acc;
                 acc *= o.Shape[d];
             }
-            return new NDArray(new UnmanagedStorage(SliceFromBytes(dst, tc), new Shape(o.Shape, strides, 0, size)));
+            UnmanagedStorage storage = new(SliceFromBytes(dst, tc), new Shape(o.Shape, strides, 0, size));
+            storage.AdoptLaneSharingDescr(temporal);
+            return new NDArray(storage);
         }
 
         /// <summary>

@@ -115,6 +115,20 @@ makes is part of the answer:
 - Gates: `Math/np.prod.ComplexAndHalfLoops.Test.cs` (NumPy-probed bits: every call form, a cast loop whose buffer fills
   change the last bit), the `reduce_kwargs` tier's prod cells.
 
+## Native `complex64` reductions and scans
+
+- Sum, product, extrema and the corresponding ufunc methods keep two float32 components per element.
+  `NumPyComplex64Loops` follows the `CFLOAT` loop schedule. A pairwise sum has four complex lanes and
+  64-element leaves. On x64 with AVX, a packed leaf adds its lanes in one vector and replays the leaf
+  if a NaN needs scalar operand ordering. Product keeps NumPy's separate reduce and elementwise loops.
+- Arithmetic scans copy the first value and fold each subsequent value in float32. The axis path keeps
+  the input's iteration layout. The flat path reads a dense array or a strided vector directly and
+  uses the destination itself for a general C-order copy or cast. An aligned, non-overlapping `out=` of the same
+  dtype can be scanned directly when it is disjoint or aliases the input element for element.
+- The `complex64_reductions` oracle covers public reductions, scans, `reduceat`, casts, special values
+  and nontrivial layouts. `Complex64ReductionTests` checks exact aliases, shifted overlap and an
+  indexed reduction on a view ending at its guard page.
+
 ## `np.cumsum` / `np.cumprod` along an axis: the accumulate layout and the row route
 
 - Dtype: multiply.accumulate and add.accumulate keep their NEP 50 accumulator at every axis length, a length-1 axis

@@ -8,13 +8,13 @@
 // woven subclass paths (NDSubclass) choose the operand NumPy's machinery chooses and call its member, so no mechanism
 // switches on the class.
 //
-// C# cannot change an object's class or shape after construction, so the two NumPy steps of creating a result as a
+// C# cannot change an object's class after construction, so the two NumPy steps of creating a result as a
 // subclass - allocated as type(self), then its __array_finalize__(obj) run on it - are one call here: the plain result
 // goes in, the result as the class comes out (__array_finalize__(created, ...)), the class's finalize rule applied.
 //
-// __array_priority__ is public (NumPy's ndarray exposes it, and numpy.matrix's was already public here). The others are
-// protected internal: any subclass overrides them (from another assembly as `protected override`), and only the woven
-// code and the subclass machinery call them. Footgun: the woven dispatch (NDSubclass.KindOf) routes NDMatrix and
+// The direct __array_finalize__(obj) protocol acts on the receiver. The creation overloads remain protected internal:
+// any subclass can override them (from another assembly as `protected override`), and the woven paths call them.
+// Footgun: the woven dispatch (NDSubclass.KindOf) routes NDMatrix and
 // NDCharArray only, so np.* functions still return plain arrays for a subclass declared outside NumSharp.dll - its
 // overrides run when its own code calls them, not when NumPy's machinery would.
 // =============================================================================
@@ -31,6 +31,11 @@ namespace NumSharp
         /// </summary>
         /// <remarks>Read only for a subclass operand: a plain array never takes part in the choice.</remarks>
         public virtual double __array_priority__ => 0.0;
+
+        /// <summary>Finalizes this array from its template <paramref name="obj"/>. A base array has no subclass state.</summary>
+        public virtual void __array_finalize__(object obj)
+        {
+        }
 
         /// <summary>
         ///     NumPy's <c>ndarray.__array_wrap__(array)</c>: <paramref name="array"/> as this array's class (an ndarray's

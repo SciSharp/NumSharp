@@ -158,7 +158,7 @@ namespace NumSharp.Tests.APIs
             Assert.AreEqual(0, mv.shape.Length);
             Assert.AreEqual(4L, mv.nbytes);         // one itemsize
             Assert.AreEqual("05000000", Hex(mv.tobytes()));
-            Assert.ThrowsException<InvalidOperationException>(() => { var _ = mv.Length; }); // len() of unsized object
+            Assert.AreEqual("0-dim memory has no length", Assert.ThrowsException<TypeError>(() => _ = mv.Length).Message);
         }
 
         [TestMethod]
@@ -230,9 +230,17 @@ namespace NumSharp.Tests.APIs
             foreach (var (t, f) in cases)
             {
                 using var a = np.zeros(new Shape(2), t);
-                Assert.AreEqual(f, a.data.format, $"format for {t.ToString(true)} ('{t.@char}')");
                 using var view = a["1:"];
-                Assert.AreEqual(f, view.data.format, $"a view of {t.ToString(true)} ('{t.@char}') keeps the class");
+                if (t.@char is 'g' or 'G' && DTypeRegistry.CLongDoubleSize != 8)
+                {
+                    Assert.ThrowsException<NotSupportedException>(() => _ = a.data);
+                    Assert.ThrowsException<NotSupportedException>(() => _ = view.data);
+                    continue;
+                }
+                using np.MemoryView aBuffer = a.data;
+                using np.MemoryView sliceBuffer = view.data;
+                Assert.AreEqual(f, aBuffer.format, $"format for {t.ToString(true)} ('{t.@char}')");
+                Assert.AreEqual(f, sliceBuffer.format, $"a view of {t.ToString(true)} ('{t.@char}') keeps the class");
             }
         }
 

@@ -62,40 +62,9 @@ namespace NumSharp
         ///     NumPy's f-string does (<see cref="Format"/>).</exception>
         public static BigInteger AsInt(object x, string desc)
         {
-            if (TryIndex(x, out var v))
+            if (NDArray.TryIntegerIndex(x, out BigInteger v))
                 return v;
             throw new TypeError($"{desc} must be an integer, received {Format(x)}");
-        }
-
-        /// <summary>
-        ///     Python's <c>operator.index(x)</c>: whether <paramref name="x"/> implements <c>__index__</c> under the house mapping,
-        ///     and its value.
-        /// </summary>
-        /// <param name="x">The value.</param>
-        /// <param name="value">The integer when the result is true.</param>
-        /// <returns>True for a Python int / bool, a NumPy integer scalar (char), or a 0-d integer array.</returns>
-        private static bool TryIndex(object x, out BigInteger value)
-        {
-            switch (x)
-            {
-                case bool b: value = b ? BigInteger.One : BigInteger.Zero; return true;   // bool is an int subclass: True is 1
-                case sbyte v: value = v; return true;
-                case byte v: value = v; return true;
-                case short v: value = v; return true;
-                case ushort v: value = v; return true;
-                case int v: value = v; return true;
-                case uint v: value = v; return true;
-                case long v: value = v; return true;
-                case ulong v: value = v; return true;
-                case BigInteger v: value = v; return true;
-                case char v: value = v; return true;   // NumSharp's char dtype: a NumPy integer scalar (np.uint16's __index__)
-                case NDArray nd when nd.ndim == 0 && nd.typecode != NPTypeCode.Boolean && PolyTyping.IsIntLike(nd.typecode):
-                    // ndarray.__index__ accepts a 0-d INTEGER array only ("only integer scalar arrays can be converted to a
-                    // scalar index" otherwise — a 0-d bool array included); its element is a boxed CLR integer (or char).
-                    return TryIndex(nd.GetAtIndex(0), out value);
-            }
-            value = default;
-            return false;
         }
 
         /// <summary>

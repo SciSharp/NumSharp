@@ -28,7 +28,8 @@ namespace NumSharp.Backends
         ///     buffer is", which a stride-0 axis does not change), and <c>flags.aligned</c> reads the memory's real
         ///     alignment (<see cref="IsDataAligned"/>). One storage is built, not a chain of reinterpreting aliases.
         /// </remarks>
-        private static UnmanagedStorage OverBuffer(IArraySlice slice, Shape layout, UnmanagedStorage baseStorage)
+        private static UnmanagedStorage OverBuffer(IArraySlice slice, Shape layout, UnmanagedStorage baseStorage,
+            bool externalBase = false, bool writeProtected = false)
         {
             var r = new UnmanagedStorage();
             r._shape = layout;
@@ -39,11 +40,22 @@ namespace NumSharp.Backends
             // Count is the slice's capacity, as SetShapeUnsafe sets it for a strided or broadcast layout.
             r.Count = layout.bufferSize;
             r._baseStorage = baseStorage;
+            r.ExternalBase = externalBase;
+            r.WriteProtected = writeProtected;
             // a view of an array's buffer keeps that array's engine; over a C# buffer there is none, and the NDArray built
             // on this storage binds TensorEngine.Default
             r.Engine = baseStorage?.Engine;
             r.OnReshaped(); // a buffer view never owns its memory (NumPy: data passed in clears OWNDATA)
             return r;
+        }
+
+        /// <summary>Creates a view with a foreign owner and an explicitly supplied layout.</summary>
+        internal static UnmanagedStorage OverExternalBuffer(IArraySlice slice, Shape layout, bool writeProtected, DType descr = null)
+        {
+            UnmanagedStorage storage = OverBuffer(slice, layout, baseStorage: null, externalBase: true, writeProtected: writeProtected);
+            if (descr is not null)
+                storage._descr = descr;
+            return storage;
         }
 
         // ---------------------------------------------------------------------------------------------
@@ -97,7 +109,7 @@ namespace NumSharp.Backends
             // array_frombuffer: no dtype given is NPY_DEFAULT_TYPE.
             dtype ??= NumSharp.DType.Double;
             // PyArray_FromBuffer's descriptor checks come before it asks for the buffer.
-            ThrowIfReferenceDType(dtype);
+            ValidateBufferDescriptor(dtype);
             if (dtype.itemsize == 0)
                 throw new ValueError(FromBufferUnsizedText);
 
@@ -184,7 +196,7 @@ namespace NumSharp.Backends
         internal static unsafe NDArray FromBufferPointer(byte* address, long byteLength, DType dtype, long count, long offset, Action dispose)
         {
             dtype ??= NumSharp.DType.Double;
-            ThrowIfReferenceDType(dtype);
+            ValidateBufferDescriptor(dtype);
             if (dtype.itemsize == 0)
                 throw new ValueError(FromBufferUnsizedText);
             if (address == null)
@@ -250,7 +262,7 @@ namespace NumSharp.Backends
         internal static unsafe NDArray FromBufferSpan(ReadOnlySpan<byte> buffer, DType dtype, long count, long offset)
         {
             dtype ??= NumSharp.DType.Double;
-            ThrowIfReferenceDType(dtype);
+            ValidateBufferDescriptor(dtype);
             if (dtype.itemsize == 0)
                 throw new ValueError(FromBufferUnsizedText);
 
@@ -291,10 +303,11 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="dtype">The requested descriptor (null is the default float64).</param>
         /// <exception cref="ValueError">NumPy's <c>cannot create an OBJECT array from memory buffer</c>.</exception>
-        private static void ThrowIfReferenceDType(DType dtype)
+        private static void ValidateBufferDescriptor(DType dtype)
         {
             if (dtype is not null && dtype.Meta.HasReferences)
                 throw new ValueError("cannot create an OBJECT array from memory buffer");
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
         }
     }
 }

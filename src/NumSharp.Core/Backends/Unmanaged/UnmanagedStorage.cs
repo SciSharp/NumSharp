@@ -60,11 +60,32 @@ namespace NumSharp.Backends
             [FieldOffset(0)] public ArraySlice<float> Single;
             [FieldOffset(0)] public ArraySlice<decimal> Decimal;
             [FieldOffset(0)] public ArraySlice<System.Numerics.Complex> Complex;
+            [FieldOffset(0)] public ArraySlice<Complex64> Complex64;
+            [FieldOffset(0)] public ArraySlice<DateTime64Value> DateTime64;
+            [FieldOffset(0)] public ArraySlice<TimeDelta64Value> TimeDelta64;
         }
 
         private TypedSlices _slices;
-        public IArraySlice InternalArray;
-        public unsafe byte* Address;
+        private IArraySlice _buffer;
+        private unsafe byte* _address;
+        internal bool UsesByteStrides { get; private set; }
+
+        public IArraySlice InternalArray
+        {
+            get => UsesByteStrides ? throw ByteStrideAccessError() : _buffer;
+            set => _buffer = value;
+        }
+
+        public unsafe byte* Address
+        {
+            get => UsesByteStrides ? throw ByteStrideAccessError() : _address;
+            set => _address = value;
+        }
+
+        internal IArraySlice BufferOwner => _buffer;
+        internal unsafe byte* BufferAddress => _address;
+        internal int StrideUnit => UsesByteStrides ? 1 : ItemBytes;
+        internal unsafe byte* DataAddress => _address + _shape.offset * StrideUnit;
         public long Count;
 
         protected Type _dtype;
@@ -232,7 +253,7 @@ namespace NumSharp.Backends
 
                 // A storage without a known descriptor has no alignment requirement to check.
                 int alignment = Descr?.alignment ?? 1;
-                return ((nuint)Address & (nuint)(alignment - 1)) == 0;
+                return UsesByteStrides ? IsByteLayoutAligned(alignment) : ((nuint)_address & (nuint)(alignment - 1)) == 0;
             }
         }
 
@@ -349,7 +370,7 @@ namespace NumSharp.Backends
         /// </remarks>
         internal void AdoptLaneSharingDescr(DType requested)
         {
-            if (requested?.Meta is LegacyBuiltinDTypeMeta { OwnsTypeCode: false } && requested.typecode == _typecode)
+            if (requested?.Meta is (LegacyBuiltinDTypeMeta { OwnsTypeCode: false } or DatetimeDTypeMeta) && requested.typecode == _typecode)
                 _descr = requested.isnative ? requested : requested.Meta.ensure_canonical(requested);
         }
 
@@ -362,7 +383,7 @@ namespace NumSharp.Backends
         /// <remarks>Footgun: as for <see cref="AdoptLaneSharingDescr"/>, only an alias the caller just made may be relabelled.</remarks>
         internal void SetLaneDescr(DType descr)
         {
-            if (descr?.Meta is LegacyBuiltinDTypeMeta && descr.typecode == _typecode)
+            if (descr?.Meta is (LegacyBuiltinDTypeMeta or DatetimeDTypeMeta) && descr.typecode == _typecode)
                 _descr = descr.isnative ? descr : descr.Meta.ensure_canonical(descr);
         }
 
@@ -390,6 +411,8 @@ namespace NumSharp.Backends
                 // A string element's width is a property of the DESCRIPTOR (S5 is 5 bytes, U5 is 20), not of the lane.
                 if (_typecode == NPTypeCode.String)
                 {
+                    if (UsesByteStrides)
+                        return Descr.itemsize;
                     if (InternalArray is StringArraySlice strings)
                         return strings.ItemSize;
                     // The loud refusal of every raw route (docs/plans/strings-phase1-completion.md §3, rule 2): a StringDType
@@ -398,6 +421,8 @@ namespace NumSharp.Backends
                         throw VStringNotSupported(vstrings.Descr, "A route that copies elements as raw bytes");
                     return (int)Descr.itemsize;
                 }
+                if (_typecode == NPTypeCode.Void)
+                    return Descr.itemsize;
 
                 return _typecode.SizeOf();
             }
@@ -412,7 +437,7 @@ namespace NumSharp.Backends
         ///     overlap test). A route that copies or reinterprets elements must read <see cref="DTypeSize"/>, which refuses a
         ///     <c>StringDType</c> storage.
         /// </remarks>
-        public int ItemBytes => InternalArray is VStringArraySlice ? VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING : DTypeSize;
+        public int ItemBytes => _buffer is VStringArraySlice ? VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING : DTypeSize;
 
         /// <summary>
         ///     The shape representing the data in this storage.
@@ -1147,6 +1172,27 @@ namespace NumSharp.Backends
                     Count = _slices.Complex.Count;
                     break;
                 }
+                case NPTypeCode.Complex64:
+                {
+                    InternalArray = _slices.Complex64 = ArraySlice.FromArray((Complex64[])array);
+                    Address = (byte*)_slices.Complex64.Address;
+                    Count = _slices.Complex64.Count;
+                    break;
+                }
+                case NPTypeCode.DateTime64:
+                {
+                    InternalArray = _slices.DateTime64 = ArraySlice.FromArray((DateTime64Value[])array);
+                    Address = (byte*)_slices.DateTime64.Address;
+                    Count = _slices.DateTime64.Count;
+                    break;
+                }
+                case NPTypeCode.TimeDelta64:
+                {
+                    InternalArray = _slices.TimeDelta64 = ArraySlice.FromArray((TimeDelta64Value[])array);
+                    Address = (byte*)_slices.TimeDelta64.Address;
+                    Count = _slices.TimeDelta64.Count;
+                    break;
+                }
 
                 default:
                     throw new NotSupportedException();
@@ -1294,6 +1340,27 @@ namespace NumSharp.Backends
                     Count = _slices.Complex.Count;
                     break;
                 }
+                case NPTypeCode.Complex64:
+                {
+                    InternalArray = _slices.Complex64 = (ArraySlice<Complex64>)array;
+                    Address = (byte*)_slices.Complex64.Address;
+                    Count = _slices.Complex64.Count;
+                    break;
+                }
+                case NPTypeCode.DateTime64:
+                {
+                    InternalArray = _slices.DateTime64 = (ArraySlice<DateTime64Value>)array;
+                    Address = (byte*)_slices.DateTime64.Address;
+                    Count = _slices.DateTime64.Count;
+                    break;
+                }
+                case NPTypeCode.TimeDelta64:
+                {
+                    InternalArray = _slices.TimeDelta64 = (ArraySlice<TimeDelta64Value>)array;
+                    Address = (byte*)_slices.TimeDelta64.Address;
+                    Count = _slices.TimeDelta64.Count;
+                    break;
+                }
 
                 case NPTypeCode.String:
                 {
@@ -1318,6 +1385,17 @@ namespace NumSharp.Backends
                     Address = strings.Address;
                     Count = strings.Count;
                     _descr = strings.Descr;
+                    break;
+                }
+
+                case NPTypeCode.Void:
+                {
+                    VoidArraySlice records = (VoidArraySlice)array;
+                    InternalArray = records;
+                    _slices.Byte = records.Bytes;
+                    Address = (byte*)records.Address;
+                    Count = records.Count;
+                    _descr = records.Descr;
                     break;
                 }
 
@@ -1550,7 +1628,16 @@ namespace NumSharp.Backends
         ///     NumPy's <see cref="ArrayMemoryError"/>).</exception>
         private unsafe void AllocateChecked(Shape shape, DType dtype, bool fillZeros, bool overwriteAll)
         {
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             var typeCode = dtype.GetTypeCode(); // throws the descriptive "no storage yet" for a descriptor-only class
+            if (typeCode == NPTypeCode.Void)
+            {
+                AllocationGuard.CheckDimensions(shape.dimensions, dtype.itemsize);
+                Shape fresh = shape.ForFreshAllocation();
+                bool zero = fillZeros || (!overwriteAll && (dtype.flags & DTypeMeta.NPY_NEEDS_INIT) != 0);
+                _Allocate(fresh, VoidArraySlice.Allocate(dtype, fresh.size, zero));
+                return;
+            }
             if (dtype.Meta is VStringDTypeMeta)
             {
                 // NEP 55 StringDType: 16-byte cells, always zero-filled (an all-zero cell is the empty string, and a cell of
@@ -1744,10 +1831,10 @@ namespace NumSharp.Backends
         /// </remarks>
         public unsafe void CopyTo(void* address)
         {
-            // Strings have no unmanaged CLR element type for CopyTo<T>: copy whole elements as bytes.
-            if (_typecode == NPTypeCode.String)
+            // The descriptor supplies the width of these elements.
+            if (_typecode is NPTypeCode.String or NPTypeCode.Void)
             {
-                CopyStringBytesTo(address);
+                CopyDescriptorBytesTo(address);
                 return;
             }
 
@@ -1860,6 +1947,21 @@ namespace NumSharp.Backends
                 case NPTypeCode.Complex:
                 {
                     CopyTo<System.Numerics.Complex>((System.Numerics.Complex*)address);
+                    break;
+                }
+                case NPTypeCode.Complex64:
+                {
+                    CopyTo((Complex64*)address);
+                    break;
+                }
+                case NPTypeCode.DateTime64:
+                {
+                    CopyTo((DateTime64Value*)address);
+                    break;
+                }
+                case NPTypeCode.TimeDelta64:
+                {
+                    CopyTo((TimeDelta64Value*)address);
                     break;
                 }
 
@@ -1994,6 +2096,21 @@ namespace NumSharp.Backends
                     CopyTo<System.Numerics.Complex>((System.Numerics.Complex*)block.Address);
                     break;
                 }
+                case NPTypeCode.Complex64:
+                {
+                    CopyTo((Complex64*)block.Address);
+                    break;
+                }
+                case NPTypeCode.DateTime64:
+                {
+                    CopyTo((DateTime64Value*)block.Address);
+                    break;
+                }
+                case NPTypeCode.TimeDelta64:
+                {
+                    CopyTo((TimeDelta64Value*)block.Address);
+                    break;
+                }
 
                 default:
                     throw new NotSupportedException();
@@ -2067,6 +2184,12 @@ namespace NumSharp.Backends
         [MethodImpl(Optimize)]
         public unsafe T[] ToArray<T>() where T : unmanaged
         {
+            if (UsesByteStrides)
+            {
+                if (typeof(T).GetTypeCode() != _typecode)
+                    throw new ArrayTypeMismatchException($"The given type argument '{typeof(T).Name}' doesn't match the type of the internal data '{_typecode}'");
+                return CopyByteLayoutToArray<T>();
+            }
             if (typeof(T).GetTypeCode() != InternalArray.TypeCode)
                 throw new ArrayTypeMismatchException($"The given type argument '{typeof(T).Name}' doesn't match the type of the internal data '{InternalArray.TypeCode}'");
 

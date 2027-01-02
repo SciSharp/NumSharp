@@ -376,7 +376,44 @@ None of these computes NumSharp operations: each converts tensors between NumSha
   a failed `detach`, a CPU tensor without a data pointer, a TorchSharp with no recognizable `THSTensor_new`, `cpu()` of a
   GPU tensor, the deleter's last-resort catch.
 
+## CPU DLPack
+
+- `np.from_dlpack` accepts an `IDLPackProvider` or a `DLPackCapsule` owning a native DLPack tensor. The capsule
+  is single-use. `TakeOwnership` accepts a producer's native pointer and `Detach` transfers the pointer to a native
+  consumer. An unconsumed capsule calls the producer's deleter on disposal.
+- Import wraps the occupied byte span with `ArraySlice.WrapOwned`, including the byte offset and negative or zero
+  strides. Every array view keeps the producer alive through the existing ARC storage. Legacy tensors import
+  read-only. Versioned tensors carry the producer's read-only flag. A cleared write flag cannot be enabled on
+  an imported buffer because its base is the capsule.
+- Export uses one native block for the DLPack header, shape and strides. The deleter holds and releases one ARC reference.
+  Use `max_version: (1, 0)` for the versioned ABI and read-only exports. `copy: true` requests an independent array.
+- The CPU ABI supports bool, integers, float16/32/64, and complex64/128 at native byte order. GPU tensors need a
+  separate backend.
+- `np.dtypes.register_dlpack_dtype((code, bits), dtype)` adds a process-wide fallback for additional CPU descriptors.
+  Registered types can exchange native fixed-width data, including text, records and temporal units. Built-in wire
+  types take precedence. Zero-width, reference-containing and top-level subarray descriptors cannot be transferred
+  through NumSharp's raw tensor buffer.
+
+## Native buffers and libraries
+
+- `np.ctypeslib.as_array` shares managed array storage through a pin or views a native pointer with a supplied shape.
+  The caller keeps raw memory alive. An `NDArrayPointer<T>` carries its own reference, and an imported view retains
+  the buffer independently. The importer checks the available extent and preserves write protection for leased memory.
+- `np.ctypeslib.as_ctypes` leases a writable C-contiguous buffer of C scalar values. The lease carries its native
+  address, dtype, dimensions and byte strides.
+- `np.ctypeslib.load_library` loads a shared library by path. Keep its disposable handle open while using an export
+  address. Suffix inference uses the platform's shared-library extension.
+
 ## The pythonnet bridge carries text
+
+- `ToNumpyArrayStruct()` exposes NumPy's unnamed array-struct capsule over a NumSharp buffer. NumPy owns
+  the capsule, and the ctypes exporter holds the counted storage lease until the last Python consumer
+  releases it. The window covers the actual byte strides, including negative and packed-field strides.
+  The capsule carries raw descriptor metadata. NumPy 2.5.4's consumer can expose structured elements
+  as read-only opaque void and temporal elements without their unit. The NumPy `.npy` file format retains
+  those descriptors. The capsule bridge refuses Unicode because NumPy 2.5.4's consumer
+  interprets the byte width as a character count. StringDType and System.Decimal storage have no
+  shareable NumPy representation through this bridge.
 
 - `S` / `U` are ordinary buffers and VIEW both ways (`<U1` and a 4-byte `wchar_t` buffer import as `U1`, never `Char`;
   a big-endian `U` copies byte-swapped; `np.str_` / `np.bytes_` are 0-d `U` / `S`).

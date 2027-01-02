@@ -813,12 +813,8 @@ namespace NumSharp.Tests.Fuzz
 
         // FFT (np.fft.*): the 1-D core (fft/ifft/rfft/irfft) + hermitian (hfft/ihfft) + the N-D forms
         // (fft2/ifft2/fftn/ifftn/rfft2/irfft2/rfftn/irfftn) + helpers (fftfreq/rfftfreq/fftshift/
-        // ifftshift), swept over dtype {float64/complex128/int/bool CONTRACTUAL; float32/float16 the
-        // documented complex64 divergence}, n/s {default/truncate/zero-pad/prime-13 Bluestein}, norm
-        // {backward/ortho/forward}, axis/axes, and the memory layouts {C, F, strided, reversed,
-        // transposed, broadcast-read}. The managed pocketfft engine is bit-identical to NumPy 2.4.2 on
-        // the double/complex128 path; float32/float16 promote to double (NumSharp has no complex64),
-        // excused dtype-only in MisalignedRegistry (F1) — values are the correctly-rounded double result.
+        // ifftshift), swept over dtypes, transform lengths, normalization modes, axes and layouts.
+        // The corpus checks NumPy 2.5.4's native output dtypes and the bits of the result.
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void Fft() => RunHostLibmCorpus("fft.jsonl");
@@ -1436,10 +1432,13 @@ namespace NumSharp.Tests.Fuzz
             ["cast_boundary.jsonl"] = 316,   // 395 at delivery (2026-11-09)
             ["astype_smoke.jsonl"] = 249,
             ["binary_arith.jsonl"] = 1782,   // +608 F-broadcast pairs (pp_fbcast_*, plan api-parameter-parity X3) - 2228
+            ["ufunc_binary_at.jsonl"] = 1450,
             ["binary_divmod_power.jsonl"] = 1896,   // +668 pp_fbcast_* (X3) - 2371
             ["bitwise.jsonl"] = 700,   // +180 pp_fbcast_* (X3) - 1178
             ["gcd.jsonl"] = 334,   // +112 pp_fbcast_* (X3) - 418
             ["comparison.jsonl"] = 2587,   // +912 pp_fbcast_* (X3) - 3234
+            ["comparison_reductions.jsonl"] = 678,
+            ["ufunc_ordered_folds.jsonl"] = 3465,
             ["creation.jsonl"] = 241,
             ["ndarray_ctor.jsonl"] = 5900,   // np.ndarray (plan np-ndarray-parity): values + layout facets, 5,919 at delivery
             ["conversion.jsonl"] = 862,
@@ -1549,6 +1548,15 @@ namespace NumSharp.Tests.Fuzz
             ["tail.jsonl"] = 1872,
             ["unary.jsonl"] = 5969,
             ["unary_extra.jsonl"] = 6052,
+            ["unary_dtype_resolution.jsonl"] = 2484,
+            ["product_dtype_resolution.jsonl"] = 2404,
+            ["ldexp_protocol.jsonl"] = 1031,
+            ["text_ufunc_resolution.jsonl"] = 2900,
+            ["numeric_protocols.jsonl"] = 1718,
+            ["array_operators.jsonl"] = 888,
+            ["mapped_array_operators.jsonl"] = 198,
+            ["subtype_array_operators.jsonl"] = 388,
+            ["unary_at.jsonl"] = 2768,
             ["where.jsonl"] = 75,
             ["windows.jsonl"] = 200,
             // The array-object oracle (gen_viewflags_oracle.py, 2026-10-07): the returned object, its flags and its
@@ -1572,6 +1580,7 @@ namespace NumSharp.Tests.Fuzz
             // and the 373 of SU6-SU9 / SU18 / SU19 when the port of NumPy's dragon4.c fixed them, 2026-10-18, with SU5's 4
             // found fixed by 287c3e2e; the port added the dragon4 section's 3,330 cases):
             ["surface.jsonl"] = 25000,     // 25,698 cases over 149 op keys
+            ["complex64_reductions.jsonl"] = 447,
             // The matrix tier (gen_matrix_oracle.py, 2026-10-09): numpy.matrix as NDMatrix. Delivered count (the 172
             // carved gaps of the array library below the class live in corpus/gaps/matrix_gaps.jsonl):
             ["matrix.jsonl"] = 25400,      // 26,822 cases over 87 op keys (26,761 at delivery): values, result class, memory facet, errors
@@ -1607,7 +1616,7 @@ namespace NumSharp.Tests.Fuzz
             RunCorpus(file);
         }
 
-        private static void RunCorpus(string file)
+        private static void RunCorpus(string file, Func<FuzzCorpus.Case, bool> include = null, int minimumSelected = 1)
         {
             // Streamed, not loaded: the count (for the floor below) comes from a line scan and each case is parsed
             // as the loop reaches it, so a 17 MB tier never holds its whole parsed list — whose promotion through the
@@ -1647,15 +1656,28 @@ namespace NumSharp.Tests.Fuzz
                     ?? throw new InvalidOperationException("Missing Linux math references.");
             }
 
+            Dictionary<string, NumericProtocolExpected> numericProtocols = ReadNumericProtocolReferences(file);
+            int selected = 0;
             foreach (var c in cases)
             {
+                if (include is not null && !include(c))
+                    continue;
+                selected++;
                 if (libm != null && c.Op is "sqrt" or "logaddexp" or "logaddexp2" &&
                     libm.TryGetValue(c.Id, out string expectedBytes))
                     c.Expected.Buffer = expectedBytes;
                 if (ctan != null && c.Op == "tan" && c.Operands[0].Dtype == "complex128")
                     c.Expected.Buffer = ctan[c.Id];
+                if (numericProtocols is not null && numericProtocols.TryGetValue(c.Id, out NumericProtocolExpected expected))
+                {
+                    c.Error = expected.Error;
+                    c.Expected.Value = expected.Value;
+                    c.Expects_Throw = expected.Error is not null;
+                }
                 ReplayOne(c, failures, documented);
             }
+            if (include is not null)
+                Assert.IsTrue(selected >= minimumSelected, $"Corpus '{file}' selected {selected} cases, expected at least {minimumSelected}.");
 
             // Never silent: surface documented (intended) divergences even when the test passes.
             if (documented.Count > 0)

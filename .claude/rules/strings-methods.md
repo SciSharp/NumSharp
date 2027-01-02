@@ -73,6 +73,13 @@ chararray members: `char-chararray.md`.
 - Gates: oracle `strprop` / `tprop`, zero excuses; `StringPredicatesTests` (the table pin, elements and UTF-8 forms
   against the code-point loop over every width, `FencedMemory`, IL against managed kernels).
 
+The same nine predicates and `str_len` expose `at` and `resolve_dtypes` through `np.ufunc.strings`. An indexed visit reads
+the element, computes the bool or length and casts it back into that cell. Repeated indices therefore see the last
+stored text, including truncation for `S` and `U`. `StringDType` writes through the target's allocator while it is
+locked. Indexed writes require writable storage. The ordinary dtype resolver preserves a `StringDType` operand's NA
+descriptor, and the `numpy.char` aliases use the same facade where NumPy exports the identical ufunc. Gates: `strat`
+and `text_ufunc_resolution`.
+
 ## Case maps
 
 - `upper`, `lower`, `swapcase`, `capitalize`, `title` are NumPy's `_vec_string(a, a.dtype, name)`: a fresh C-ordered result

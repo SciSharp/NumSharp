@@ -35,7 +35,7 @@ namespace NumSharp.Backends
         ///     NumPy's order: the writeability first (a bad value into a read-only array reports the read-only error), the pack
         ///     second (before any element is written), the assignment last.
         /// </remarks>
-        internal static void FillWithScalar(NDArray self, object value)
+        internal static unsafe void FillWithScalar(NDArray self, object value)
         {
             // NumPy (convert.c :: PyArray_FillWithScalar): writeability is checked FIRST, through the same
             // guard every other write path uses.
@@ -55,6 +55,23 @@ namespace NumSharp.Backends
                 FillText(self, value);
                 return;
             }
+            if (self.dtype.Meta is VoidDTypeMeta)
+            {
+                using NDArray item = new(self.dtype, Shape.NewScalar(), fillZeros: true);
+                if (value is NDArray input)
+                {
+                    if (input.ndim != 0)
+                        throw new ValueError("setting an array element with a sequence.");
+                    if (NDRecordMask.IncompatibleField(input.dtype, self.dtype) is { } incompatible)
+                        throw new TypeError($"Cannot cast array data from {input.dtype.ToString(true)} to {incompatible.ToString(true)}.");
+                    RecordFieldTransfer.CopyRecordFields(item, self.dtype, 0, input, input.dtype, 0,
+                        matchNames: false, zeroMissing: false);
+                }
+                else
+                    self.dtype.Meta.setitem(self.dtype, value, item.Storage.Address, item.Storage.InternalArray);
+                RecordFieldTransfer.AssignRecordSelection(self, item);
+                return;
+            }
 
             // Coerce the scalar to this array's dtype with NumPy scalar-coercion. This may raise
             // (OverflowException / ValueError) and — matching NumPy's PyArray_Pack — runs regardless of
@@ -63,6 +80,13 @@ namespace NumSharp.Backends
 
             if (self.size == 0)
                 return;
+
+            if (self.Storage.UsesByteStrides)
+            {
+                using NDArray item = NDArray.Scalar(scalar);
+                NDIter.Copy(self, item);
+                return;
+            }
 
             // A C- or F-contiguous (non-broadcast) array occupies exactly [offset, offset+size) contiguous
             // slots, so — order-independent for a constant — the whole window can be splatted with the
@@ -125,7 +149,7 @@ namespace NumSharp.Backends
         private static unsafe void FillTextFrom(NDArray self, UnmanagedStorage value)
         {
             var shape = self.Shape;
-            if (!(shape.IsContiguous || shape.IsFContiguous) || shape.IsBroadcasted)
+            if (self.Storage.UsesByteStrides || !(shape.IsContiguous || shape.IsFContiguous) || shape.IsBroadcasted)
             {
                 NDIter.Copy(self.Storage, value);
                 return;

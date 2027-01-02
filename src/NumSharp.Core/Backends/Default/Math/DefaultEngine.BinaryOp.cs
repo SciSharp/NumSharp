@@ -119,15 +119,19 @@ namespace NumSharp.Backends
             var rhsType = rhs.GetTypeCode;
 
             // Determine result type using NumPy type promotion rules
-            var resultType = np._FindCommonType(lhs, rhs);
+            NPTypeCode resultType = np._FindCommonType(lhs, rhs);
+            if (op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide
+                && ((lhsType is NPTypeCode.Half or NPTypeCode.Single && rhsType == NPTypeCode.Complex && rhs.WasPythonLiteral && !lhs.WasPythonLiteral)
+                    || (rhsType is NPTypeCode.Half or NPTypeCode.Single && lhsType == NPTypeCode.Complex && lhs.WasPythonLiteral && !rhs.WasPythonLiteral)))
+            {
+                resultType = NPTypeCode.Complex64;
+            }
 
             // NumPy: true division (/) always returns float64 for integer types
             // This matches Python 3 / NumPy 2.x semantics where / is "true division"
             // Group 3 = float (Single, Double), Group 4 = Decimal
-            if (op == BinaryOp.Divide && resultType.GetGroup() < 3)
-            {
-                resultType = NPTypeCode.Double;
-            }
+            if (op == BinaryOp.Divide)
+                resultType = PromoteTrueDivisionLoop(resultType);
 
             // NumPy Power promotion (NEP50) is exactly result_type(base, exp) — which
             // _FindCommonType already computes, including the int-base/float-exp cases:
@@ -222,9 +226,35 @@ namespace NumSharp.Backends
                 return @out is null ? result.PyArray_Return() : result;
             }
 
-            var resolved = ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
-            return @out is null ? resolved.PyArray_Return() : resolved;
+            FloatingPointErrors.State errorState = op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or
+                BinaryOp.Divide or BinaryOp.FloorDivide or BinaryOp.Mod or BinaryOp.Power
+                ? FloatingPointErrors.Active : null;
+            FloatingPointStatus status = errorState is null ? FloatingPointStatus.None
+                : FloatingPointErrors.Scan(lhs, rhs, where, @out, resultType, errorState.Needed, binary: op);
+            using NDArray pending = ErrorWritebackBuffer(status, lhs, rhs, where, @out);
+            if (pending is not null)
+            {
+                // NumPy reports floating-point status before a COPY_IF_OVERLAP temporary
+                // is written back. Direct outputs keep their writes even when it raises.
+                ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, pending, where);
+                errorState.Report(UfuncName(op), status);
+                UnmanagedStorage.Copyto(@out, pending, NPY_CASTING.NPY_NO_CASTING, where);
+                return @out;
+            }
+            NDArray resolved = ExecuteBinaryOpResolved(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
+            NDArray answer = @out is null ? resolved.PyArray_Return() : resolved;
+            return status == FloatingPointStatus.None ? answer : FloatingPointErrors.ReportResult(errorState, UfuncName(op), status, answer, @out);
         }
+
+        [NDScopedCovered]
+        private static NDArray ErrorWritebackBuffer(FloatingPointStatus status, NDArray lhs, NDArray rhs, NDArray where, NDArray output)
+            => status != FloatingPointStatus.None && output is not null &&
+               (NeedsErrorWriteback(lhs, output) || NeedsErrorWriteback(rhs, output) || NeedsErrorWriteback(where, output))
+                ? output.copy('K') : null;
+
+        private static bool NeedsErrorWriteback(NDArray operand, NDArray output)
+            => operand is not null && !NDMemOverlap.IsElementwiseAlias(operand, output) &&
+               NDMemOverlap.SolveMayShareMemory(operand, output, maxWork: 1) != MemOverlap.No;
 
         /// <summary>
         /// The dispatch half of <see cref="ExecuteBinaryOp"/>: everything after the loop dtype is resolved and the early
@@ -253,6 +283,16 @@ namespace NumSharp.Backends
                                                        NPTypeCode rhsType, NPTypeCode resultType, NDArray @out, NDArray where,
                                                        bool kOrderResolved = false)
         {
+            if ((lhsType == NPTypeCode.Complex64 || rhsType == NPTypeCode.Complex64 || resultType == NPTypeCode.Complex64)
+                && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide or BinaryOp.Power
+                    or BinaryOp.Maximum or BinaryOp.Minimum or BinaryOp.FMax or BinaryOp.FMin)
+            {
+                return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where, hasComplex64: true);
+            }
+
+            if (lhs.Storage.UsesByteStrides || rhs.Storage.UsesByteStrides
+                || @out?.Storage.UsesByteStrides == true || where?.Storage.UsesByteStrides == true)
+                return ExecuteBinaryUfuncInto(lhs, rhs, op, lhsType, rhsType, resultType, @out, where);
 
             // ufunc out=/where= path (Wave 2.1): the loop dtype above is final
             // (NumPy resolves the loop from the INPUTS; out only constrains the

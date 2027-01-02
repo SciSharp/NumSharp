@@ -647,6 +647,8 @@ namespace NumSharp.Tests.Strings
         /// </summary>
         [TestMethod] public void StringDTypePredicates() => Run("tprop");
 
+        [TestMethod] public void IndexedTextMethods() => Run("strat");
+
         /// <summary>
         ///     Section strcase (strings phase 2, P2.6): numpy.strings' case maps over S / U text — upper, lower, swapcase,
         ///     capitalize and title (NumPy's _vec_string: a fresh C-ordered array of the operand's dtype, each element the
@@ -816,6 +818,7 @@ namespace NumSharp.Tests.Strings
         ///     never released, or a temporary kept reachable fails here.
         /// </summary>
         [TestMethod]
+        [DoNotParallelize] // The allocator count includes all tests in this process.
         public void StringDType_NoAllocatorOutlivesTheReplay()
         {
             GcQuiescence.CollectFull();
@@ -860,7 +863,7 @@ namespace NumSharp.Tests.Strings
                 "storenone", "tma", "tio", "strsort", "strchar", "strsearch", "strchararray", "strcharops", "strcharfn", "strcharobj",
                 "strcharmeth", "strcharlist", "strsets", "tcomp", "tarith",
                 "treduce", "tsort", "qfamily", "qprec", "qprologue", "strfn", "tfn", "strprop", "tprop", "strcase", "tcase", "strtrans",
-                "ttrans", "strmod", "tmod", "strcodec", "tcodec", "strout", "strpad", "tsurface", "evaltext",
+                "ttrans", "strmod", "tmod", "strcodec", "tcodec", "strout", "strpad", "tsurface", "evaltext", "strat",
             };
             var bySection = Cases.GroupBy(c => c.Id.Split('/')[0]).ToDictionary(g => g.Key, g => g.Count());
             foreach (var s in sections)

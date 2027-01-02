@@ -1,19 +1,18 @@
 {
   "schema_version": 1,
-  "aliases": {
-  },
+  "aliases": {},
   "support": {
     "numpy.ndarray.data": {
-      "status": "partial",
-      "notes": "Returns np.MemoryView, NumSharp's analog of the memoryview (tobytes, hex, shape, strides, format, readonly and the contiguity flags are gated by surface.jsonl); the Python buffer protocol itself (cast, release, slicing) has no C# counterpart."
+      "status": "declared",
+      "notes": "Returns a disposable zero-copy np.MemoryView with its own storage lease and captured layout. Direct NumPy replay covers flags, metadata, release, first-axis slices, native casts, read-only aliases, list conversion and iteration. CPython's memoryview object comparison and hashing protocols are outside this adapter."
     },
     "numpy.complex64": {
       "status": "partial",
-      "notes": "A scalar class (NDScalarType, also np.csingle): the hierarchy, np.issubdtype / np.isdtype / np.finfo / isinstance / issubclass work, but NumSharp has no complex64 storage dtype, so np.dtype(np.complex64) raises NotSupportedException."
+      "notes": "An eight-byte storage dtype with a scalar class, dtype promotion, casts, float32 component views and NPY round trips. Native loops include addition, subtraction, multiplication, division and FFT. Other loops are being ported."
     },
     "numpy.csingle": {
       "status": "partial",
-      "notes": "NumPy's other name for numpy.complex64, the same NDScalarType: the type tests work, but NumSharp has no complex64 storage dtype, so np.dtype(np.csingle) raises NotSupportedException."
+      "notes": "The scalar class alias for numpy.complex64, with the same storage, cast and arithmetic support."
     },
     "numpy.object_": {
       "status": "partial",
@@ -21,7 +20,19 @@
     },
     "numpy.void": {
       "status": "partial",
-      "notes": "A scalar class (NDScalarType): the hierarchy and the type tests work, but NumSharp has no void or structured dtype, so np.dtype(np.void) raises NotSupportedException."
+      "notes": "Converts the NumPy void scalar class to the V0 descriptor. Sized void and structured record layouts have native storage. The Python void scalar method surface is partial."
+    },
+    "numpy.errstate": {
+      "status": "partial",
+      "notes": "The C# factory eagerly returns an IDisposable scope. NDErrState provides the lazy enter and exit protocols and reusable synchronous delegate wrappers. Floating-point status coverage is shared with numpy.seterr."
+    },
+    "numpy.seterr": {
+      "status": "partial",
+      "notes": "Sets the arithmetic error modes for 16 real ufuncs in the current execution context. Dtype transfer flags and other loops are pending."
+    },
+    "numpy.genfromtxt": {
+      "status": "partial",
+      "notes": "Reads homogeneous and structured results with named columns, heterogeneous inference, missing values, fills, column converters and masks. Structured fields require a supported fixed-width dtype."
     }
   },
   "stray_allowlist": {}

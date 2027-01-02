@@ -1181,8 +1181,7 @@ def cs_signature(name, ov):
 
 
 def resolve_module(key):
-    """Find NumPy's module or class for a dump key by attribute access (``np.emath`` is an attribute, not an
-    importable module; ``np.polynomial`` loads lazily).
+    """Find NumPy's module or class for a dump key, including public submodules that require an explicit import.
 
     Args:
         key: ``np``, ``ndarray`` or a dotted ``np.``-path.
@@ -1191,14 +1190,15 @@ def resolve_module(key):
         The module or class.
 
     Raises:
-        AttributeError: NumPy has no such attribute (the dump names a module the imported NumPy lacks).
+        ModuleNotFoundError: The dump names a module or class the imported NumPy lacks.
     """
     if key == "ndarray":
         return np.ndarray
-    target = np
-    for part in key.split(".")[1:]:
-        target = getattr(target, part)
-    return target
+    path = key.removeprefix("np.") if key != "np" else ""
+    target = resolve_numpy_path(path)
+    if target is not None:
+        return target
+    return importlib.import_module(f"numpy.{path}")
 
 
 def numpy_public_names(target):
@@ -1305,8 +1305,9 @@ NUMPY_PUBLIC_MODULES = (
     ("polynomial.legendre", "np.polynomial.legendre"), ("polynomial.hermite", "np.polynomial.hermite"),
     ("polynomial.hermite_e", "np.polynomial.hermite_e"), ("polynomial.laguerre", "np.polynomial.laguerre"),
     ("ma", "np.ma"), ("char", "np.char"), ("strings", "np.strings"), ("dtypes", "np.dtypes"), ("typing", "np.typing"),
-    ("lib.stride_tricks", "np.lib.stride_tricks"), ("lib.array_utils", "np.lib.array_utils"), ("rec", None), ("lib.recfunctions", None),
-    ("exceptions", None), ("ma.mrecords", None), ("ctypeslib", None), ("lib.format", "np.lib.format"), ("lib.introspect", None),
+    ("lib.stride_tricks", "np.lib.stride_tricks"), ("lib.array_utils", "np.lib.array_utils"), ("rec", None),
+    ("lib.recfunctions", "np.lib.recfunctions"), ("exceptions", None), ("ma.mrecords", None),
+    ("ctypeslib", "np.ctypeslib"), ("lib.format", "np.lib.format"), ("lib.introspect", None),
     ("lib", None), ("lib.mixins", None), ("version", None), ("f2py", None), ("testing", None),
     ("testing.overrides", None),
 )
@@ -1507,7 +1508,11 @@ def analyze_group(group, stub_index, rows, marked):
             kind, is_ufunc, source = ("class" if obj is not None else "absent"), False, "sig"
             sig_text = f"{label}({format_params(params)})" if params is not None else ""
         else:
-            obj = getattr(target, name, None)
+            if inspect.ismodule(target) and name.startswith("__"):
+                # Inherited Python module machinery does not implement a NumPy module API.
+                obj = vars(target).get(name)
+            else:
+                obj = getattr(target, name, None)
             kind, params, sig_text, is_ufunc = numpy_signature(key, name, obj, target)
             raw = inspect.getattr_static(target, name, None) if inspect.isclass(target) else None
             source = "doc" if type(raw).__name__ in C_METHOD_DESCRIPTORS else "sig"

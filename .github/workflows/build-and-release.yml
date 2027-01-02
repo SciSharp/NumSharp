@@ -534,6 +534,16 @@ jobs:
         PYEOF
         done
 
+    # The byte-exact corpora pin the Windows x64 wheel and Haswell kernels.
+    # Use the OpenBLAS in the same NumPy parity environment on CI and developer machines.
+    - name: "OpenBLAS: Test pinned native Oracle (net8.0 and net10.0)"
+      if: ${{ !cancelled() && matrix.os == 'windows-latest' && steps.pyenv_parity.outcome == 'success' }}
+      timeout-minutes: 15
+      shell: bash
+      env:
+        PARITY_PYTHON: ${{ steps.pyenv_parity.outputs.python }}
+      run: '"$PARITY_PYTHON" test/oracle/run_openblas_oracle.py'
+
     # The bundled OpenBLAS binaries are gitignored, so a clean checkout has none. This suite runs
     # with OpenBLAS as its DEFAULT backend (PythonSession.Start calls OpenBlasEngine.TryEnable), and
     # the Backend_IsOpenBlas* tests hard-assert OpenBlasEngine.Enabled. Stage the pinned per-RID

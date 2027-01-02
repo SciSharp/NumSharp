@@ -10,6 +10,21 @@ paths:
 
 # Float math: sliding dot products, NumPy's float kernels, complex NaN signs
 
+## Floating-point error modes
+
+`np.errstate(...)` installs modes and an optional handler in the current .NET execution context. Use a `using` statement
+to restore the previous modes, handler and ufunc buffer size. Construct `NDErrState` for a lazy, single-entry context
+or to wrap a synchronous delegate with a fresh scope per invocation. `geterr` and `seterr` read and set the modes,
+and `geterrcall` and `seterrcall` address the handler. `warn` reports through .NET Trace, `print` uses standard error,
+and `log` writes to a `TextWriter`. `call` receives the error kind and NumPy's combined status bits.
+
+The real `add`, `subtract`, `multiply`, `divide`, `sqrt`, `exp`, `log`, `log2`, `log10`, `log1p`, `arcsin`,
+`arccos`, `arccosh`, `arctanh`, `reciprocal` and `square` loops observe an explicitly configured state.
+They inspect the loop operands under the broadcast `where` mask and report after output is stored. The scan distinguishes
+exact subnormal products and quotients from underflow. Input and output dtype transfers do not contribute status yet.
+The existing kernel path remains uninstrumented until a caller configures the state. `numpy.ma` suppresses divide and
+invalid status during its wrapper calls.
+
 ## `np.correlate` / `np.convolve`
 
 NumPy's `_pyarray_correlate` + `small_correlate` (`Backends/Default/Math/Sliding/SlidingDot.cs`).

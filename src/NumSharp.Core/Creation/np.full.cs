@@ -49,6 +49,6 @@ namespace NumSharp
         ///     the dtype: <c>np.full(shape, value, np.int32)</c>). The device moved from the fourth position to the fifth.</para>
         /// </remarks>
         public static NDArray full(Shape shape, object fill_value, DType dtype = null, char order = 'C', string device = null)
-            => NDArray.full(CreationLayout(shape, order, device), fill_value, dtype);
+            => NDArray.full(CreationLayout(shape, order, device, ref dtype), fill_value, dtype);
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using System.Numerics;
 
 namespace NumSharp.Tests.Fourier
@@ -12,6 +13,32 @@ namespace NumSharp.Tests.Fourier
     [TestClass]
     public class NpConjugateTest : TestClass
     {
+        [TestMethod]
+        public void Conjugate_Complex64_MaskedWideOutAndExactSignBits()
+        {
+            float withPayload = BitConverter.Int32BitsToSingle(0x7FC00123);
+            using NDArray source = np.array(new[] { new Complex64(-0f, withPayload), new Complex64(3, -4), new Complex64(6, 0f) });
+            using NDArray input = source["::-1"];
+            using NDArray result = np.conjugate(input);
+            Assert.AreSame(DType.Complex64, result.dtype);
+            Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(result.GetAtIndex<Complex64>(0).Imaginary));
+            Assert.AreEqual(unchecked((int)0xFFC00123), BitConverter.SingleToInt32Bits(result.GetAtIndex<Complex64>(2).Imaginary));
+            Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(result.GetAtIndex<Complex64>(2).Real));
+
+            using NDArray wide = np.full(3, new Complex(11, 12));
+            using NDArray mask = np.array(new[] { false, true, false });
+            Assert.AreSame(wide, np.conjugate(input, @out: wide, where: mask));
+            CollectionAssert.AreEqual(new[] { new Complex(11, 12), new Complex(3, 4), new Complex(11, 12) },
+                wide.ToArray<Complex>());
+        }
+
+        [TestMethod]
+        public void Conjugate_InPlaceComplex128WithComplex64LoopRoundsBothLanes()
+        {
+            using NDArray a = np.array(new[] { new Complex(.1, -.2), new Complex(-.3, .4) });
+            Assert.AreSame(a, np.conjugate(a, @out: a, dtype: DType.Complex64));
+            CollectionAssert.AreEqual(new[] { new Complex(.1f, .2f), new Complex(-.3f, -.4f) }, a.ToArray<Complex>());
+        }
         // =====================================================================================
         // Complex — imaginary-sign flip (incl. signed zero)
         // =====================================================================================

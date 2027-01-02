@@ -71,6 +71,8 @@ namespace NumSharp.Backends
             // With out= and no dtype= the loop is promote_types(out, arr), without NEP 50's widening (AccumulateLoop).
             // The loop also decides which NumPy statement refuses an out of the wrong shape (parity QA-31).
             DType loop = AccumulateLoop(arr, dtype, @out);
+            if (TryWriteComplex64Scan<Complex64AddScan>(arr, axis_, loop, @out))
+                return @out;
             return WriteScanToOut(CumSumCore(arr, axis_, loop), @out, arr, axis_, loop);
         }
 
@@ -102,6 +104,11 @@ namespace NumSharp.Backends
             // imaginary part wrong.
             if (typeCode == NPTypeCode.Boolean)
                 return LogicalAccumulate(arr, axis_, logicalAnd: false);
+            if (arr.typecode == NPTypeCode.Complex64 && typeCode is not (null or NPTypeCode.Complex64))
+            {
+                using NDArray cast = CastInUfuncLayout(arr, typeCode.Value);
+                return CumSumCore(cast, axis_, dtype);
+            }
             // NumPy: cumsum on boolean arrays treats True as 1 and False as 0, returning int64
             // Convert boolean input to int64 to match NumPy behavior
             if (arr.GetTypeCode == NPTypeCode.Boolean)
@@ -145,6 +152,9 @@ namespace NumSharp.Backends
                     single.Storage.Reshape(Shape.Vector(1));   // 0-d -> (1,)
                 return single;
             }
+
+            if (retTypeCode == NPTypeCode.Complex64)
+                return ScanComplex64<Complex64AddScan>(arr, axis_ is null ? null : axis);
 
             if (axis_ == null)
             {
@@ -231,7 +241,7 @@ namespace NumSharp.Backends
         ///     1-D accumulation has one layout, so it is C; ranks past 64 sort only their longer axes
         ///     (<see cref="TryKOrderPlan"/>), so a deep input stays linear.</remarks>
         private static Shape AccumulateOutputLayout(in Shape input)
-            => TryKOrderPlan(input.dimensions, new[] { input }, out var layout, out _)
+            => TryKOrderPlan(input.dimensions, [input], out Shape layout, out _)
                 ? layout
                 : new Shape(input.dimensions, copy: false);
 

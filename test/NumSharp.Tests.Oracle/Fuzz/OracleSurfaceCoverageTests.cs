@@ -74,6 +74,7 @@ namespace NumSharp.Tests.Fuzz
             "vectorize",
             "finfo", "flat",
             "iinfo", "load", "load_npy", "load_npz",
+            "memmap", // file modes, mapping lifetime and contents are gated by IO/MemmapTests.cs
             "nditer_chunks", "save", "savez",
             "savez_compressed",
             // isposinf/isneginf/nan_to_num: gated by the dedicated byte-exact suites
@@ -247,11 +248,34 @@ namespace NumSharp.Tests.Fuzz
         /// <returns>A new op-key set, ordinal-compared (callers may mutate it).</returns>
         private static HashSet<string> CorpusOps()
         {
-            var ops = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var file in CorpusSurvey.Files)
-                foreach (var c in file.Cases)
+            HashSet<string> ops = new(StringComparer.Ordinal);
+            foreach (SurveyFile file in CorpusSurvey.Files)
+                foreach (SurveyCase c in file.Cases)
+                {
                     if (!string.IsNullOrEmpty(c.Op))
                         ops.Add(c.Op);
+                    string key = c.Op switch
+                    {
+                        "array_operator" => "member=\"",
+                        "random_protocol" => "api=\"",
+                        "mrecords" or "masked_records" or "array_protocol" or "array_metadata" or "array_mutation"
+                            or "array_exchange" or "record_metadata" or "ufunc_object" or "existing_array_protocol" or "array_dispatch"
+                            or "buffer_export" or "ndarray_pickle" or "pickle_wire" => "api=\"",
+                        _ => null,
+                    };
+                    if (key is null)
+                        continue;
+
+                    string parameters = c.ParamSignature;
+                    int start = parameters.IndexOf(key, StringComparison.Ordinal);
+                    if (start >= 0)
+                    {
+                        start += key.Length;
+                        int end = parameters.IndexOf('"', start);
+                        if (end > start)
+                            ops.Add(parameters[start..end]);
+                    }
+                }
             return ops;
         }
 
@@ -282,7 +306,7 @@ namespace NumSharp.Tests.Fuzz
             foreach (var file in CorpusSurvey.Files)
                 foreach (var c in file.Cases)
                 {
-                    if (c.Op != "random_api" || string.IsNullOrEmpty(c.ParamSignature))
+                    if (c.Op is not ("random_api" or "random_protocol") || string.IsNullOrEmpty(c.ParamSignature))
                         continue;
                     string p = c.ParamSignature;
                     // The key must start a pair: at the very beginning, or right after the '|' separator — never inside
@@ -349,9 +373,8 @@ namespace NumSharp.Tests.Fuzz
             // (tofile's raw and text bytes, tolist's Python repr, setfield's window writes and refusals, to_device's
             // identity and refusals).
             // Python protocol: indexing rides the advanced-indexing oracle (#2); iteration order
-            // rides the iter tier (nditer/flatiter semantics); containment/hash are container
-            // tests (NDArray.Container).
-            "__getitem__", "__setitem__", "__iter__", "__contains__", "__hash__",
+            // rides the index tier; hashing is a container test (NDArray.Container).
+            "__getitem__", "__setitem__", "__hash__",
         };
 
         // NumSharp-only members with no NumPy 2.4.2 counterpart at all (itemset was REMOVED in
@@ -594,20 +617,21 @@ namespace NumSharp.Tests.Fuzz
 
         // ================= np.dtypes (coverage plan §A2) =======================================
 
-        // The 31 DType-class accessor properties, all gated by the DTypes suites
+        // DType-class accessor properties, all gated by the DTypes suites
         // (test/NumSharp.Tests/DTypes/*) and the dtype_text tier's np.dtype(string) coverage —
         // they return the registry's class singletons, not array values, so the operand corpus
         // has nothing to bit-compare. A NEW property must be added here (with its gate) or fail.
         // BytesDType / StrDType (the fixed-width string classes) are gated by NpDtypesModuleTests and
         // the string oracle's dtype section (Strings/corpus/strings_dtype.jsonl: descriptors, promotion, casts).
+        // VoidDType is covered by StructuredDTypeTests and the dtype oracle.
         private static readonly HashSet<string> DtypesKnownProperties = new()
         {
-            "BoolDType", "ByteDType", "BytesDType", "CLongDoubleDType", "CharDType", "Complex128DType",
+            "BoolDType", "ByteDType", "BytesDType", "CLongDoubleDType", "CharDType", "Complex64DType", "Complex128DType",
             "DateTime64DType", "DecimalDType", "Float16DType", "Float32DType", "Float64DType",
             "Int16DType", "Int32DType", "Int64DType", "Int8DType", "IntDType", "LongDType",
             "LongDoubleDType", "LongLongDType", "ShortDType", "StrDType", "TimeDelta64DType", "UByteDType",
             "UInt16DType", "UInt32DType", "UInt64DType", "UInt8DType", "UIntDType", "ULongDType",
-            "ULongLongDType", "UShortDType",
+            "ULongLongDType", "UShortDType", "VoidDType",
         };
 
         [TestMethod]

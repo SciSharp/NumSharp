@@ -63,7 +63,7 @@ OBJECT_SURFACES = (
     # they are skipped here as already seen); this surface adds the Python protocols ndarray defines
     # (__add__, __getitem__, __array__, ...), credited against NDArray like any object member.
     ObjectSurface("ndarray", "Array protocols", "NumSharp.NDArray"),
-    ObjectSurface("ufunc", "Universal function objects", disposition="subsystem",
+    ObjectSurface("ufunc", "Universal function objects", "NumSharp.NDUFunc",
                   protocols=("__call__", "__name__", "__doc__")),
     ObjectSurface("random.Generator", "Random generators", "NumSharp.Generator"),
     ObjectSurface("random.RandomState", "Legacy random state", "NumSharp.NumPyRandom"),
@@ -98,32 +98,33 @@ OBJECT_SURFACES = (
     # so every member it credits is its own masked-array code, never an inherited ndarray member.
     ObjectSurface("ma.MaskedArray", "Masked arrays", "NumSharp.NDMaskedArray"),
     ObjectSurface("matrix", "Matrix objects", "NumSharp.NDMatrix"),
-    ObjectSurface("recarray", "Record arrays", disposition="subsystem"),
-    ObjectSurface("record", "Record arrays", disposition="subsystem"),
+    ObjectSurface("recarray", "Record arrays", "NumSharp.NDRecArray"),
+    ObjectSurface("record", "Record arrays", "NumSharp.NDRecord"),
     # numpy.char's chararray is NumSharp's NDCharArray (an NDArray subclass, like NDMatrix): its members, the
     # inherited ones included, are credited against it. Before generator 1.16.0 the surface had no owner, so all of
     # chararray read "missing" while NDCharArray implemented it (and the API diff gap map compared it).
     ObjectSurface("char.chararray", "String array objects", "NumSharp.NDCharArray"),
-    ObjectSurface("memmap", "Memory-mapped arrays", disposition="subsystem"),
+    ObjectSurface("memmap", "Memory-mapped arrays", "NumSharp.NDMemmap"),
     ObjectSurface("lib.npyio.DataSource", "Data sources"),
     ObjectSurface("lib.npyio.NpzFile", "Archive objects", "NumSharp.IO.NpzFile"),
-    ObjectSurface("__array_namespace_info__", "Array API introspection"),
+    ObjectSurface("__array_namespace_info__", "Array API introspection", "NumSharp.np+__array_namespace_info__"),
     ObjectSurface("testing.suppress_warnings", "Test support", disposition="tooling"),
     # np.vectorize returns NumSharp.Vectorized: the object NumPy's vectorize instances correspond to.
     ObjectSurface("vectorize", "Function wrappers", "NumSharp.Vectorized",
                   protocols=("__call__",)),
-    ObjectSurface("lib.NumpyVersion", "Runtime & diagnostics", disposition="tooling"),
+    ObjectSurface("lib.NumpyVersion", "Runtime & diagnostics", "NumSharp.np+lib+NumpyVersion",
+                  disposition="tooling"),
     # Public classes whose members NumPy documents (or whose module NumPy lists as public) but which
     # had no object surface before generator 1.13.0, found by auditing the catalog against NumPy's
-    # documentation index and public-module list. NumSharp implements none of them yet.
-    ObjectSurface("busdaycalendar", "Date & time", disposition="subsystem"),
-    ObjectSurface("ma.mrecords.MaskedRecords", "Masked record arrays", disposition="subsystem"),
+    # documentation index and public-module list.
+    ObjectSurface("busdaycalendar", "Date & time", "NumSharp.NDBusinessDayCalendar"),
+    ObjectSurface("ma.mrecords.MaskedRecords", "Masked record arrays", "NumSharp.NDMaskedRecords"),
     ObjectSurface("lib.Arrayterator", "Array iterators", disposition="tooling"),
     ObjectSurface("lib.user_array.container", "Array subclass helpers", disposition="tooling"),
     ObjectSurface("testing.clear_and_catch_warnings", "Test support", disposition="tooling"),
     # numpy.rec.format_parser's one public attribute, dtype, exists only on an instance (it is set in
     # __init__), so the class needs a sample like finfo does; a scan of the class object misses it.
-    ObjectSurface("rec.format_parser", "Record arrays", disposition="subsystem"),
+    ObjectSurface("rec.format_parser", "Record arrays", "NumSharp.np+rec+format_parser"),
 )
 
 OBJECT_SURFACE_PATHS = tuple("numpy." + surface.path for surface in OBJECT_SURFACES)
@@ -134,6 +135,14 @@ OBJECT_SURFACE_PATHS = tuple("numpy." + surface.path for surface in OBJECT_SURFA
 # values(), items(), get(), close() - and match exactly.)
 MEMBER_ALIASES = {
     ("flatiter", "base"): "Base",
+    ("ma.MaskedArray", "get_fill_value"): "GetFillValue",
+    ("ma.MaskedArray", "get_real"): "GetReal",
+    ("ma.MaskedArray", "get_imag"): "GetImag",
+    ("ma.MaskedArray", "set_fill_value"): "SetFillValue",
+    ("ma.mrecords.MaskedRecords", "get_fill_value"): "GetFillValue",
+    ("ma.mrecords.MaskedRecords", "get_real"): "GetReal",
+    ("ma.mrecords.MaskedRecords", "get_imag"): "GetImag",
+    ("ma.mrecords.MaskedRecords", "set_fill_value"): "SetFillValue",
 }
 
 
@@ -361,20 +370,28 @@ _DELETE_REFUSED = ("NumPy fills the item-deletion slot only to refuse it: `del x
 _ORDERING_REFUSED = ("NumPy's comparison slot on this type supports only == and !=: every ordering "
                      "comparison returns NotImplemented, so Python raises TypeError (CPython derives all six "
                      "comparison methods from one C slot).")
+_RECORD_UNARY_REFUSED = ("The scalar slot in numpy/_core/src/multiarray/scalartypes.c.src calls PyArray_FromScalar "
+                         "and the corresponding unary ufunc. A record has VoidDType whether it is named or opaque. "
+                         "The ufunc has no VoidDType loop and the slot has no second operand or override fallback.")
+_TYPE_VARS_REFUSED = ("NumPy's numbertype_class_getitem always raises TypeError because this concrete "
+                      "scalar class has no remaining type variables (scalartypes.c.src).")
 
-#: Protocols that exist on a NumPy type only because CPython creates them from a C slot the type fills
-#: for a sibling operation, and that NumPy then refuses for every call. Keyed (owner, protocol): the
+#: Protocols NumPy refuses for every call. Some exist because CPython creates them from a C slot the type fills
+#: for a sibling operation. Keyed (owner, protocol): the
 #: owner is an object surface path, a canonical scalar type name or a class path. Their rows are kept
 #: (the protocol is public and can be called) and marked ``not_applicable``, as a ufunc method NumPy
 #: rejects is. test_object_surfaces calls every entry on a NumPy instance and asserts the refusal.
 REFUSED_PROTOCOLS: dict[tuple[str, str], str] = {
+    **{("record", name): _RECORD_UNARY_REFUSED for name in ("__pos__", "__neg__", "__invert__")},
     **{(owner, "__delitem__"): _DELETE_REFUSED for owner in (
         "ndarray", "matrix", "recarray", "char.chararray", "memmap", "ma.MaskedArray",
         "ma.mrecords.MaskedRecords", "record", "flatiter", "nditer", "ndarray.flags", "void")},
     **{(owner, name): _ORDERING_REFUSED for owner in ("ndarray.flags", "dtypes.StringDType")
        for name in ("__lt__", "__le__", "__gt__", "__ge__")},
+    **{(owner, "__class_getitem__"): _TYPE_VARS_REFUSED for owner in (
+        "byte", "ubyte", "short", "ushort", "intc", "uintc", "long", "ulong", "longlong", "ulonglong",
+        "half", "single", "double", "longdouble", "csingle", "cdouble", "clongdouble", "timedelta64")},
 }
-
 
 def protocol_refusal(owner: str, name: str) -> str | None:
     """Return why NumPy refuses every call of a protocol on an owner, or None when calls can succeed.
@@ -553,22 +570,25 @@ def protocol_credit(owner: str, name: str, clr_type: str, type_inventory: Mappin
     if name in OPERATOR_PROTOCOLS:
         op_name, position = OPERATOR_PROTOCOLS[name]
         candidates = operators.get(op_name, [])
+        operand_owner = "NumSharp.NDArray" if owner == "memmap" else clr_type
         overloads = [overload for overload in candidates
-                     if _owner_operand(overload["parameterTypes"], clr_type, position)]
+                     if _owner_operand(overload["parameterTypes"], operand_owner, position)]
         where = {"left": "left operand", "right": "right operand (the reflected form)",
                  "either": "an operand", "unary": "operand"}[position]
-        if not overloads and position == "right" and _converts_implicitly_to(operators, clr_type):
+        if not overloads and position == "right" and _converts_implicitly_to(operators, operand_owner):
             # `5 << a` compiles through operator <<(NDArray, NDArray): C# converts the left operand with the
             # owner's implicit conversion. Without such a conversion (poly1d) an owner-only overload does not
             # serve another left type, and C# would bind some other type's operator instead.
-            overloads = [overload for overload in candidates if overload["parameterTypes"] == [clr_type, clr_type]]
+            overloads = [overload for overload in candidates if overload["parameterTypes"] == [operand_owner, operand_owner]]
             where = "right operand, the left one converted implicitly to this type (the reflected form)"
         if overloads:
             symbol = _OPERATOR_SYMBOLS[op_name]
             return ProtocolCredit(
                 op_name, tuple(overload["signature"] for overload in overloads), None,
                 tuple(sorted({overload["declaringType"] for overload in overloads})), _operator_pattern(op_name),
-                f"C# spells this protocol with operator {symbol} ({op_name}), declared with this type as the {where}.")
+                (f"NumPy memmap returns an ordinary ndarray for these operations; the inherited C# operator {symbol} ({op_name}) computes it."
+                 if owner == "memmap" else
+                 f"C# spells this protocol with operator {symbol} ({op_name}), declared with this type as the {where}."))
     if name in CONVERSION_PROTOCOLS:
         targets = CONVERSION_PROTOCOLS[name]
         # A cast converts FROM the owner: the operand is the owner type, or the base type that declares the
@@ -605,12 +625,6 @@ def protocol_credit(owner: str, name: str, clr_type: str, type_inventory: Mappin
 # shape rule: resolve_dtypes resolves loop dtypes for every shape, and an unknown method
 # must not inherit rules nobody reviewed for it.
 _SHAPE_RULED_UFUNC_METHODS = frozenset({"reduce", "accumulate", "reduceat", "outer", "at"})
-
-# Shared tail of every protocol row's note: why NumSharp can never match the member today.
-_NO_UFUNC_OBJECT = ("NumSharp exposes NumPy's ufuncs as functions, not first-class ufunc objects, "
-                    "so no object member can match; related np.sum/cumsum/outer operations do not "
-                    "implement it. Catalogued outside the headline scope.")
-
 
 def ufunc_protocol_methods(np: Any) -> tuple[str, ...]:
     """Return the public methods of NumPy's ufunc type, read from the pinned NumPy.
@@ -652,6 +666,8 @@ def ufunc_method_rejection(ufunc: Any, method: str) -> str | None:
         return None
     if ufunc.signature is not None:
         return "NumPy rejects this method for generalized ufuncs with a core signature."
+    if ufunc.__name__ == "ldexp" and method in {"accumulate", "reduceat"}:
+        return "NumPy requires matching loop dtypes for this method; ldexp always uses a floating mantissa and an integer exponent."
     if method != "at" and ufunc.nin != 2:
         return "NumPy requires a binary ufunc for this method."
     if method != "outer" and ufunc.nout != 1:
@@ -696,8 +712,8 @@ def ufunc_protocol_rows(
       NumPy sets their ``reduce`` to None; ``ma.maximum``/``ma.minimum`` have reduce and outer;
       the domained and unary wrappers have none. Only methods that are callable get rows.
 
-    Every row is ``missing``: NumSharp exposes ufuncs as functions, so no NumSharp member can
-    implement an object member. Rows never enter the headline scope.
+    Rows start as ``missing``. The object inventory credits methods exposed by NumSharp's
+    ufunc facades. Rows never enter the headline scope.
 
     :param np: the imported, version-pinned ``numpy`` module.
     :param seen_ids: ids emitted so far; updated in place, and an id already present is skipped
@@ -782,7 +798,7 @@ def ufunc_protocol_rows(
                     # a refused Python protocol carries an applicability too, so that field alone no
                     # longer identifies these rows.
                     "ufunc_protocol": True,
-                    "notes": note + " " + _NO_UFUNC_OBJECT,
+                    "notes": note + " Catalogued outside the headline scope.",
                 })
     return rows
 
@@ -845,6 +861,7 @@ def _samples(np: Any) -> tuple[dict[str, Any], Any]:
         "ndenumerate": np.ndenumerate(np.array([0], dtype=np.int64)),
         "random.SeedSequence": np.random.SeedSequence(0),
         "lib.npyio.NpzFile": archive,
+        "memmap": np.empty(1, dtype=np.uint8).view(np.memmap),
         "vectorize": np.vectorize(lambda value: value),
         "lib.NumpyVersion": np.lib.NumpyVersion(np.__version__),
         # format_parser sets its public dtype attribute in __init__; any formats list builds it.
@@ -1012,7 +1029,7 @@ def object_surface_rows(
     of its own name, else by protocol_credit's C# spellings; a protocol NumPy refuses for
     every call is marked ``not_applicable`` (protocol_refusal) and never credited.
 
-    On a surface NumSharp has no type for (memmap, recarray, record, MaskedRecords), a member the class
+    On a surface NumSharp has no type for (recarray, record, MaskedRecords), a member the class
     inherits UNCHANGED from a class the catalog lists itself (numpy.ndarray, numpy.ma.MaskedArray, a scalar
     type) is marked ``inherited_repeat`` with that class's id: the row repeats an API whose own row already
     counts, so generate_coverage.is_api_row keeps it out of every percentage, and the missing class shows
@@ -1174,10 +1191,10 @@ def object_surface_rows(
                     callable(raw) or isinstance(raw, (staticmethod, classmethod))) else "property"
                 obj = getattr(host, name) if kind == "method" else raw
                 clr_name = MEMBER_ALIASES.get((spec.path, name), name)
-                member = members.get(clr_name)
+                refusal = protocol_refusal(spec.path, name)
+                member = None if refusal else members.get(clr_name)
                 if member and (member["kind"] == "method") != (kind == "method"):
                     member = None
-                refusal = protocol_refusal(spec.path, name)
                 # A protocol without a member of its own name may still be spelled in C#: an operator,
                 # a cast, the indexer, or a reviewed named member (protocol_credit). Only protocols are
                 # looked up this way; a named NumPy member needs a NumSharp member of the same name. A
@@ -1186,7 +1203,7 @@ def object_surface_rows(
                 if member is None and type_inventory is not None and is_protocol_name(name) and not refusal:
                     credit = protocol_credit(spec.path, name, spec.clr_type, type_inventory)
                 # A class NumSharp lacks repeats every member it inherits unchanged from a catalogued class
-                # (memmap's 150 ndarray members): the row is kept, marked, and left out of the percentages.
+                # (recarray's inherited ndarray members): the row is kept, marked, and left out of the percentages.
                 repeat_of = None
                 if spec.clr_type is None and inspect.isclass(cls):
                     definer = defining_class(cls, name)
@@ -1200,10 +1217,45 @@ def object_surface_rows(
         # independently searchable (add.reduce, maximum.accumulate, add.resolve_dtypes, ...).
         # A method exists even when the ufunc's arity/core signature makes calling it
         # invalid; the rows record that distinction instead of hiding the method.
-        rows.extend(ufunc_protocol_rows(
+        protocol_rows = ufunc_protocol_rows(
             np, seen_ids, (("", ""), *ufunc_namespaces),
             signature=signature, documentation_url=documentation_url,
-        ))
+        )
+        ufuncs: dict[str, Any] = {}
+        identity_methods: dict[tuple[Any, str], dict[str, Any]] = {}
+        for row in protocol_rows:
+            if row["applicability"] == "not_applicable":
+                continue
+            owner_id = row["object_type"]
+            if owner_id not in ufuncs:
+                _, ufuncs[owner_id] = resolve_api_id(np, owner_id)
+            owner, _, name = row["id"].removeprefix("numpy.").rpartition(".")
+            clr_type = "NumSharp.np+ufunc+" + owner.replace(".", "+")
+            members = object_types.get(clr_type, {}).get("methods", [])
+            member = next((method for method in members if method["name"] == name), None)
+            if member is None:
+                continue
+            paths = sources.locate(clr_type, member)
+            if not paths:
+                raise ValueError(f"Ufunc method {row['id']} matched {clr_type}.{name} without source evidence.")
+            row.update({"availability": "alias", "support": "declared", "status": "available",
+                        "numsharp_target": clr_type.replace("+", ".") + "." + name,
+                        "numsharp_signatures": member["signatures"], "numsharp_obsolete": member["obsolete"],
+                        "numsharp_source_paths": paths,
+                        "numsharp_source_urls": [source_base_url + path for path in paths]})
+            if isinstance(ufuncs[owner_id], np.ufunc):
+                identity_methods.setdefault((ufuncs[owner_id], name), row)
+        alias_fields = ("availability", "support", "status", "numsharp_target", "numsharp_signatures",
+                        "numsharp_obsolete", "numsharp_source_paths", "numsharp_source_urls")
+        for row in protocol_rows:
+            if row["applicability"] == "not_applicable" or row["numsharp_target"] is not None:
+                continue
+            ufunc = ufuncs[row["object_type"]]
+            canonical = identity_methods.get((ufunc, row["id"].rpartition(".")[2])) if isinstance(ufunc, np.ufunc) else None
+            if canonical is not None:
+                row.update({field: canonical[field] for field in alias_fields})
+                row["notes"] += f" This export names the same NumPy ufunc as {canonical['object_type']}."
+        rows.extend(protocol_rows)
     finally:
         archive.close()
     return rows
@@ -1333,12 +1385,13 @@ def scalar_type_rows(
             seen_ids.add(row_id)
             kind = member_kind(cls, name)
             refusal = protocol_refusal(canonical, name)
-            member = members.get(name)
+            unsupported_buffer = name == "__buffer__" and canonical in {"generic", "object_", "longdouble", "clongdouble"}
+            member = None if refusal or unsupported_buffer else members.get(name)
             if member and (member["kind"] == "method") != (kind == "method"):
                 member = None
             # ndarray's adapters and spelling rules apply: the scalar IS the 0-d NDArray those rules describe.
             credit = None
-            if member is None and ndarray is not None and is_protocol_name(name) and not refusal:
+            if member is None and ndarray is not None and is_protocol_name(name) and not refusal and not unsupported_buffer:
                 credit = protocol_credit("ndarray", name, SCALAR_CLR_TYPE, ndarray)
             matched = member is not None or credit is not None
             paths: list[str] = []
@@ -1356,6 +1409,13 @@ def scalar_type_rows(
                           "(NumPy's scalar repr and its no-op mutators, for example, differ from a 0-d array's).")
                 if credit is not None:
                     notes += " " + credit.note
+            elif unsupported_buffer:
+                if canonical == "generic":
+                    notes += " The custom scalar buffer slot is unavailable."
+                elif canonical == "object_":
+                    notes += " NumSharp has no object-pointer dtype to export."
+                else:
+                    notes += " Extended-precision scalar buffer export is deferred."
             else:
                 notes += " NDArray has no member of this name and no C# spelling of this protocol."
             if refusal:
@@ -1412,7 +1472,9 @@ def scalar_type_rows(
 #: DType properties, == / != DType's operators, hash and str / repr DType's adapters (REVIEWED_PROTOCOL_ADAPTERS).
 #: Without the entry the class-name match finds no NumSharp type named StringDType and credits nothing.
 CLASS_MEMBER_OWNERS: dict[str, str] = {
+    "numpy.errstate": "NumSharp.NDErrState",
     "numpy.dtypes.StringDType": "NumSharp.DType",
+    "numpy.ma.mvoid": "NumSharp.NDMVoid",
 }
 
 
@@ -1497,10 +1559,10 @@ def class_member_rows(
                 continue
             seen_ids.add(row_id)
             kind = member_kind(cls, name)
-            member = members.get(name)
+            refusal = protocol_refusal(owner, name)
+            member = None if refusal else members.get(name)
             if member and (member["kind"] == "method") != (kind == "method"):
                 member = None
-            refusal = protocol_refusal(owner, name)
             credit = None
             if member is None and type_inventory is not None and is_protocol_name(name) and not refusal:
                 credit = protocol_credit(owner, name, clr_type, type_inventory)

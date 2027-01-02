@@ -42,6 +42,6 @@ namespace NumSharp
         ///     write <c>order: 'F'</c>.</para>
         /// </remarks>
         public static NDArray ones(Shape shape, DType dtype = null, char order = 'C', string device = null)
-            => NDArray.ones(CreationLayout(shape, order, device), dtype);
+            => NDArray.ones(CreationLayout(shape, order, device, ref dtype), dtype);
     }
 }

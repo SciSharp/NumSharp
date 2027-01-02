@@ -217,7 +217,7 @@ namespace NumSharp.Tests.Backends.Iterators
                          ("numbers alone", NDExpr.Scan(NDExpr.Where((NDExpr)f8 > 1, prev + 1, 0), 0), np.int64, new double[] { 0, 1 }),
                          ("a cast in the body", NDExpr.Scan(NDExpr.Cast(prev + f8, np.int16), 0), np.int16, new double[] { 0, 2 }),
                          ("init is cast to it", NDExpr.Scan(prev + f4, np.array((sbyte)3)), np.float32, new double[] { 4, 6 }),
-                         ("complex numbers", NDExpr.Scan(prev * new Complex(0, 1) + f4, 0), np.complex128, null),
+                         ("complex numbers", NDExpr.Scan(prev * Complex.ImaginaryOne + f4, 0), DType.Complex64, null),
                          ("a cast of a number", NDExpr.Scan(NDExpr.Cast(prev, np.float64) + f4, 0), np.float64, new double[] { 1, 3 }),
                          ("a delegate's value", NDExpr.Scan(NDExpr.Call((double p) => p / 2, prev) + f4, 1), np.float64, new[] { 1.5, 2.75 }),
                          ("the magnitude of one", NDExpr.Scan(NDExpr.Abs(prev + f8), np.array(new Complex(0, 1))), null, null),
@@ -235,6 +235,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 scan.GetProgram(null).ResultType.Should().Be(y.typecode, "it was announced, {0}", what);
                 if (values is not null)
                     y.astype(np.float64).ToArray<double>().Should().Equal(values, what);
+                else if (type == DType.Complex64)
+                    y.ToArray<Complex64>().Should().Equal(new Complex64(1f, 0f), new Complex64(2f, 1f));
             }
         }
 

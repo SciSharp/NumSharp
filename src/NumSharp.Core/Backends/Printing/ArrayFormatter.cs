@@ -12,7 +12,7 @@ namespace NumSharp.Backends.Printing
     ///     (<c>_get_format_function</c>), and the <c>array2string</c> / <c>array_str</c> /
     ///     <c>array_repr</c> entry points.
     /// </summary>
-    internal static class ArrayFormatter
+    internal static partial class ArrayFormatter
     {
         private static readonly CultureInfo CI = CultureInfo.InvariantCulture;
 
@@ -44,6 +44,10 @@ namespace NumSharp.Backends.Printing
         [SubclassAware]
         public static string ArrayStr(NDArray a, PrintOptions opts)
         {
+            if (a.ndim == 0 && a.typecode == NPTypeCode.Void)
+                return RecordScalarStr(a, opts);
+            if (a.ndim == 0 && a.dtype.Meta is DatetimeDTypeMeta)
+                return RecordTemporalText(a.dtype, TemporalTicks(a.GetAtIndex(0)), member: true);
             // 0d arrays print like a scalar: floats are not truncated by precision and strings are
             // not quoted, so we return the scalar's str.
             if (a.ndim == 0)
@@ -75,7 +79,8 @@ namespace NumSharp.Backends.Printing
             if (shapeShown)
                 extras.Add("shape=" + ShapeTuple(a.Shape.dimensions));
             if (!DtypeIsImplied(a.dtype) || a.size == 0)
-                extras.Add("dtype=" + DtypeShortRepr(a));
+                extras.Add("dtype=" + (a is NDRecArray { dtype.RecordLayout: not null } records
+                    ? $"(numpy.record, {records.RecordDtypeText(opts)})" : DtypeShortRepr(a)));
 
             if (extras.Count == 0)
                 return prefix + lst + ")";
@@ -114,13 +119,14 @@ namespace NumSharp.Backends.Printing
 
             bool summarize = a.size > opts.threshold;
 
-            var reduced = CollectReducedValues(a, opts.edgeitems, summarize);
             // StringDType's scalar type is Python's str, not np.str_: NumPy's _get_format_function falls through to
             // 'numpystr', which prints repr() of each element object - the quoted text, or the NA object's repr (None,
             // nan, 'NA').
-            IElementFormatter formatFn = a.Storage.IsVString
-                ? new VStringReprFormat()
-                : BuildFormatFunction(reduced, a.typecode, a.ndim, opts);
+            IElementFormatter formatFn = a.typecode == NPTypeCode.Void
+                ? MakeRecordFormatter(a, opts, summarize, scalar: false)
+                : a.dtype.Meta is DatetimeDTypeMeta ? new TemporalPrintFormat(a.dtype, CollectReducedValues(a, opts.edgeitems, summarize), opts)
+                : a.Storage.IsVString ? new VStringReprFormat()
+                    : BuildFormatFunction(CollectReducedValues(a, opts.edgeitems, summarize), a.typecode, a.ndim, opts);
             // numpy.char.chararray: NumPy's _formatArray reads every element through the array's own __getitem__, which
             // strips a chararray's text (the format function itself is built over np.asarray's unstripped data, and a 0-d
             // array is formatted from np.asarray: unstripped). The run-time class decides, as type(arr) does in NumPy.
@@ -625,13 +631,13 @@ namespace NumSharp.Backends.Printing
             long maskOffset, string display)
             => mask is not null && Convert.ToBoolean(mask.ElementAtResolvedOffset(maskOffset))
                 ? display
-                : fn.Format(data.ElementAtResolvedOffset(offset));
+                : fn.FormatAt(data, offset);
 
         #endregion
 
         #region formatter selection (_get_format_function)
 
-        private static IElementFormatter BuildFormatFunction(IReadOnlyList<object> reduced,
+        private static IElementFormatter BuildFormatFunction(IEnumerable<object> reduced,
             NPTypeCode tc, int rank, PrintOptions opts)
         {
             switch (tc)
@@ -656,6 +662,8 @@ namespace NumSharp.Backends.Printing
                     return new FloatingFormat(reduced, FloatKind.Double, 15, opts, opts.sign);
                 case NPTypeCode.Decimal:
                     return new FloatingFormat(reduced, FloatKind.Double, 15, opts, opts.sign);
+                case NPTypeCode.Complex64:
+                    return new ComplexFloatingFormat(reduced, opts, opts.sign, single: true);
                 case NPTypeCode.Complex:
                     return new ComplexFloatingFormat(reduced, opts, opts.sign);
                 // NumPy's 'numpystr' formatter: repr() of each str / bytes scalar, never padded.
@@ -684,11 +692,14 @@ namespace NumSharp.Backends.Printing
         ///     (parity QA-50). Axes that visit a single index never move, so the odometer carries only through the others.
         /// </remarks>
         private static List<object> CollectReducedValues(NDArray a, int edgeitems, bool summarize)
+            => CollectReduced(a, edgeitems, summarize, static (data, offset) => data.ElementAtResolvedOffset(offset));
+
+        private static List<T> CollectReduced<T>(NDArray a, int edgeitems, bool summarize, Func<UnmanagedStorage, long, T> read)
         {
-            var result = new List<object>();
+            List<T> result = new();
             if (a.ndim == 0)
             {
-                result.Add(a.GetAtIndex(0));
+                result.Add(read(a.Storage, a.Shape.offset));
                 return result;
             }
 
@@ -717,7 +728,7 @@ namespace NumSharp.Backends.Printing
             long offset = a.Shape.offset;
             while (true)
             {
-                result.Add(data.ElementAtResolvedOffset(offset));
+                result.Add(read(data, offset));
 
                 // Advance the odometer over the moving axes, last fastest, keeping the offset in step.
                 int m = moving.Count - 1;
@@ -778,6 +789,7 @@ namespace NumSharp.Backends.Printing
                 NPTypeCode.String => Strings.NDPyObject.Repr(value),
                 NPTypeCode.Half => PythonFloatRepr((double)(Half)value, FloatKind.Double),
                 NPTypeCode.Single => PythonFloatRepr((double)(float)value, FloatKind.Double),
+                NPTypeCode.Complex64 => PythonComplexRepr((Complex)(Complex64)value),
                 _ => ScalarStr(value, _tc),
             };
         }
@@ -807,6 +819,8 @@ namespace NumSharp.Backends.Printing
                     return PythonFloatRepr(value, FloatKind.Double);
                 case NPTypeCode.Decimal:
                     return PythonFloatRepr((double)(decimal)value, FloatKind.Double);
+                case NPTypeCode.Complex64:
+                    return PythonComplexRepr((Complex64)value, single: true);
                 case NPTypeCode.Complex:
                     return PythonComplexRepr((Complex)value);
                 // str() of NumPy's string scalars: np.str_ prints its text raw (no quotes, no escapes); np.bytes_ has no
@@ -864,30 +878,30 @@ namespace NumSharp.Backends.Printing
 
         // str() of a 0d complex array, matching Python's complex repr "(a+bj)". Internal: numpy.polynomial's error texts
         // (PolyIndexArgument.Format) interpolate a Python complex with the same repr.
-        internal static string PythonComplexRepr(Complex c)
+        internal static string PythonComplexRepr(Complex c, bool single = false)
         {
             // Pure-imaginary form when the real part is +0.0: just "<imag>j" carrying the imaginary's
             // OWN sign (no forced '+'). Python: str(0j)='0j', str(1j)='1j', str(-1j)='-1j', str(0-0j)='-0j'.
             // A negative-zero real (-0.0) is NOT this case — it falls through to the parenthesized form
             // ("(-0+0j)"), matching CPython's complex_repr.
             if (c.Real == 0.0 && !double.IsNegative(c.Real))
-                return PythonFloatPart(c.Imaginary) + "j";
+                return PythonFloatPart(c.Imaginary, single) + "j";
 
             // Parenthesized "(a±bj)": the imaginary part always carries an explicit sign.
-            string im = PythonFloatPart(c.Imaginary);
+            string im = PythonFloatPart(c.Imaginary, single);
             if (!(im.StartsWith("-") || im.StartsWith("+")))
                 im = "+" + im;
 
-            return "(" + PythonFloatPart(c.Real) + im + "j)";
+            return "(" + PythonFloatPart(c.Real, single) + im + "j)";
         }
 
         // float repr used inside a complex: like Python's, integers drop the ".0".
-        private static string PythonFloatPart(double d)
+        private static string PythonFloatPart(double d, bool single)
         {
             if (double.IsNaN(d)) return "nan";
             if (double.IsPositiveInfinity(d)) return "inf";
             if (double.IsNegativeInfinity(d)) return "-inf";
-            string s = PythonFloatRepr(d, FloatKind.Double);
+            string s = single ? PythonFloatRepr((float)d, FloatKind.Single) : PythonFloatRepr(d, FloatKind.Double);
             if (s.EndsWith(".0"))
                 s = s.Substring(0, s.Length - 2);
             return s;
@@ -906,6 +920,9 @@ namespace NumSharp.Backends.Printing
             => a.Storage.IsVString
                 // A DType with its own __repr__ (StringDType) prints that repr, unquoted: dtype=StringDType(na_object=None).
                 ? a.dtype.ToString(true)
+                : a.dtype.RecordLayout is not null ? a.dtype.ToString()
+                : a.dtype.Meta is DatetimeDTypeMeta ? TemporalDtypeRepr(a.dtype)
+                : a.typecode == NPTypeCode.Void ? PyRepr.Str(a.dtype.str)
                 : a.typecode == NPTypeCode.String ? "'" + a.dtype.str + "'" : a.typecode.AsNumpyDtypeName();
 
         /// <summary>

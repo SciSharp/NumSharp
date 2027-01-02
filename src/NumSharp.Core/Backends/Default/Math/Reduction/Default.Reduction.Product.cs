@@ -91,8 +91,14 @@ namespace NumSharp.Backends
             // true mask is Python's where=True, no mask; multiply has an identity, so that call is the plain call below.
             if (IsTrueScalarMask(@where))
                 @where = null;
-            if (initial is not null || @where is not null)
+            if (initial is not null || @where is not null || NeedsByteStrideAddMul(arr, @out, dtype))
                 return AddMulNumPy(arr, axis_, keepdims, dtype, @out, initial, @where, multiply: true);
+            if (HasComplex64ReductionOperand(arr, dtype, @out) && !arr.Shape.IsEmpty)
+            {
+                if (@out is null && TryComplex64ArithmeticLine(arr, axis_, dtype, keepdims, multiply: true) is { } singleLine)
+                    return singleLine;
+                return AddMulNumPy(arr, axis_, keepdims, dtype, @out, null, null, multiply: true);
+            }
 
             // out=: multiply.reduce with an out operand, whose checks and loop differ from the plain call's (the text routes
             // into out, the reduce prologue on (out, arr), promote_types(out, arr) as the loop). It computes the product

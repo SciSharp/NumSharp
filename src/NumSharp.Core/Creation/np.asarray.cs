@@ -125,7 +125,7 @@ namespace NumSharp
         ///     the consumer round-trip of <c>ndarray.data</c>. Matches NumPy's <c>np.asarray(a.data)</c>,
         ///     which reads the buffer's shape/strides/dtype and returns a zero-copy VIEW sharing its memory
         ///     (copying only if a dtype/layout change forces it), preserving the source's N-D shape and
-        ///     layout. Equivalent to <c>np.asarray(a.obj, …)</c>.
+        ///     layout captured when the buffer was exported.
         /// </summary>
         /// <param name="a">A <see cref="MemoryView"/> over an array.</param>
         /// <param name="dtype">Requested dtype. <c>null</c> keeps the source dtype.</param>
@@ -149,7 +149,7 @@ namespace NumSharp
         {
             if (a is null)
                 throw new ArgumentNullException(nameof(a));
-            return asarray(a.obj, dtype, order, copy, like, device);
+            return a.AsArray(dtype, order, copy, like, device);
         }
 
         /// <summary>
@@ -180,7 +180,7 @@ namespace NumSharp
         {
             if (a is null)
                 throw new ArgumentNullException(nameof(a));
-            return asarray(a.obj, dtype, order, copy, like, device);
+            return a.AsArray(dtype is null ? null : DType.From(dtype), order, copy, like, device);
         }
     }
 }

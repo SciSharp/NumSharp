@@ -69,8 +69,9 @@ namespace NumSharp.Tests.Fuzz
         // the exception. The corpus expresses 13 directly, Char through the uint16 proxy weave,
         // and Decimal through the independent C# oracle (decimal_*.jsonl) — so "covered" here
         // means the op key carries the dtype as an operand (value OR error cell; a gated
-        // rejection IS coverage of the combination), with the params/expected dtype as the
-        // fallback for zero-operand creation ops. Two rules, both ratchets:
+        // rejection IS coverage of the combination). Descriptor resolvers count the concrete input
+        // descriptors supplied in params.dtypes. Zero-operand creation ops use the requested or
+        // expected dtype. Two rules, both ratchets:
         //   1. every op reaches >= 4 distinct dtypes, or carries a one-line entry in
         //      FixedDtypeOps saying why its dtype axis is narrower BY DESIGN — self-retiring in
         //      both directions (a listed op that disappears, or that grows past the floor, fails
@@ -105,6 +106,8 @@ namespace NumSharp.Tests.Fuzz
             ["indices"] = "coordinate-grid generator; dtype axis is the param sweep int32/float64 (default intp + the float request)",
             ["indices_sparse"] = "coordinate-grid generator; same param sweep as indices",
             ["ndindex"] = "index-space odometer: shape in, int64 indices out — no operand dtype exists",
+            ["ndindex.__iter__"] = "shape-only iteration protocol: rank, empty axes and coordinate counts are varied",
+            ["ndindex.__next__"] = "shape-only cursor protocol: rank, empty axes and coordinate counts are varied",
             ["ravel_multi_index"] = "coordinate<->flat converter: intp indices by contract",
             ["unravel_index"] = "coordinate<->flat converter: intp indices by contract",
             ["unravel_index_all"] = "coordinate<->flat converter: intp indices by contract",
@@ -154,6 +157,7 @@ namespace NumSharp.Tests.Fuzz
             ["meshgrid"] = "dtype-PRESERVING coordinate construction: int32/f64/c128 span the width classes",
             ["nested_iters"] = "iteration-ORDER protocol: traversal is dtype-independent (int32/f64/c128 span widths)",
             ["nditer_values"] = "iteration-ORDER protocol: the value stream's ORDER is dtype-independent",
+            ["ndarray.as_integer_ratio"] = "floating scalar ratios use float16, float32 and float64; longdouble shares the float64 lane",
             ["ndarray.getfield"] = "dtype-window accessor: complex128->float64 offsets are the canonical NumPy use (same-size reinterprets ride ndarray.view)",
             ["unique_values"] = "float lanes only: int/complex unique_values is NumPy-hash-order divergent [Misaligned]; the sorted twins gate those",
 
@@ -170,6 +174,69 @@ namespace NumSharp.Tests.Fuzz
             ["broadcast_shapes"] = "shape arithmetic: shape lists in, an int64 shape out — no operand dtype exists",
             ["getbufsize"] = "thread-local config getter: the axis is the buffer-size PARAM sweep (int64 result)",
             ["setbufsize"] = "thread-local config setter: the axis is the buffer-size PARAM sweep (int64 previous size)",
+            ["geterr"] = "scoped configuration getter; the cases vary the error modes",
+            ["seterr"] = "scoped configuration setter; the cases vary the modes and validation outcome",
+            ["geterrcall"] = "scoped callback getter; the cases vary handler kind and scope",
+            ["floating_error_protocol"] = "errstate scopes and delegates are tested through context operations with no array operands",
+            ["isnat"] = "the unit matrix uses signed 64-bit operand carriers",
+            ["datetime_as_string"] = "the unit and timezone matrix uses signed 64-bit operand carriers",
+            ["busday_count"] = "date and holiday operands use signed 64-bit day counts",
+            ["busday_offset"] = "date and holiday counts are int64; offsets exercise int32 and int64",
+            ["busdaycalendar"] = "weekday masks are parameters and holiday dates use signed 64-bit counts",
+            ["fromregex"] = "record field dtypes are descriptor strings; the input is text or bytes",
+            ["genfromtxt.records"] = "the case parameters and inferred fields carry the dtype axis; the input is text",
+            ["array_metadata"] = "lifecycle headers vary array class, layout, mapping mode and mask state; the adapter constructs the arrays",
+            ["array_mutation"] = "lifecycle writes vary array class, field, index and storage sharing; structured field dtypes are part of the fixture",
+            ["array_exchange"] = "exchange fixtures vary class, byte-stride layout, descriptor and Array API version",
+            ["array_dispatch"] = "the scenario adapter constructs the operands; the fixtures vary array class, dtype and dispatch protocol",
+            ["existing_array_protocol"] = "protocol fixtures construct operands from scenario parameters across scalar classes, structured fields, layouts and subclasses",
+            ["record_metadata"] = "scalar and masked record fixtures vary composition, layout, field masks and metadata values",
+            ["random_protocol"] = "random object fixtures vary engines, seeds, state snapshots and reconstruction arguments",
+            ["numpy_version"] = "version strings and comparison operands are parameters, with no array dtype",
+            ["runtime_metadata"] = "inspection arguments and exception fields are parameters, with no array operands",
+            ["ctypeslib.as_array"] = "pointer and managed buffer recipes carry the native element type; the cases vary shape and pointer validation",
+            ["ctypeslib.as_ctypes"] = "native export fixtures construct int16, bytes and complex arrays in the adapter and vary layout and writeability",
+            ["ctypeslib.load_library"] = "file names and native library directories are parameters; there is no array operand",
+            ["dtypes.register_dlpack_dtype"] = "the cases construct dtype descriptors and ABI pairs in the registration adapter",
+            ["floating_error_protocol"] = "policy context, operands and dtype transfers are constructed from scenario parameters",
+            ["info"] = "the fixture creates array layouts or passes a named object; the result is a diagnostic report",
+            ["ndarray_pickle"] = "the fixture constructs descriptors, layouts, payloads and reconstruction state from parameters",
+            ["pickle_protocol"] = "reconstruction recipes carry the descriptor and scalar layout as scenario parameters",
+            ["pickle_wire"] = "serialization dispatch fixtures vary array subclasses and layouts; separate Python loads validate the wire data",
+            ["poly1d.__array__"] = "the fixture supplies coefficients, requested dtype and copy policy as recipe parameters",
+            ["poly1d.__iter__"] = "the fixture constructs polynomials of differing lengths and coefficient dtypes",
+            ["poly1d.__len__"] = "polynomial degree depends on coefficient count and leading zero coefficients",
+            ["poly1d.__pow__"] = "the fixture constructs coefficients and exponent objects, including error paths",
+            ["poly1d.__radd__"] = "reflected dispatch fixtures vary the CLR operand kind and polynomial coefficients",
+            ["poly1d.__rsub__"] = "reflected dispatch fixtures vary the CLR operand kind and polynomial coefficients",
+            ["poly1d.__rtruediv__"] = "reflected dispatch fixtures vary the CLR operand kind and polynomial coefficients",
+            ["poly1d.__str__"] = "formatting fixtures construct the polynomial, coefficients and variable name from parameters",
+            ["record_operator"] = "the fixtures construct records and their field types to test reflected and in-place dispatch",
+            ["show_config"] = "process build configuration only; the cases vary the report mode",
+            ["show_runtime"] = "process runtime and SIMD information only; there are no array operands",
+            ["vectorize.cache"] = "callback cache fixtures select the delegate and its inputs by recipe",
+            ["vectorize.excluded"] = "delegate parameter and array recipes vary exclusion and binding rather than raw operands",
+            ["vectorize.otypes"] = "the test mutates output descriptor lists and compares the dtype of each produced array",
+            ["vectorize.pyfunc"] = "delegate fixtures vary replacement callback, arity and signature mode",
+            ["array_protocol"] = "lifecycle protocols vary array class, copy mode, scalar formatting and ufunc context; fixtures name these inputs in parameters",
+            ["masked_container"] = "the fixtures vary mask shape, structured fields, writeability and scalar conversion; the adapter constructs the buffers",
+            ["masked_records"] = "structured data and masks are built from named field descriptors, with packed, nested, subarray and swapped fields",
+            ["memmap.__repr__"] = "repr fixtures vary mapped layout and array rank; the byte-backed descriptor is part of each fixture",
+            ["memmap.__str__"] = "str fixtures vary mapped layout and array rank; the byte-backed descriptor is part of each fixture",
+            ["mrecords"] = "the fixtures vary record field descriptors, masks, assignment layout and text columns rather than homogeneous operands",
+            ["rec.array"] = "constructor fixtures vary record field descriptors and Python row versus column input form",
+            ["rec.find_duplicate"] = "operates on field-name lists; there is no array operand",
+            ["rec.format_parser.dtype"] = "parses record descriptor, field names, titles, alignment and byte order parameters",
+            ["rec.fromfile"] = "loads binary records using the fixture's field descriptors, offset and file size",
+            ["rec.fromrecords"] = "reads Python row sequences; the names and component dtypes are part of the record descriptor",
+            ["rec.fromstring"] = "reads raw record bytes and descriptor parameters, including offset and shape",
+            ["recarray.__repr__"] = "repr fixtures vary structured descriptors, shape and field values",
+            ["recarray.__str__"] = "str fixtures vary structured descriptors, shape and field values",
+            ["recarray.field"] = "selects fields by name or ordinal from the fixture's structured descriptor",
+            ["record.__getitem__"] = "reads a structured row's fields by name or ordinal; the fixture constructs the record",
+            ["record.__repr__"] = "formats structured rows with field descriptors in the fixture",
+            ["record.__str__"] = "formats structured rows with field descriptors in the fixture",
+            ["record.pprint"] = "formats structured rows and their named fields in the fixture",
             ["get_printoptions"] = "config getter: the axis is the (options, key) PARAM sweep, text results",
             // np.nditer's iteration-protocol section reads multi_index after k Python next() calls over ONE float32
             // operand; its four cases joined the gate when the strings rebase (2026-10-12) closed gap SU42, which had
@@ -253,6 +320,12 @@ namespace NumSharp.Tests.Fuzz
                             set.Add(c.ExpectedDtype);
                     }
                 }
+
+                if (file.ResolverInputDtypes is not null)
+                    foreach (KeyValuePair<string, HashSet<string>> resolver in file.ResolverInputDtypes)
+                        foreach (string dtype in resolver.Value)
+                            if (DtypeOpFloors.ContainsKey(dtype))
+                                opDtypes[resolver.Key].Add(dtype);
             }
 
             var failures = new List<string>();

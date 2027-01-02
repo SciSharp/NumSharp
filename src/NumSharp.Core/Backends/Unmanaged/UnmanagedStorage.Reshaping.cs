@@ -97,11 +97,13 @@ namespace NumSharp.Backends
         /// broadcast shapes have logical size != physical buffer size.</remarks>
         protected internal void SetShapeUnsafe(ref Shape shape)
         {
-            _shape = shape;
+            _shape = UsesByteStrides ? WithByteContiguity(shape, ItemBytes) : shape;
+            if (UsesByteStrides && WriteProtected && _shape.IsWriteable)
+                _shape = _shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
             // Use bufferSize for Count because broadcast shapes have stride=0 dimensions
             // where logical size (e.g., 5x5=25) exceeds physical buffer (e.g., 5 elements).
             // This ensures ArraySlice bounds checks use the actual buffer capacity.
-            Count = _shape.bufferSize;
+            Count = UsesByteStrides ? _shape.size : _shape.bufferSize;
             // The incoming shape is usually freshly built (OWNDATA bit clear) — reconcile with this
             // storage's actual ownership so an in-place reshape/setflags does not strip an owner's bit
             // (NumPy: in-place shape/flag mutation never changes OWNDATA).
@@ -249,6 +251,15 @@ namespace NumSharp.Backends
         private static void Relabel(NDArray self, long[] dims, char order)
         {
             var shape = self.Shape;
+            if (self.Storage.UsesByteStrides)
+            {
+                int width = self.dtypesize;
+                Shape targetBytes = new(dims, Shape.FillByteStrides(dims, width, order == 'F'), shape.offset, shape.bufferSize);
+                targetBytes = WithByteContiguity(targetBytes, width).WithFlags(
+                    flagsToClear: (ArrayFlags.ALIGNED | ArrayFlags.WRITEABLE) & ~shape.Flags);
+                self.Storage.SetShapeUnsafe(ref targetBytes);
+                return;
+            }
             var strides = order == 'F' ? FortranStrides(dims) : ContiguousStrides(dims);
             var target = new Shape(dims, strides, shape.offset, shape.bufferSize);
             self.Storage.SetShapeUnsafe(ref target);
@@ -299,7 +310,6 @@ namespace NumSharp.Backends
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static unsafe UnmanagedStorage Reallocated(NDArray self, long[] dims, long size, char order, long oldBytes, long newBytes)
         {
-            var shape = self.Shape;
             long itemsize = self.Storage.ItemBytes;
 
             // Allocate the fresh buffer (uninitialized), copy the surviving prefix of the raw
@@ -317,7 +327,7 @@ namespace NumSharp.Backends
             // buffer grows by 5 bytes an element, and the zeroed tail reads b'' / '', NumPy's grown elements).
             var fresh = new NDArray(self.dtype, new Shape(new[] { size }, copy: false), fillZeros: false);
 
-            byte* src = self.Storage.Address + shape.offset * itemsize;
+            byte* src = self.Storage.DataAddress;
             byte* dst = fresh.Storage.Address;
             long copyBytes = Math.Min(oldBytes, newBytes);
             // PyArray_ClearBuffer's PyDataType_REFCHK(PyArray_DESCR(self)), which PyArray_Resize calls on the
@@ -360,8 +370,12 @@ namespace NumSharp.Backends
             // One reference for the array that takes the storage over; the wrapper's own goes with the wrapper.
             var newStorage = fresh.Storage;
             var freshShape = new Shape(dims, freshStrides, copy: false);
+            if (self.Storage.UsesByteStrides && !self.Shape.IsWriteable)
+                freshShape = freshShape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
             newStorage.SetShapeUnsafe(ref freshShape);
-            newStorage.InternalArray.TryAddRef();
+            if (fresh.dtype != self.dtype && !self.dtype.isnative)
+                newStorage.SetByteOrderForCopy(self.dtype);
+            newStorage.BufferOwner.TryAddRef();
             fresh.Dispose();
             return newStorage;
         }
@@ -374,7 +388,7 @@ namespace NumSharp.Backends
         /// <param name="fresh">Its new storage, with the array's reference counted.</param>
         private static void TakeOver(NDArray self, UnmanagedStorage fresh)
         {
-            self.Storage.InternalArray?.Release();
+            self.Storage.BufferOwner?.Release();
             self.Storage = fresh;
         }
 

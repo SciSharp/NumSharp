@@ -61,9 +61,7 @@ namespace NumSharp.Backends
             // base/exponent against a requested float64 loop (complex ->float64 is not same_kind),
             // which NumPy reports as 'float_power' input 0/1. A real input always same_kind-casts to
             // either loop, so the auto (no-dtype) branch cannot raise here.
-            NPTypeCode loop = (lhs.GetTypeCode == NPTypeCode.Complex || rhs.GetTypeCode == NPTypeCode.Complex)
-                ? NPTypeCode.Complex
-                : NPTypeCode.Double;
+            NPTypeCode loop = FloatPowerLoop(lhs.dtype.Meta, rhs.dtype.Meta).TypeCode;
             if (dtype is not null)
             {
                 NPTypeCode requested = dtype.GetTypeCode();

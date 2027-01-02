@@ -92,6 +92,9 @@ namespace NumSharp.Backends
         [SuppressMessage("ReSharper", "PossibleInvalidOperationException")]
         private UnmanagedStorage GetViewInternal(params Slice[] slices)
         {
+            if (UsesByteStrides)
+                return ByteStrideView(Descr, AllFullSlices(slices) ? _shape : _shape.Slice(slices));
+
             // NOTE: GetViewInternal can not deal with Slice.Ellipsis or Slice.NewAxis!
             // For contiguous shapes, if all slices are indices, we can use GetData to get
             // a direct memory slice. For non-contiguous shapes (stepped, transposed), we

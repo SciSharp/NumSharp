@@ -25,6 +25,53 @@ namespace NumSharp.Tests.Ma
         /// <returns>The data values (masked slots included).</returns>
         private static double[] D(NDMaskedArray r) => r.data.ToArray<double>();
 
+        [TestMethod]
+        public void InPlacePowerDoesNotBorrowTheExponentMask()
+        {
+            using NDArray left = np.array(new[] { 1, 2 });
+            using NDArray right = np.array(new[] { 2, 3 });
+            using NDArray rightMask = np.array(new[] { true, false });
+            NDMaskedArray target = new(left, null);
+            NDMaskedArray exponent = new(right, rightMask);
+
+            Assert.AreSame(target, target.__ipow__(exponent));
+
+            using NDArray writtenMask = target._mask;
+            Assert.IsFalse(np.shares_memory(writtenMask, rightMask));
+            CollectionAssert.AreEqual(new[] { true, false }, writtenMask.ToArray<bool>());
+        }
+
+        [TestMethod]
+        public void InPlacePowerKeepsTargetMaskWhenExponentMaskIsEmpty()
+        {
+            using NDArray left = np.array(new[] { 1.0, 2.0 });
+            using NDArray right = np.array(new[] { 2.0, 3.0 });
+            using NDArray leftMask = np.array(new[] { true, false });
+            using NDArray rightMask = np.array(new[] { false, false });
+            NDMaskedArray target = new(left, leftMask);
+            NDMaskedArray exponent = new(right, rightMask);
+
+            target.__ipow__(exponent);
+
+            Assert.AreSame(leftMask, target._mask);
+        }
+
+        [TestMethod]
+        public void MaskedConstantInPlaceOverridesDoNotMutateTheSingleton()
+        {
+            NDMaskedArray target = np.ma.masked;
+            Assert.AreSame(target, target.__iadd__(2));
+            Assert.AreSame(target, target.__isub__(2));
+            Assert.AreSame(target, target.__imul__(2));
+            Assert.AreSame(target, target.__itruediv__(2));
+            Assert.AreSame(target, target.__ifloordiv__(2));
+            Assert.AreSame(target, target.__ipow__(2));
+            Assert.AreEqual("output array is read-only", Assert.ThrowsException<ValueError>(() => target.__imod__(2)).Message);
+            Assert.AreEqual("output array is read-only", Assert.ThrowsException<ValueError>(() => target.__iand__(2)).Message);
+            Assert.AreEqual("output array is read-only", Assert.ThrowsException<ValueError>(() => target.__imatmul__(2)).Message);
+            Assert.IsTrue((bool)target._mask);
+        }
+
         /// <summary>
         ///     <c>MaskedArrayModule.Own</c> is the field-store egress: it removes the array from EVERY open scope,
         ///     so neither the scope that created it nor an enclosing one can dispose it — the array then lives as

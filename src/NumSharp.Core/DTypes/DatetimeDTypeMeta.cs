@@ -1,4 +1,10 @@
 using System;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Numerics;
+using System.Text;
+using NumSharp.Backends.Temporal;
+using NumSharp.Backends.Unmanaged;
 
 namespace NumSharp
 {
@@ -11,11 +17,7 @@ namespace NumSharp
     /// </summary>
     /// <remarks>
     ///     <para>
-    ///     Stage A is DESCRIPTOR-level: parsing (<c>np.dtype("M8[10ns]")</c>), formatting, equality,
-    ///     <c>np.datetime_data</c>, GCD promotion and the unit casting rules. The class has no storage yet
-    ///     (<see cref="DTypeMeta.TypeCode"/> is <see cref="NPTypeCode.Empty"/>, <see cref="DTypeMeta.type"/> is
-    ///     null); allocating an array with a datetime descriptor raises <see cref="NotSupportedException"/>. Stage C adds
-    ///     the int64 storage lane, NaT, ISO-8601 and the arithmetic loops (<c>docs/plans/datetime64.md</c>).
+    ///     Each element occupies one signed 64-bit counter. The dtype owns the unit and multiplier.
     ///     </para>
     ///     <para>
     ///     The slots are NumPy's (<c>dtypemeta.c</c>): <c>default_descr</c> hands out a COPY of the generic-unit
@@ -30,8 +32,8 @@ namespace NumSharp
     {
         internal DatetimeDTypeMeta(bool isTimedelta)
             : base(isTimedelta ? "TimeDelta64DType" : "DateTime64DType", "numpy.dtypes",
-                typeNum: isTimedelta ? 22 : 21, scalarType: null, scalarName: isTimedelta ? "timedelta64" : "datetime64",
-                NPTypeCode.Empty, kind: isTimedelta ? 'm' : 'M', typeChar: isTimedelta ? 'm' : 'M', itemSize: 8, alignment: 8,
+                typeNum: isTimedelta ? 22 : 21, scalarType: isTimedelta ? typeof(TimeDelta64Value) : typeof(DateTime64Value), scalarName: isTimedelta ? "timedelta64" : "datetime64",
+                isTimedelta ? NPTypeCode.TimeDelta64 : NPTypeCode.DateTime64, kind: isTimedelta ? 'm' : 'M', typeChar: isTimedelta ? 'm' : 'M', itemSize: 8, alignment: 8,
                 DTypeFlags.NPY_DT_LEGACY | DTypeFlags.NPY_DT_PARAMETRIC)
         {
             IsTimedelta = isTimedelta;
@@ -39,6 +41,56 @@ namespace NumSharp
 
         /// <summary>True for <c>timedelta64</c> (a duration), false for <c>datetime64</c> (a moment).</summary>
         public bool IsTimedelta { get; }
+
+        internal override unsafe void setitem(DType descr, object value, byte* item, IArraySlice buffer)
+        {
+            DatetimeMetaData units = descr.DatetimeMetadata.Value;
+            long ticks = value switch
+            {
+                null => TemporalCalendar.NaT,
+                DateTime64Value date => date.Ticks,
+                TimeDelta64Value delta => delta.Ticks,
+                string text => ParseTicks(text.AsSpan(), units),
+                byte[] bytes => ParseTicks(Encoding.ASCII.GetString(bytes).AsSpan(), units),
+                char letter => ParseTicks(new ReadOnlySpan<char>(in letter), units),
+                bool flag => IntegerTicks(flag ? 1 : 0, units),
+                sbyte integer => IntegerTicks(integer, units),
+                byte integer => IntegerTicks(integer, units),
+                short integer => IntegerTicks(integer, units),
+                ushort integer => IntegerTicks(integer, units),
+                int integer => IntegerTicks(integer, units),
+                uint integer => IntegerTicks(integer, units),
+                long integer => IntegerTicks(integer, units),
+                ulong integer when integer <= long.MaxValue => IntegerTicks((long)integer, units),
+                BigInteger integer when integer >= long.MinValue && integer <= long.MaxValue => IntegerTicks((long)integer, units),
+                ulong or BigInteger => throw new OverflowError("int too big to convert"),
+                _ => throw new ValueError(IsTimedelta ? "Could not convert object to NumPy timedelta" : "Could not convert object to NumPy datetime"),
+            };
+            Unsafe.WriteUnaligned(item, descr.isnative ? ticks : BinaryPrimitives.ReverseEndianness(ticks));
+        }
+
+        internal override unsafe object getitem(DType descr, byte* item, IArraySlice buffer)
+        {
+            long ticks = Unsafe.ReadUnaligned<long>(item);
+            if (!descr.isnative)
+                ticks = BinaryPrimitives.ReverseEndianness(ticks);
+            return IsTimedelta ? (object)new TimeDelta64Value(ticks) : new DateTime64Value(ticks);
+        }
+
+        internal override unsafe void copyswapn(DType descr, byte* dst, long dstride, byte* src, long sstride, long n, bool swap)
+            => DTypeRegistry.Int64.copyswapn(DType.Int64, dst, dstride, src, sstride, n, swap);
+
+        internal override unsafe bool nonzero(DType descr, byte* item) => Unsafe.ReadUnaligned<long>(item) != 0;
+
+        internal long ParseTicks(ReadOnlySpan<char> text, DatetimeMetaData units)
+            => IsTimedelta ? TemporalText.ParseDuration(text) : TemporalText.ParseDate(text).ToTicks(units);
+
+        private long IntegerTicks(long value, DatetimeMetaData units)
+        {
+            if (!IsTimedelta && units.IsGeneric)
+                throw new ValueError("Converting an integer to a NumPy datetime requires a specified unit");
+            return value;
+        }
 
         /// <summary>NumPy's <c>create_datetime_dtype</c>: a native descriptor of this class carrying <paramref name="meta"/>.</summary>
         /// <param name="meta">The unit and multiplier the descriptor carries.</param>

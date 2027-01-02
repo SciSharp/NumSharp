@@ -300,8 +300,7 @@ namespace NumSharp.Backends.Iteration
         /// Whatever leading axes remain (a doubly-strided <c>x[::2, :, :w]</c>, a per-plane
         /// broadcast) are walked here with a small odometer — one kernel call per block, so the
         /// per-row cost is gone regardless of rank. Data pointers traverse SOURCE-array memory,
-        /// so strides scale by SrcElementSizes exactly as NDIter.ExternalLoopNext does (identical
-        /// to ElementSizes on this unbuffered path).
+        /// so strides scale by SrcStrideUnits exactly as NDIter.ExternalLoopNext does.
         /// </summary>
         /// <param name="operandTypes">Inputs then the output.</param>
         /// <param name="scalarBody">Per-element body.</param>
@@ -339,7 +338,7 @@ namespace NumSharp.Backends.Iteration
                 int ndim = _state->NDim;
                 int inner = ndim - 1;
                 long* shape = _state->Shape;
-                int* srcSizes = _state->SrcElementSizes;
+                int* srcSizes = _state->SrcStrideUnits;
 
                 // The block starts at the innermost outer axis and grows outward while every operand
                 // walks the next axis out as a continuation of it.
@@ -520,7 +519,7 @@ namespace NumSharp.Backends.Iteration
                 int ndim = _state->NDim;
                 int inner = ndim - 1;
                 long* shape = _state->Shape;
-                int* srcSizes = _state->SrcElementSizes;
+                int* srcSizes = _state->SrcStrideUnits;
 
                 int first = inner - 1;
                 while (first > 0)

@@ -26,7 +26,9 @@ namespace NumSharp.Backends
         private unsafe T ReadAs<T>(long offset) where T : unmanaged
         {
             if (typeof(T) == _dtype)
-                return *((T*)Address + offset);
+                return UsesByteStrides ? ReadByteStrideItem<T>(offset) : *((T*)_address + offset);
+            if (UsesByteStrides)
+                return Converts.ChangeType<T>(ElementAt(offset));
             return ReadConverted<T>(offset);
         }
 
@@ -50,7 +52,15 @@ namespace NumSharp.Backends
         {
             if (typeof(T) == _dtype)
             {
-                *((T*)Address + offset) = value;
+                if (UsesByteStrides)
+                    WriteByteStrideItem(value, offset);
+                else
+                    *((T*)_address + offset) = value;
+                return;
+            }
+            if (UsesByteStrides)
+            {
+                Descr.Meta.setitem(Descr, value, _address + offset, _buffer);
                 return;
             }
 
@@ -84,6 +94,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double: return Converts.ChangeType<double, T>(*((double*)Address + offset));
                 case NPTypeCode.Single: return Converts.ChangeType<float, T>(*((float*)Address + offset));
                 case NPTypeCode.Decimal: return Converts.ChangeType<decimal, T>(*((decimal*)Address + offset));
+                case NPTypeCode.Complex64: return Converts.ChangeType<Complex64, T>(*((Complex64*)Address + offset));
                 case NPTypeCode.Complex: return Converts.ChangeType<System.Numerics.Complex, T>(*((System.Numerics.Complex*)Address + offset));
                 // A text element decodes through its slice (string / byte[] / the StringDType NA object); the object path
                 // parses it the way NumPy's float(np.str_('1.5')) does.
@@ -118,9 +129,11 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double: *((double*)Address + offset) = Converts.ChangeType<T, double>(value); return;
                 case NPTypeCode.Single: *((float*)Address + offset) = Converts.ChangeType<T, float>(value); return;
                 case NPTypeCode.Decimal: *((decimal*)Address + offset) = Converts.ChangeType<T, decimal>(value); return;
+                case NPTypeCode.Complex64: *((Complex64*)Address + offset) = Converts.ChangeType<T, Complex64>(value); return;
                 case NPTypeCode.Complex: *((System.Numerics.Complex*)Address + offset) = Converts.ChangeType<T, System.Numerics.Complex>(value); return;
                 // NumPy's STRING_setitem / UNICODE_setitem / stringdtype_setitem store the value's str() in the cell.
                 case NPTypeCode.String: InternalArray.SetIndex(offset, value); return;
+                case NPTypeCode.Void: InternalArray.SetIndex(offset, (object)value); return;
                 default: throw new NotSupportedException($"Unable to write an element of a storage with type {_typecode}.");
             }
         }

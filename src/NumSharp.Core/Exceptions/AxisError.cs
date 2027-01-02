@@ -29,11 +29,29 @@ namespace NumSharp
     /// </remarks>
     public class AxisError : ArgumentOutOfRangeException, INumSharpException
     {
+        private readonly string _messageOrPrefix;
+
         /// <summary>The axis as the caller gave it (negative values are not wrapped); 0 for a message-only error.</summary>
-        public int Axis { get; }
+        public int Axis => axis.GetValueOrDefault();
 
         /// <summary>The rank the axis was checked against; 0 for a message-only error.</summary>
-        public int NDim { get; }
+        public int NDim => ndim.GetValueOrDefault();
+
+        /// <summary>The original axis, or null for a message-only error.</summary>
+        public int? axis { get; set; }
+
+        /// <summary>The rank, or null for a message-only error.</summary>
+        public int? ndim { get; set; }
+
+        /// <summary>Returns the message as NumPy formats it.</summary>
+        public string __str__()
+        {
+            if (axis is int dimension && ndim is int rank)
+                return Format(dimension, rank, _messageOrPrefix);
+            if (axis is null && ndim is null)
+                return _messageOrPrefix;
+            return Format(axis ?? (object)"None", ndim ?? (object)"None", _messageOrPrefix);
+        }
 
         /// <summary>
         ///     NumPy's <c>AxisError(axis, ndim)</c>: <c>"axis {axis} is out of bounds for array of dimension {ndim}"</c>.
@@ -61,8 +79,9 @@ namespace NumSharp
         public AxisError(int axis, int ndim, string msgPrefix)
             : base(string.IsNullOrEmpty(msgPrefix) ? "axis" : msgPrefix, axis.ToString(CultureInfo.InvariantCulture), Format(axis, ndim, msgPrefix))
         {
-            Axis = axis;
-            NDim = ndim;
+            this.axis = axis;
+            this.ndim = ndim;
+            _messageOrPrefix = msgPrefix;
         }
 
         /// <summary>
@@ -70,7 +89,7 @@ namespace NumSharp
         ///     passed in"</c>): the text is <paramref name="message"/> verbatim.
         /// </summary>
         /// <param name="message">The whole text.</param>
-        public AxisError(string message) : base("axis", message) { }
+        public AxisError(string message) : base("axis", message) => _messageOrPrefix = message;
 
         /// <summary>
         ///     NumPy's message-only <c>AxisError(msg)</c> with the exception that caused it (Python's <c>raise AxisError(msg)
@@ -83,7 +102,7 @@ namespace NumSharp
         ///     <c>" (Parameter 'axis')"</c> suffix and <see cref="ArgumentException.ParamName"/> is null, because the
         ///     .NET base has no constructor that takes a parameter name together with an inner exception. The text is then
         ///     NumPy's alone.</remarks>
-        public AxisError(string message, Exception innerException) : base(message, innerException) { }
+        public AxisError(string message, Exception innerException) : base(message, innerException) => _messageOrPrefix = message;
 
         /// <summary>
         ///     An AxisError with no text: an empty <see cref="Exception.Message"/> (the parameterless form .NET
@@ -92,14 +111,14 @@ namespace NumSharp
         /// </summary>
         /// <remarks>Not .NET's <see cref="ArgumentOutOfRangeException"/> default, "Specified argument was out of the range
         ///     of valid values.", which no NumPy error prints.</remarks>
-        public AxisError() : base(null, string.Empty) { }
+        public AxisError() : base(null, string.Empty) => _messageOrPrefix = string.Empty;
 
         /// <summary>NumPy's <c>AxisError.__str__</c> for an axis and a rank: the prefix (when given), then the bounds text.</summary>
         /// <param name="axis">The axis as the caller gave it.</param>
         /// <param name="ndim">The rank.</param>
         /// <param name="msgPrefix">The argument name, or <c>null</c>.</param>
         /// <returns>The message text.</returns>
-        private static string Format(int axis, int ndim, string msgPrefix)
+        private static string Format<TAxis, TRank>(TAxis axis, TRank ndim, string msgPrefix)
         {
             string text = string.Create(CultureInfo.InvariantCulture, $"axis {axis} is out of bounds for array of dimension {ndim}");
             return msgPrefix is null ? text : $"{msgPrefix}: {text}";

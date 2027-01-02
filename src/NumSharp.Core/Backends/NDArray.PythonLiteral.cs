@@ -269,7 +269,7 @@ namespace NumSharp
         ///     ravel, a copy or an operation result is unmarked anyway. A bool, a string, a <see cref="Half"/> /
         ///     <c>char</c> and a <c>decimal</c> already hold the dtype NumPy's array of them has.
         /// </remarks>
-        private static NDArray PythonScalarAsArray(NDArray a)
+        internal static NDArray PythonScalarAsArray(NDArray a)
         {
             if (!a.WasPythonLiteral)
                 return a;
@@ -496,7 +496,33 @@ namespace NumSharp
         ///     packing errors of the typecode overload.</exception>
         /// <exception cref="OverflowError">See <see cref="PackForStore(NDArray, NPTypeCode, bool)"/>.</exception>
         internal static NDArray PackForStore(NDArray value, DType destination, bool pyArrayPackRoute)
-            => value is null ? NoneForStore(destination) : PackForStore(value, destination.typecode, pyArrayPackRoute);
+        {
+            if (value is null)
+                return NoneForStore(destination);
+            if (destination.Meta is DatetimeDTypeMeta)
+            {
+                if (value.WasPythonLiteral || value.WasPythonBool || value.WasPythonStr
+                    || (value.WasNumPyScalar && value.typecode == NPTypeCode.String))
+                    return PackTemporalScalar(value.WasPythonStr ? value.PythonStrText : value.GetAtIndex(0), destination);
+                return value;
+            }
+            return PackForStore(value, destination.typecode, pyArrayPackRoute);
+        }
+
+        private static unsafe NDArray PackTemporalScalar(object value, DType destination)
+        {
+            NDArray packed = ForOverwrite(destination, Shape.NewScalar());
+            try
+            {
+                packed.dtype.Meta.setitem(packed.dtype, value, (byte*)packed.Address, packed.Storage.InternalArray);
+                return packed;
+            }
+            catch
+            {
+                packed.Dispose();
+                throw;
+            }
+        }
 
         /// <summary>
         ///     Python's <c>None</c> as the value of a store into an array of <paramref name="descr"/>: a NEW 0-d array of
@@ -534,6 +560,8 @@ namespace NumSharp
             // width (an unsized class discovers its width from the text, as np.asarray(None, dtype='U') is <U4).
             if (descr.Meta is StringDTypeMeta)
                 return Backends.UnmanagedStorage.FromAnyScalar(null, descr);
+            if (descr.Meta is DatetimeDTypeMeta)
+                return PackTemporalScalar(null, descr);
 
             NPTypeCode tc = descr.typecode;
             byte* slot = stackalloc byte[ReductionInitial.SlotBytes];

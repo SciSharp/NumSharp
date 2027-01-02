@@ -51,7 +51,7 @@ namespace NumSharp.Backends
     ///     <c>HALF_maximum</c>: keep the running value when it is NaN or <c>&gt;=</c> the next element (a ±0 tie keeps the
     ///     earlier zero), else take the next element — so the first NaN of the sequence wins, verbatim.
     /// </summary>
-    file readonly struct HalfMaxRule : ISequentialNanRule<Half>
+    internal readonly struct HalfMaxRule : ISequentialNanRule<Half>
     {
         /// <inheritdoc />
         /// <remarks>Compares through <c>float</c> — every <see cref="Half"/> converts exactly, and IEEE order is preserved.</remarks>
@@ -61,7 +61,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary><c>HALF_minimum</c>: the mirror of <see cref="HalfMaxRule"/> with <c>&lt;=</c>.</summary>
-    file readonly struct HalfMinRule : ISequentialNanRule<Half>
+    internal readonly struct HalfMinRule : ISequentialNanRule<Half>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -74,7 +74,7 @@ namespace NumSharp.Backends
     ///     <c>&gt;=</c> the next element (<c>CGE</c>); otherwise take the next element. A NaN element therefore always
     ///     replaces a non-NaN running value (every <c>CGE</c> against it is false), and a tie keeps the earlier element.
     /// </summary>
-    file readonly struct ComplexMaxRule : ISequentialNanRule<Complex>
+    internal readonly struct ComplexMaxRule : ISequentialNanRule<Complex>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -89,7 +89,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary><c>CDOUBLE_minimum</c>: the mirror of <see cref="ComplexMaxRule"/> with <c>CLE</c>.</summary>
-    file readonly struct ComplexMinRule : ISequentialNanRule<Complex>
+    internal readonly struct ComplexMinRule : ISequentialNanRule<Complex>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -104,7 +104,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The maximum of NumSharp's char (NumPy's uint16 analog): an unsigned compare, a tie keeping the running value.</summary>
-    file readonly struct CharMaxRule : ISequentialNanRule<char>
+    internal readonly struct CharMaxRule : ISequentialNanRule<char>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -112,7 +112,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The minimum of NumSharp's char: the mirror of <see cref="CharMaxRule"/>.</summary>
-    file readonly struct CharMinRule : ISequentialNanRule<char>
+    internal readonly struct CharMinRule : ISequentialNanRule<char>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -123,7 +123,7 @@ namespace NumSharp.Backends
     ///     The maximum of NumSharp's decimal (no NumPy analog): a tie keeps the running value — two equal decimals may differ
     ///     in scale (<c>1.0m</c> and <c>1.00m</c>), and the earlier one survives, as a sequential NumPy loop would keep it.
     /// </summary>
-    file readonly struct DecimalMaxRule : ISequentialNanRule<decimal>
+    internal readonly struct DecimalMaxRule : ISequentialNanRule<decimal>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -131,7 +131,7 @@ namespace NumSharp.Backends
     }
 
     /// <summary>The minimum of NumSharp's decimal: the mirror of <see cref="DecimalMaxRule"/>.</summary>
-    file readonly struct DecimalMinRule : ISequentialNanRule<decimal>
+    internal readonly struct DecimalMinRule : ISequentialNanRule<decimal>
     {
         /// <inheritdoc />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -552,7 +552,7 @@ namespace NumSharp.Backends
         /// <summary>The bool loop forms: NumPy's <c>BOOL_logical_or</c> (maximum / fmax) or <c>BOOL_logical_and</c>.</summary>
         /// <param name="isMax">True for maximum / fmax (OR), false for minimum / fmin (AND).</param>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<bool> Bool(bool isMax)
+        internal static NumPyReduceIterator.Loop<bool, bool> Bool(bool isMax)
             => isMax
                 ? new(&BoolOrReduce, &BoolOrBinary, &BoolOrMaskedReduce, &BoolOrMaskedBinary, &BoolOrBinaryRows)
                 : new(&BoolAndReduce, &BoolAndBinary, &BoolAndMaskedReduce, &BoolAndMaskedBinary, &BoolAndBinaryRows);
@@ -1151,7 +1151,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The integer lane type.</typeparam>
         /// <typeparam name="TLane">The lane rule.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> IntLane<T, TLane>()
+        internal static NumPyReduceIterator.Loop<T, T> IntLane<T, TLane>()
             where T : unmanaged, INumber<T>, IMinMaxValue<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
             => new(&LaneReduce<T, TLane>, &LaneBinary<T, TLane>, &IntMaskedReduce<T, TLane>, &IntMaskedBinary<T, TLane>,
                 &LaneBinaryRows<T, TLane>);
@@ -1163,7 +1163,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The lane type.</typeparam>
         /// <typeparam name="TLane">The lane rule.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Lane<T, TLane>()
+        internal static NumPyReduceIterator.Loop<T, T> Lane<T, TLane>()
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
             => new(&LaneReduce<T, TLane>, &LaneBinary<T, TLane>, &LaneMaskedReduce<T, TLane>, &LaneMaskedBinary<T, TLane>,
                 &LaneBinaryRows<T, TLane>);
@@ -1172,7 +1172,7 @@ namespace NumSharp.Backends
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TRule">The fold rule.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<T> Seq<T, TRule>()
+        internal static NumPyReduceIterator.Loop<T, T> Seq<T, TRule>()
             where T : unmanaged where TRule : struct, ISequentialNanRule<T>
             => new(&SeqReduce<T, TRule>, &SeqBinary<T, TRule>, &SeqMaskedReduce<T, TRule>, &SeqMaskedBinary<T, TRule>);
 
@@ -1184,7 +1184,7 @@ namespace NumSharp.Backends
         /// <typeparam name="TRule">One of <see cref="ComplexMaxRule"/>, <see cref="ComplexMinRule"/>,
         ///     <see cref="ComplexFMaxRule"/>, <see cref="ComplexFMinRule"/>.</typeparam>
         /// <returns>The loop.</returns>
-        internal static NumPyReduceIterator.Loop<Complex> ComplexLoop<TRule>() where TRule : struct, ISequentialNanRule<Complex>
+        internal static NumPyReduceIterator.Loop<Complex, Complex> ComplexLoop<TRule>() where TRule : struct, ISequentialNanRule<Complex>
             => new(&ComplexReduce<TRule>, &ComplexBinary<TRule>, &SeqMaskedReduce<Complex, TRule>, &SeqMaskedBinary<Complex, TRule>);
 
         /// <summary>How many complex elements one block of <see cref="ComplexReduce{TRule}"/> covers: 16 KB, so its second pass
@@ -1470,7 +1470,7 @@ namespace NumSharp.Backends
         ///     caller's temporary operand or mask cannot be collected under the kernel.</remarks>
         [NDAnchored]
         private unsafe NDArray MaxMinNumPy(NDArray a, NDAxis? axis, NDArray @out, bool keepdims, object initial, NDArray @where,
-            MinMaxOp op)
+            MinMaxOp op, DType dtype = null, bool treatTrueScalarAsNoMask = true)
         {
             if (a is null)
                 throw new ArgumentNullException(nameof(a));
@@ -1485,6 +1485,22 @@ namespace NumSharp.Backends
             // have none), then PyUFunc_ReduceWrapper's checks and the reduction (initial= packed into the StringDType loop).
             // The empty tuple of an input with dimensions reduces no axis: each output is its own element (a copy, or the
             // initial value against it) - the reduction along an appended axis of length 1.
+            if (dtype is not null && (Strings.NDStringUfuncs.IsText(a) || Strings.NDStringUfuncs.IsText(@out)
+                || Strings.NDStringUfuncs.IsTextRequest(dtype)))
+            {
+                string name = op switch { MinMaxOp.Max => "max", MinMaxOp.Min => "min", MinMaxOp.FMax => "nanmax", _ => "nanmin" };
+                if (!Strings.NDStringUfuncs.IsText(@out) &&
+                    Strings.NDStringUfuncs.ParseForNumericReduce(name, a, TextAxis(axis, flags), dtype) is { } parsed)
+                    return Strings.NDStringUfuncs.ReduceParsed(parsed, p => MaxMinNumPy(p, axis, @out, keepdims, initial, @where, op, dtype, treatTrueScalarAsNoMask));
+                if (Strings.NDStringUfuncs.IsText(@out) && !Strings.NDStringUfuncs.IsTextRequest(dtype))
+                {
+                    if (Strings.NDStringUfuncs.IsVString(a))
+                        throw Strings.NDStringUfuncs.VStringNoLoop(funcname, [dtype.Meta, a.dtype.Meta], dtype.Meta);
+                    throw new NotSupportedException($"Cannot run {funcname}.reduce with an explicit numeric dtype and a text output.");
+                }
+                Strings.NDStringUfuncs.ThrowIfReduce(name, a, TextAxis(axis, flags), @out, dtype);
+                throw new NotSupportedException($"Cannot run {funcname}.reduce with the requested text dtype.");
+            }
             if (Strings.NDStringUfuncs.IsVString(a) || Strings.NDStringUfuncs.IsVString(@out))
             {
                 string name = op switch { MinMaxOp.Max => "max", MinMaxOp.Min => "min", MinMaxOp.FMax => "nanmax", _ => "nanmin" };
@@ -1501,12 +1517,12 @@ namespace NumSharp.Backends
             // that needs initial=. C# spells both as a 0-d bool array (a `true` literal converts to one), so a 0-d true mask
             // reads as where=True: with initial= the two give the same result (a 0-d mask is one run per call), and only
             // NumPy's "no identity" error for np.True_ without initial= is not reproduced ([Misaligned]).
-            if (@where is not null && @where.ndim == 0 && @where.GetTypeCode == NPTypeCode.Boolean && @where.GetAtIndex<bool>(0))
+            if (treatTrueScalarAsNoMask && IsTrueScalarMask(@where))
                 @where = null;
 
             // 2. The loop: the input's dtype, or the promotion of (out, input) — out acts as the reduction's first input.
             NPTypeCode inT = a.GetTypeCode;
-            NPTypeCode loop = @out is null ? inT : DTypePromotion.PromoteTypes(@out.GetTypeCode, inT);
+            NPTypeCode loop = dtype?.GetTypeCode() ?? (@out is null ? inT : DTypePromotion.PromoteTypes(@out.GetTypeCode, inT));
 
             // 3. initial packed into the loop dtype (PyArray_Pack), after every shape error.
             byte* seed = stackalloc byte[ReductionInitial.SlotBytes];
@@ -1514,15 +1530,12 @@ namespace NumSharp.Backends
 
             // 4. No identity: a mask needs initial, and an empty reduced axis has nothing to start from.
             if (!hasInitial)
-            {
-                if (@where is not null)
-                    throw new ValueError(
-                        $"reduction operation '{funcname}' does not have an identity, so to use a where mask one has to specify 'initial'");
-                var dims = a.Shape.dimensions;
-                for (int d = 0; d < flags.Length; d++)
-                    if (flags[d] && dims[d] == 0)
-                        throw new ValueError($"zero-size array to reduction operation {funcname} which has no identity");
-            }
+                ValidateReductionWithoutIdentity(a.Shape, flags, @where, funcname);
+
+            // An explicit dtype can narrow the input before comparison. The iterator casts to that loop
+            // independently of the out descriptor.
+            if (dtype is not null)
+                return MaxMinThroughIterator(a, flags, keepdims, @out, @where, loop, hasInitial ? seed : null, op);
 
             bool flat = Array.TrueForAll(flags, f => f);
             int ax = flat ? -1 : Array.IndexOf(flags, true);
@@ -1823,7 +1836,7 @@ namespace NumSharp.Backends
         /// <param name="op">The reduction.</param>
         /// <returns><paramref name="out"/>, or the fresh result.</returns>
         private unsafe NDArray MaxMinThroughIterator(NDArray a, bool[] flags, bool keepdims, NDArray @out, NDArray @where,
-            NPTypeCode loop, byte* seed, MinMaxOp op)
+            NPTypeCode loop, byte* seed, MinMaxOp op, NDArray temporalSeedSource = null, NDArray temporalSeedOutput = null)
         {
             // COPY_IF_OVERLAP: an input or mask that may share memory with the out is read from a copy, as NumPy's iterator
             // does (the out is written while they are still read).
@@ -1834,7 +1847,9 @@ namespace NumSharp.Backends
             {
                 if (@out is not null)
                 {
-                    if (NDMemOverlap.SolveMayShareMemory(@out, a, 0) != MemOverlap.No)
+                    // The temporal seed depends on whether NumPy's bounded overlap test would make a copy.
+                    long overlapWork = temporalSeedSource is null ? 0 : 1;
+                    if (NDMemOverlap.SolveMayShareMemory(@out, a, overlapWork) != MemOverlap.No)
                         input = inputCopy = a.copy('K');
                     if (mask is not null && NDMemOverlap.SolveMayShareMemory(@out, mask, 0) != MemOverlap.No)
                         mask = maskCopy = mask.copy('K');
@@ -1848,25 +1863,12 @@ namespace NumSharp.Backends
                 // The result: the out, or a fresh array in the loop dtype laid out in the iteration order
                 // (npyiter_new_temp_array).
                 result = @out ?? NewArray(loop, it.ResultDims.Length == 0 ? Shape.Scalar : new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
-                long skip = 0;
-                if (seed != null)
-                {
-                    // raw_array_assign_scalar: the initial value, cast from the loop dtype into the result's.
-                    using var init = NewArray(loop, Shape.Scalar, false);
-                    Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
-                    UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
-                }
-                else if (result.size > 0)
-                {
-                    // PyArray_CopyInitialReduceValues: each output's first element, cast from the INPUT's dtype into the
-                    // result's (the original input — NumPy copies from the operand, not from an overlap copy).
-                    var first = new Slice[flags.Length];
-                    for (int d = 0; d < flags.Length; d++)
-                        first[d] = flags[d] ? (keepdims ? new Slice(0, 1) : Slice.Index(0)) : Slice.All;
-                    using var view = flags.Length == 0 ? a.view() : a[first];
-                    UnmanagedStorage.Copyto(result, view, NPY_CASTING.NPY_UNSAFE_CASTING);
-                    skip = result.size;
-                }
+                // The independent out receives the first value through the original temporal descriptors
+                // before the loop reads its ticks. NumPy seeds an overlap-protection temporary numerically.
+                long skip = temporalSeedSource is not null && inputCopy is null
+                    ? InitializeTemporalReduction(temporalSeedOutput, temporalSeedSource, flags, keepdims,
+                        temporalSeedSource.dtype, seedFromFirst: true, seed: 0)
+                    : InitializeReduction(result, a, flags, keepdims, loop, seed);
 
                 RunMaxMin(it, result, input, mask, loop, skip, op);
                 if (@out is not null)
@@ -1944,6 +1946,9 @@ namespace NumSharp.Backends
                         default: it.Run(o, oT, x, xT, m, loop, skip, NumPyMinMaxLoops.Seq<Half, HalfFMinRule>()); break;
                     }
 
+                    break;
+                case NPTypeCode.Complex64:
+                    it.Run(o, oT, x, xT, m, loop, skip, NumPyComplex64Loops.Extremum(op));
                     break;
                 case NPTypeCode.Complex:
                     switch (op)

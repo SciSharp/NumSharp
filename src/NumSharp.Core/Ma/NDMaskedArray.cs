@@ -45,12 +45,13 @@ namespace NumSharp
     ///     NumPy's MaskedArray holds views over its base — so the caller keeps the source arrays alive.
     ///     </para>
     /// </summary>
-    public class NDMaskedArray
+    public partial class NDMaskedArray
     {
         /// <summary>The underlying data buffer. Never null. Masked positions still hold a data value
         /// (whatever the producing op left there); that value is semantically hidden but observable via
         /// <see cref="data"/> for parity with NumPy.</summary>
-        internal readonly NDArray _data;
+        private NDArray _dataOwner;
+        internal NDArray _data => FlagAwareData;
 
         /// <summary>The boolean mask (True = masked/ignored), or <c>null</c> for NumPy's <c>nomask</c>
         /// (no element masked). When non-null its shape equals <see cref="_data"/>'s shape. NOT readonly:
@@ -58,6 +59,13 @@ namespace NumSharp
         /// <see cref="MaskedArrayModule.putmask"/> CREATE or mutate the mask in place (NumPy's <c>__setitem__</c>
         /// promotes a <c>nomask</c> array to a real mask on the first masking write).</summary>
         internal NDArray _mask;
+
+        // NumPy's constructor and derivation flag. It can be set even if the mask is nomask or was copied.
+        internal bool _sharedmask;
+
+        /// <summary>Whether the mask is marked as shared by the MaskedArray operation that supplied it.</summary>
+        /// <remarks>The flag follows NumPy's metadata through views and copies. It can differ from the actual buffer aliasing.</remarks>
+        public bool sharedmask => _sharedmask;
 
         /// <summary>NumPy's <c>MaskedArray._fill_value</c>: the stored fill as an array (0-d, or N-d for NumPy's deprecated
         /// non-scalar fill), or null for NumPy's None — no fill set or read yet, so <see cref="fill_value"/> will
@@ -127,8 +135,15 @@ namespace NumSharp
         ///     it validates nothing but <paramref name="data"/> - a mask of another shape or dtype, or a fill value of another
         ///     dtype, is stored as given and fails later in whatever reads it. To build a masked array from user data, use
         ///     <c>np.ma.array</c> / <c>np.ma.masked_array</c>, which check, broadcast and convert as NumPy does.
+        ///     A caller-supplied mask sets <see cref="sharedmask"/> so <see cref="unshare_mask()"/> can detach it.
         /// </remarks>
         public NDMaskedArray(NDArray data, NDArray mask, NDArray fill_value = null)
+            : this(data, mask, fill_value, mask is not null) { }
+
+        // Results with freshly computed data and mask start with NumPy's default metadata.
+        internal NDMaskedArray(NDArray data, NDArray mask) : this(data, mask, null, false) { }
+
+        private NDMaskedArray(NDArray data, NDArray mask, NDArray fillValue, bool sharedMask)
         {
             // Data is the one invariant that must always hold — every property and the printer dereference it.
             if (data is null)
@@ -139,11 +154,13 @@ namespace NumSharp
             // returned. The view belongs to this masked array, so no scope may dispose it (Own). A
             // numpy.char.chararray is stored the same way: NumPy's masked chararray keeps it as _baseclass (its .data
             // is a chararray and its comparisons strip), which is not modelled either.
-            _data = NDSubclass.KindOf(data) != NDSubclassKind.None ? MaskedArrayModule.Own(NDSubclass.PlainView(data)) : data;
+            _dataOwner = NDSubclass.KindOf(data) != NDSubclassKind.None ? MaskedArrayModule.Own(NDSubclass.PlainView(data)) : data;
+            _initialDataFlags = _dataOwner.Shape.Flags & IndependentFlags;
             _mask = NDSubclass.KindOf(mask) == NDSubclassKind.Matrix
                 ? MaskedArrayModule.Own(NDSubclass.PlainView(mask))
                 : mask;
-            _fill_value = fill_value;
+            _fill_value = fillValue;
+            _sharedmask = sharedMask;
         }
 
         /// <summary>
@@ -165,8 +182,8 @@ namespace NumSharp
         ///     a stored array (<c>_fill_value[()] = target</c>), so once a fill was set or read, setting it on either array
         ///     reaches the other (<c>x[1:].fill_value = 7</c> changes <c>x.fill_value</c>, also for <c>x.copy()</c>, the
         ///     masked ufuncs and the operators — probed). With nothing stored yet each array materializes its own default.
-        ///     NumPy's other <c>_update_from</c> attributes (<c>_sharedmask</c>, <c>_isfield</c>, <c>_baseclass</c>,
-        ///     <c>_optinfo</c>) have no NumSharp model and are not copied. Decide per construction site: NumPy does NOT run
+        ///     The shared-mask flag is copied as metadata. NumPy's remaining attributes (<c>_isfield</c>, <c>_baseclass</c>,
+        ///     <c>_optinfo</c>) have no NumSharp model. Decide per construction site: NumPy does NOT run
         ///     it for every derived array (its <see cref="real"/>/<see cref="imag"/>/<see cref="mT"/>/take/reductions come
         ///     back soft with the default fill value), and a new array or view OF a masked array runs
         ///     <see cref="FinalizeFrom"/> instead (a converted copy of the fill).
@@ -185,6 +202,7 @@ namespace NumSharp
                 throw new ArgumentNullException(nameof(source));
             _fill_value = MaskedArrayModule.InheritFill(source._fill_value, source._data.dtype, _data.dtype);
             _hardmask = source._hardmask;
+            _sharedmask = source._sharedmask;
             return this;
         }
 
@@ -227,6 +245,7 @@ namespace NumSharp
                 ? inherited
                 : MaskedArrayModule.StoreFill(inherited, _data.dtype);
             _hardmask = source._hardmask;
+            _sharedmask = source._sharedmask;
             return this;
         }
 
@@ -235,7 +254,7 @@ namespace NumSharp
         /// write through it reaches the masked array. Masked positions are included with whatever value the producing op
         /// left; use <see cref="filled(object)"/> to substitute them.</summary>
         /// <remarks>Each read allocates a view object; library code reads the field (<c>_data</c>) instead.</remarks>
-        public NDArray data => _data.view();
+        public virtual NDArray data => _data.view();
 
         /// <summary>The boolean mask (NumPy's <c>MaskedArray.mask</c>): a VIEW of the mask array, a new one per read
         /// (<c>self._mask.view()</c>, so the caller cannot change its dtype or shape in place), or the shared
@@ -322,6 +341,8 @@ namespace NumSharp
             // the memory). NOTE: `is null` (reference check) — `_mask == null` would invoke NDArray's ELEMENTWISE `==`.
             if (_mask is null)
                 return _data.view();
+            if (_data.dtype.RecordLayout is not null)
+                return NDRecordMask.FillMaskedRecords(this, fill_value);
 
             // A number given for TEXT data is formatted by `_check_fill_value` before the mask is read; the formatting
             // cannot fail, so with nothing masked the data is the answer and the formatting is skipped —
@@ -650,28 +671,28 @@ namespace NumSharp
         //    and return a mask-aware NDMaskedArray — matching NumPy, where `ma + nd`/`nd + ma` are MaskedArrays.
         /// <summary>Masked sum with an NDArray operand (mask = the masked operand's).</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDMaskedArray a, NDArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked sum with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDArray a, NDMaskedArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked difference with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDMaskedArray a, NDArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked difference with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDArray a, NDMaskedArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked product with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDMaskedArray a, NDArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked product with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDArray a, NDMaskedArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked division with an NDArray denominator.</summary>
         /// <param name="a">Numerator.</param><param name="b">Denominator NDArray.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDMaskedArray a, NDArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked division with an NDArray numerator.</summary>
         /// <param name="a">Numerator NDArray.</param><param name="b">Denominator masked array.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDArray a, NDMaskedArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked less-than with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&lt;b, masked bool.</returns>
         public static NDMaskedArray operator <(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
@@ -793,53 +814,53 @@ namespace NumSharp
             // through the result never reaches this array) in the new data's layout - 'C' when it is C-contiguous, 'F' when
             // F-contiguous, else 'K' - and the hard-mask flag carries over (`_update_from(obj)`).
             char maskOrder = data.Shape.IsContiguous ? 'C' : data.Shape.IsFContiguous ? 'F' : 'K';
-            return new NDMaskedArray(data, _mask?.astype(_mask.dtype, maskOrder), fill) { _hardmask = _hardmask };
+            return new NDMaskedArray(data, _mask?.astype(_mask.dtype, maskOrder), fill) { _hardmask = _hardmask, _sharedmask = _sharedmask };
         }
 
         // ── Arithmetic operators — compose the np.ma.* binary ufuncs; masks propagate (OR). ──
         /// <summary>Masked element-wise sum (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDMaskedArray a, NDMaskedArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked sum with a scalar/array-like right operand.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(NDMaskedArray a, object b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked sum with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a+b, masked.</returns>
-        public static NDMaskedArray operator +(object a, NDMaskedArray b) => np.ma.add(a, b);
+        public static NDMaskedArray operator +(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Add, a, b);
         /// <summary>Masked element-wise difference.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDMaskedArray a, NDMaskedArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked difference with a scalar/array-like right operand.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(NDMaskedArray a, object b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked difference with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a-b, masked.</returns>
-        public static NDMaskedArray operator -(object a, NDMaskedArray b) => np.ma.subtract(a, b);
+        public static NDMaskedArray operator -(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Subtract, a, b);
         /// <summary>Masked element-wise product.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDMaskedArray a, NDMaskedArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked product with a scalar/array-like right operand.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(NDMaskedArray a, object b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked product with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a*b, masked.</returns>
-        public static NDMaskedArray operator *(object a, NDMaskedArray b) => np.ma.multiply(a, b);
+        public static NDMaskedArray operator *(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Multiply, a, b);
         /// <summary>Masked element-wise true division (unsafe divides are additionally masked).</summary>
         /// <param name="a">Numerator.</param><param name="b">Denominator.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDMaskedArray a, NDMaskedArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked division with a scalar/array-like denominator.</summary>
         /// <param name="a">Numerator masked array.</param><param name="b">Denominator scalar/array-like.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(NDMaskedArray a, object b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Masked division with a scalar/array-like numerator.</summary>
         /// <param name="a">Numerator scalar/array-like.</param><param name="b">Denominator masked array.</param><returns>a/b, masked.</returns>
-        public static NDMaskedArray operator /(object a, NDMaskedArray b) => np.ma.divide(a, b);
+        public static NDMaskedArray operator /(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Divide, a, b);
         /// <summary>Element-wise negation, NumPy's <c>-x</c>: MaskedArray defines no <c>__neg__</c>, so ndarray's runs the
         /// plain <c>np.negative</c> and <c>__array_wrap__</c> wraps it (see <see cref="MaskedArrayModule.UfuncOperator(NDMaskedArray,Func{NDArray,NDArray})"/>):
         /// a masked slot holds the negated data (where <see cref="MaskedArrayModule.negative"/> writes the operand's data
         /// back), the mask is the operand's own mask object, and the fill value and hard mask carry over.</summary>
         /// <param name="a">Operand.</param><returns>-a, masked.</returns>
         /// <exception cref="TypeError">A bool or text operand (np.negative's refusal).</exception>
-        public static NDMaskedArray operator -(NDMaskedArray a) => np.ma.UfuncOperator(a, x => np.negative(x));
+        public static NDMaskedArray operator -(NDMaskedArray a) => a is NDMaskedRecords record ? record.__neg__() : np.ma.UfuncOperator(a, static x => np.negative(x));
 
         // ── Ordering operators — NumPy's MaskedArray._comparison (MaskedArrayModule.ComparisonOperator): the data is
         //    the plain comparison (no fill-back), the mask a COPY of the OR shrunk to nomask, the fill value cast to
@@ -1318,10 +1339,7 @@ namespace NumSharp
         /// <exception cref="AttributeError">Get or set on the <see cref="MaskedArrayModule.masked"/> singleton: NumPy's
         ///     <c>attributes of masked are not writeable</c> (its getter's materialization is an attribute write).</exception>
         /// <remarks>
-        ///     NumPy's method forms <c>get_fill_value()</c>/<c>set_fill_value()</c> are NOT offered as
-        ///     instance methods: a C# property named <c>fill_value</c> already reserves those exact accessor names,
-        ///     so use the property (<c>a.fill_value</c> / <c>a.fill_value = v</c>) or the module-level
-        ///     <see cref="MaskedArrayModule.set_fill_value(object,object)"/>.
+        ///     <see cref="GetFillValue"/> and <see cref="SetFillValue"/> are the method forms of this property.
         ///     <para>
         ///     <b>The state is NumPy's, for every dtype, and it depends on call history.</b> An array whose fill was never
         ///     set or read stores nothing; the getter then MATERIALIZES the default (<c>self._fill_value =
@@ -1369,6 +1387,13 @@ namespace NumSharp
             }
         }
 
+        /// <summary>Gets the fill value as NumPy's <c>get_fill_value()</c> does.</summary>
+        public object GetFillValue() => fill_value;
+
+        /// <summary>Sets the fill value as NumPy's <c>set_fill_value()</c> does.</summary>
+        /// <param name="value">The fill value, or null for NumPy's default.</param>
+        public void SetFillValue(object value = null) => fill_value = value;
+
         /// <summary>
         ///     The array a <see cref="fill_value"/> assignment leaves stored (NumPy's <c>fill_value.setter</c>):
         ///     <c>target = _check_fill_value(value, self.dtype)</c>, then the target itself when no fill is stored, else the
@@ -1399,20 +1424,23 @@ namespace NumSharp
             // NumPy's do. The target only feeds the write.
             using (target)
             {
-                // On a 0-d fill `[()] = ` is an ELEMENT assignment (PyArray_Pack of the target), which refuses an array with
-                // dimensions, even of size 1: bool takes a size-1 one by its truth, complex raises complex()'s TypeError and
-                // text a period-less text (probed 2.4.2). A stored N-d fill (the deprecated kind) is a broadcast copy instead.
-                if (stored.ndim == 0 && target.ndim > 0 && !(stored.typecode == NPTypeCode.Boolean && target.size == 1))
-                {
-                    if (stored.typecode == NPTypeCode.Complex)
-                        throw new TypeError("only 0-dimensional arrays can be converted to Python scalars");
-                    throw new ValueError(stored.typecode == NPTypeCode.String
-                        ? "setting an array element with a sequence"
-                        : "setting an array element with a sequence.");
-                }
-                np.copyto(stored, target, casting: "unsafe");
+                CopyFillValue(stored, target);
             }
             return stored;
+        }
+
+        private static void CopyFillValue(NDArray stored, NDArray target)
+        {
+            // A 0-d fill uses scalar assignment. An existing N-d fill uses a broadcast copy instead.
+            if (stored.ndim == 0 && target.ndim > 0 && !(stored.typecode == NPTypeCode.Boolean && target.size == 1))
+            {
+                if (stored.typecode == NPTypeCode.Complex)
+                    throw new TypeError("only 0-dimensional arrays can be converted to Python scalars");
+                throw new ValueError(stored.typecode == NPTypeCode.String
+                    ? "setting an array element with a sequence"
+                    : "setting an array element with a sequence.");
+            }
+            np.copyto(stored, target, casting: "unsafe");
         }
 
         // ── Instance shape/manipulation/selection — wire through to the np.ma.* module funcs (which apply
@@ -1434,18 +1462,21 @@ namespace NumSharp
                     throw new ArgumentException("matrix transpose with ndim < 2 is undefined");
                 // `masked_array(data=self._data.mT, mask=self.mask.mT)`: a NEW masked array over the swapped data with
                 // the swapped mask VIEW (shared memory) — soft, with the default fill value, inheriting nothing.
-                return new NDMaskedArray(np.swapaxes(_data, -2, -1), _mask is null ? null : np.swapaxes(_mask, -2, -1));
+                return new NDMaskedArray(np.swapaxes(_data, -2, -1), _mask is null ? null : np.swapaxes(_mask, -2, -1))
+                {
+                    _sharedmask = true
+                };
             }
         }
 
         /// <summary>The real part as a masked array (NumPy's <c>MaskedArray.real</c>): <c>self._data.real.view(type(self))</c>
         /// with <c>__setmask__(self._mask)</c> — the mask is COPIED, and the result is soft with the default fill value (the
         /// view of a plain array inherits nothing).</summary>
-        public NDMaskedArray real => new NDMaskedArray(_data.real, _mask?.copy());
+        public virtual NDMaskedArray real => new NDMaskedArray(_data.real, _mask?.copy());
 
         /// <summary>The imaginary part as a masked array (NumPy's <c>MaskedArray.imag</c>), built like <see cref="real"/>: the
         /// mask COPIED, soft, the default fill value. For a non-complex dtype every element is 0.</summary>
-        public NDMaskedArray imag => new NDMaskedArray(_data.imag, _mask?.copy());
+        public virtual NDMaskedArray imag => new NDMaskedArray(_data.imag, _mask?.copy());
 
         /// <summary>Flattened VIEW in row-major order (NumPy's <c>ravel</c>); mask flattened alike.</summary>
         /// <param name="order">'C' (row-major, default) or 'F' (column-major).</param><returns>The flattened masked array.</returns>
@@ -1699,11 +1730,14 @@ namespace NumSharp
 
         /// <summary>Complex conjugate (real data passes through); mask preserved (NumPy's <c>conj</c>).</summary>
         /// <returns>A masked array of conj(data).</returns>
-        public NDMaskedArray conj() => np.ma.conjugate(this);
+        public NDMaskedArray conj() => conjugate();
 
         /// <summary>Alias of <see cref="conj"/> (NumPy's <c>conjugate</c>).</summary>
         /// <returns>A masked array of conj(data).</returns>
-        public NDMaskedArray conjugate() => np.ma.conjugate(this);
+        public NDMaskedArray conjugate()
+            => typecode is NPTypeCode.Complex64 or NPTypeCode.Complex ? np.ma.conjugate(this) :
+                typecode is NPTypeCode.String or NPTypeCode.Void or NPTypeCode.DateTime64 or NPTypeCode.TimeDelta64
+                    ? throw new TypeError("cannot conjugate non-numeric dtype") : this;
 
         /// <summary>Dot product with masked slots treated as 0 — NumPy's <c>MaskedArray.dot(b, out=None, strict=False)</c>;
         /// with <paramref name="strict"/> the mask is propagated along the contracted axes first (see
@@ -1940,6 +1974,12 @@ namespace NumSharp
                 // Scalar-reducing index (x[0] on 1-D, x[i,j] on 2-D): return the value or the masked singleton.
                 if (subData.ndim == 0)
                 {
+                    if (subData.dtype.RecordLayout is not null)
+                    {
+                        if (subData.IsNumPyScalar)
+                            return MaskedArrayModule.Yield(scope, new NDMVoid(subData, subMask, _hardmask));
+                        return MaskedArrayModule.Yield(scope, new NDMaskedArray(subData, subMask).UpdateFrom(this));
+                    }
                     if (subMask is not null && np.any(subMask))
                         return np.ma.NDMasked;
                     return subData.GetAtIndex(0);
@@ -1947,7 +1987,10 @@ namespace NumSharp
                 // The sub-array inherits this array's fill value AND hard-mask flag, as NumPy's __getitem__ does
                 // (`dout._update_from(self)`), for a view and a fancy/boolean copy alike. A soft VIEW would let
                 // `x["0:3"][1] = 99` overwrite and unmask the parent's protected slot through the shared buffers.
-                return MaskedArrayModule.Yield(scope, new NDMaskedArray(subData, subMask).UpdateFrom(this));
+                NDMaskedArray result = new NDMaskedArray(subData, subMask).UpdateFrom(this);
+                if (subMask is not null)
+                    result._sharedmask = true;
+                return MaskedArrayModule.Yield(scope, result);
             }
             set => SetItem(indices, value);
         }
@@ -2072,7 +2115,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="element">The element as the storage decodes it (a string, null, or the NA object).</param>
         /// <returns>The Python type name.</returns>
-        private static string ElementPythonTypeName(object element) => element switch
+        internal static string ElementPythonTypeName(object element) => element switch
         {
             string => "str",
             null => "NoneType",
@@ -2085,13 +2128,13 @@ namespace NumSharp
         /// <remarks>The new mask is a FIELD store, so it is detached from every ambient scope
         /// (<see cref="MaskedArrayModule.Own"/>): it must live as long as this array, not as long as whichever
         /// scope happened to be open when the first masking write arrived.</remarks>
-        private void EnsureMask()
+        internal void EnsureMask()
         {
             if (_mask is null)
                 // DIMENSIONS only, never _data.Shape: a strided/offset _data view carries strides + a
                 // larger bufferSize, and np.zeros(that Shape) builds a strided zeros over the base buffer
                 // whose materialized tail is garbage (see MaskedArrayModule.DimsOf). Size the mask by dims.
-                _mask = MaskedArrayModule.Own(np.zeros(new Shape(_data.Shape.dimensions, copy: false), np.@bool));
+                _mask = MaskedArrayModule.Own(np.zeros(new Shape(_data.Shape.dimensions, copy: false), NDRecordMask.MaskRecordType(dtype)));
         }
 
         /// <summary>Sets <c>x.flat[indices] = values</c> (mask-aware) — NumPy's <c>MaskedArray.put</c>, the instance form of
@@ -2135,7 +2178,7 @@ namespace NumSharp
         // ── Conversion / export + the hard/shared-mask flag surface (NumPy's tolist/tobytes/tofile/view +
         //    hardmask/sharedmask/recordmask/baseclass/unshare_mask/ids/iscontiguous). tolist and tobytes are
         //    genuine value exports; view reinterprets the data dtype. hardmask reports the REAL hard/soft
-        //    state (see _hardmask); sharedmask is not offered (NumSharp does not track mask sharing); every
+        //    state (see _hardmask); sharedmask reports the mask flag (see _sharedmask); every
         //    array is non-structured, so recordmask is the plain mask. ──
 
         /// <summary>
@@ -2163,6 +2206,7 @@ namespace NumSharp
                 using var filledData = filled(fill_value);
                 return BuildNestedList(filledData, null);
             }
+            NDRecordMask.CheckListIndexing(_mask);
             // Default ⇒ null at masked positions (NumPy's None).
             return BuildNestedList(_data, _mask);
         }
@@ -2192,7 +2236,9 @@ namespace NumSharp
         {
             if (dim == shape.Length) // scalar leaf: null when masked, else the boxed element
             {
-                object v = (mask is not null && mask.GetAtIndex<bool>(flat)) ? null : data.GetAtIndex(flat);
+                object v = mask?.dtype.RecordLayout is not null
+                    ? ApplyFieldMask(data.GetAtIndex(flat), mask.GetAtIndex(flat))
+                    : (mask is not null && mask.GetAtIndex<bool>(flat)) ? null : data.GetAtIndex(flat);
                 flat++;
                 return v;
             }
@@ -2200,6 +2246,17 @@ namespace NumSharp
             for (long i = 0; i < shape[dim]; i++)
                 arr[i] = BuildNestedRec(data, mask, shape, dim + 1, ref flat);
             return arr;
+        }
+
+        private static object ApplyFieldMask(object value, object mask)
+        {
+            if (mask is bool hidden)
+                return hidden ? null : value;
+            object[] fields = (object[])value;
+            object[] flags = (object[])mask;
+            for (int i = 0; i < fields.Length; i++)
+                fields[i] = ApplyFieldMask(fields[i], flags[i]);
+            return fields;
         }
 
         /// <summary>
@@ -2267,7 +2324,7 @@ namespace NumSharp
             var fillCopy = storedFill && (dtype is null || fill_value is not null)
                 ? MaskedArrayModule.StoreFill(_fill_value, _data.dtype)
                 : null;
-            var r = new NDMaskedArray(nd, null, fillCopy) { _hardmask = _hardmask };
+            NDMaskedArray r = new NDMaskedArray(nd, null, fillCopy) { _hardmask = _hardmask, _sharedmask = _sharedmask };
             if (_mask is not null)
             {
                 // The dtype setter: `self._mask.shape = self.shape`. A same-itemsize view keeps the shape; an itemsize change
@@ -2297,8 +2354,7 @@ namespace NumSharp
         /// <exception cref="ValueError"><see cref="NDArray.getfield"/>'s refusals: a negative offset (<c>offset is
         ///     negative</c>), a field past the element (<c>new type plus offset is larger than original type</c>).</exception>
         /// <exception cref="TypeError"><see cref="NDArray.getfield"/>'s <c>Cannot get/set field of an object array</c>.</exception>
-        /// <exception cref="NotSupportedException"><see cref="NDArray.getfield"/>'s refusal of a non-native field
-        ///     descriptor.</exception>
+        /// <exception cref="NotSupportedException">A zero-width string or void field descriptor.</exception>
         /// <remarks>
         ///     The stored fill is copied at THIS array's dtype and read back at the field's (a float64 fill 7.0 reads
         ///     <c>np.float32(7.0)</c> on a float32 field, as NumPy's getter converts it); setting the field's fill leaves this
@@ -2313,7 +2369,7 @@ namespace NumSharp
             // the field leaves this array's fill alone); the mask is the same memory over the same shape (a getfield never
             // changes the shape), so it rides along as a view.
             var fillCopy = _fill_value is null ? null : MaskedArrayModule.StoreFill(_fill_value, _data.dtype);
-            var r = new NDMaskedArray(field, _mask?.view(), fillCopy) { _hardmask = _hardmask };
+            NDMaskedArray r = new NDMaskedArray(field, _mask?.view(), fillCopy) { _hardmask = _hardmask, _sharedmask = _sharedmask };
             return MaskedArrayModule.Yield(scope, r);
         }
 
@@ -2346,7 +2402,7 @@ namespace NumSharp
         ///     Footgun: it is the stored data object itself, not a view of it (identity is NumPy's point): disposing it
         ///     releases this masked array's data. API-parity batch 12.
         /// </remarks>
-        public NDArray @base => _data;
+        public NDArray @base => ProtocolOwnsData ? null : _dataOwner;
 
         /// <summary>The device the masked array lives on: always <c>"cpu"</c> (NumPy's <c>MaskedArray.device</c>, inherited
         ///     from ndarray; NumSharp is single-device and CPU-resident). API-parity batch 12.</summary>
@@ -2416,47 +2472,33 @@ namespace NumSharp
         /// <see cref="harden_mask()"/> has been called, so a plain-value assignment can no longer unmask a slot;
         /// false (the default) after <see cref="soften_mask()"/>. See <see cref="_hardmask"/> for the honored
         /// assignment paths and the propagation-scope limits.</summary>
-        /// <remarks>NumPy's <c>sharedmask</c> flag is deliberately NOT offered: NumSharp cannot track whether a
-        /// mask is shared (a view/<see cref="real"/>/<see cref="imag"/>/<see cref="view(DType, object)"/> aliases it), and
-        /// no fixed value is faithful — NumPy reports True right after <c>array(data, mask=…)</c> yet False after
-        /// an op or <see cref="unshare_mask()"/>. Since a bogus False would invite mutating a shared mask, just
-        /// call <see cref="unshare_mask()"/> before an in-place mask write on a possibly-aliased array.</remarks>
         public bool hardmask => _hardmask;
 
         /// <summary>The record mask (NumPy's <c>MaskedArray.recordmask</c>): for a non-structured array — every
         /// array in NumSharp, which has no structured dtypes — this is just the element mask (the
         /// <see cref="MaskedArrayModule.nomask"/> sentinel when nothing is masked).</summary>
-        public NDArray recordmask => mask;
+        public virtual NDArray recordmask => mask;
 
         /// <summary>The class of the underlying data (NumPy's read-only <c>MaskedArray.baseclass</c>); always
         /// <see cref="NDArray"/> in NumSharp, whose masked array wraps a plain <see cref="NDArray"/>.</summary>
-        public Type baseclass => typeof(NDArray);
+        public virtual Type baseclass => typeof(NDArray);
 
         /// <summary>
-        ///     Ensures the mask is not shared with any other array (NumPy's <c>unshare_mask</c>) by COPYING it,
-        ///     then returns this array. Reach for it before a mutating write when the mask may be aliased — the
-        ///     view-returning members (<see cref="real"/>/<see cref="imag"/>/<see cref="view(DType, object)"/> and a
-        ///     basic-slice index) share the mask reference, so an in-place mask write would otherwise reach the
-        ///     source. A no-op for a <c>nomask</c> array.
+        ///     Copies an explicit mask when <see cref="sharedmask"/> is true and clears that flag.
         /// </summary>
-        /// <returns>This masked array (with an owned mask).</returns>
+        /// <returns>This masked array.</returns>
         /// <remarks>
-        ///     NumSharp cannot track whether a mask is actually shared (there is no <c>sharedmask</c> state),
-        ///     so — unlike NumPy, which copies only WHEN shared — this copies unconditionally when a mask is present;
-        ///     the end state (an unshared mask) is identical, only a redundant copy of an already-owned mask differs.
-        ///     <para>
-        ///     <b>Ownership.</b> The new copy is a field store: it is detached from every ambient scope
-        ///     (<see cref="MaskedArrayModule.Own"/>) so it lives as long as this array — a scope open around the call
-        ///     must not dispose the mask this array now holds. The SUPERSEDED mask is deliberately NOT disposed: the
-        ///     whole point of unsharing is that other arrays may still read it, so it stays with whoever created it
-        ///     (released when they dispose it, else by the finalizer). A caller that knows it was the only holder can
-        ///     read <c>mask</c> first and dispose that buffer itself after the call.
-        ///     </para>
+        ///     The replacement mask is detached from ambient scopes. Other arrays may still reference the old mask.
         /// </remarks>
         public NDMaskedArray unshare_mask()
         {
+            if (!_sharedmask)
+                return this;
+            if (this is NDMaskedConstant)
+                throw new AttributeError("attributes of masked are not writeable");
             if (_mask is not null)
                 _mask = MaskedArrayModule.Own(_mask.copy());
+            _sharedmask = false;
             return this;
         }
 
@@ -2468,74 +2510,74 @@ namespace NumSharp
         //    wrappers (fill-back of the left operand's data). ──
         /// <summary>Masked element-wise modulo (division-by-zero additionally masked).</summary>
         /// <param name="a">Numerator.</param><param name="b">Divisor.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with a scalar/array-like divisor.</summary>
         /// <param name="a">Numerator masked array.</param><param name="b">Divisor scalar/array-like.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with a scalar/array-like numerator.</summary>
         /// <param name="a">Numerator scalar/array-like.</param><param name="b">Divisor masked array.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with an NDArray divisor.</summary>
         /// <param name="a">Numerator.</param><param name="b">Divisor NDArray.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
         /// <summary>Masked modulo with an NDArray numerator.</summary>
         /// <param name="a">Numerator NDArray.</param><param name="b">Divisor masked array.</param><returns>a%b, masked.</returns>
-        public static NDMaskedArray operator %(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.remainder(x, y), remainderDomain: true);
+        public static NDMaskedArray operator %(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.Mod, a, b);
 
         /// <summary>Masked bitwise AND (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right NDArray.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
         /// <summary>Masked bitwise AND with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a&amp;b, masked.</returns>
-        public static NDMaskedArray operator &(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_and(x, y));
+        public static NDMaskedArray operator &(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseAnd, a, b);
 
         /// <summary>Masked bitwise OR (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right NDArray.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
         /// <summary>Masked bitwise OR with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a|b, masked.</returns>
-        public static NDMaskedArray operator |(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_or(x, y));
+        public static NDMaskedArray operator |(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseOr, a, b);
 
         /// <summary>Masked bitwise XOR (mask = OR of operands').</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDMaskedArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDMaskedArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDMaskedArray a, object b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDMaskedArray a, object b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(object a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(object a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right NDArray.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDMaskedArray a, NDArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDMaskedArray a, NDArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
         /// <summary>Masked bitwise XOR with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a^b, masked.</returns>
-        public static NDMaskedArray operator ^(NDArray a, NDMaskedArray b) => np.ma.UfuncOperator(a, b, (x, y) => np.bitwise_xor(x, y));
+        public static NDMaskedArray operator ^(NDArray a, NDMaskedArray b) => np.ma.MaskedBinaryOperator(BinaryOp.BitwiseXor, a, b);
 
         /// <summary>Bitwise NOT / invert, NumPy's <c>~x</c>: ndarray's <c>__invert__</c> runs <c>np.bitwise_not</c> on the
         /// data and <c>__array_wrap__</c> wraps it (a masked slot holds the inverted data, the mask is the operand's own
         /// mask object, the fill value and hard mask carry over). NumPy has no <c>np.ma.invert</c> module function.</summary>
         /// <param name="a">Operand.</param><returns>~a, masked.</returns>
         /// <exception cref="TypeError">A float / complex / text operand (np.invert's refusal).</exception>
-        public static NDMaskedArray operator ~(NDMaskedArray a) => np.ma.Invert(a);
+        public static NDMaskedArray operator ~(NDMaskedArray a) => a is NDMaskedRecords record ? record.__invert__() : np.ma.Invert(a);
     }
 
     /// <summary>
@@ -2565,7 +2607,17 @@ namespace NumSharp
         ///     (<c>ReferenceEquals(x, np.ma.masked)</c>: the var / std / average and set-operation paths) treat it as an
         ///     ordinary fully masked scalar. Use <see cref="MaskedArrayModule.masked"/> rather than building one.</para>
         /// </remarks>
-        public NDMaskedConstant() : base(MaskedArrayModule.Own(NDArray.Scalar(0.0d)), MaskedArrayModule.Own(NDArray.Scalar(true))) { }
+        public NDMaskedConstant() : base(MaskedArrayModule.Own(NDArray.Scalar(0.0d)), MaskedArrayModule.Own(NDArray.Scalar(true)))
+        {
+            _sharedmask = true;
+        }
+
+        /// <summary>Preserves the state of NumPy's shared masked constant during finalization.</summary>
+        public override void __array_finalize__(object obj)
+        {
+            if (!ReferenceEquals(this, np.ma.masked))
+                base.__array_finalize__(obj);
+        }
 
         /// <summary>Renders as the bare token <c>masked</c>, as NumPy prints its singleton.</summary>
         /// <returns>The string <c>"masked"</c>.</returns>
@@ -2884,7 +2936,8 @@ namespace NumSharp
             var m = (a as NDMaskedArray)?._mask;
             if (m is not null)
                 return m;
-            return np.zeros(DimsOf(AsData(a)), np.@bool);
+            NDArray data = AsData(a);
+            return np.zeros(DimsOf(data), NDRecordMask.MaskRecordType(data.dtype));
         }
 
         /// <summary>
@@ -3037,23 +3090,45 @@ namespace NumSharp
             // (`__array_finalize__` over the same data: `_mask = _mask.view()`) — shared memory, not the same object; with
             // ndmin the view takes the data's new leading axes.
             NDArray existing = source?._mask;
+            bool copyMask = copy || (source is not null && source.ndim != d.ndim);
             if (existing is not null)
             {
-                existing = copy ? existing.copy() : existing.view();
+                existing = copyMask ? existing.copy() : existing.view();
                 if (existing.ndim != d.ndim)
                     existing = existing.reshape(new Shape(d.Shape.dimensions, copy: false));
             }
             NDArray m;
+            bool shared = source?._sharedmask ?? false;
             if (mask is null || ReferenceEquals(mask, nomask))
             {
                 // Case 1, no mask in input: keep the data's mask, or erase it (nomask with shrink, a full False array without).
-                m = keep_mask ? existing : (shrink ? null : np.zeros(DimsOf(d), np.@bool));
+                m = keep_mask ? existing : (shrink ? null : np.zeros(DimsOf(d), NDRecordMask.MaskRecordType(d.dtype)));
+                if (m is null && d.dtype.RecordLayout is not null)
+                    m = np.zeros(DimsOf(d), NDRecordMask.MaskRecordType(d.dtype));
+                if (keep_mask && data is not Array)
+                    shared = !copyMask;
             }
             else
             {
                 // Case 2, a mask in input: OR it with the data's own mask (keep_mask), or let it replace that mask.
-                var given = MaskArgument(mask, d, copy);
-                m = existing is null || !keep_mask ? given : np.logical_or(given, existing);
+                NDArray given = MaskArgument(mask, d, copyMask, out bool sameShape);
+                bool merge = existing is not null && keep_mask;
+                bool initialRecordMask = existing is null && keep_mask && d.dtype.RecordLayout is not null;
+                if (initialRecordMask)
+                {
+                    // NumPy's __array_finalize__ gives a structured data view an all-false mask.
+                    // __new__ merges the supplied mask into it instead of adopting the supplied buffer.
+                    m = np.zeros(DimsOf(d), given.dtype);
+                    NDRecordMask.OrPackedMask(m, given, normalize: true);
+                }
+                else if (merge && given.dtype.RecordLayout is not null)
+                {
+                    m = given.copy();
+                    NDRecordMask.OrPackedMask(m, existing);
+                }
+                else
+                    m = merge ? np.logical_or(given, existing) : given;
+                shared = !initialRecordMask && !merge && sameShape && !copyMask;
             }
             // NumPy 2.5.4's `__new__`: a given fill_value is checked (and may raise); an inherited one
             // (`getattr(data, '_fill_value', None)`) is checked when the dtype is the data's, and converted with its errors
@@ -3069,6 +3144,7 @@ namespace NumSharp
             // hard_mask=None inherits the data's hardness (`getattr(data, '_hardmask', False)`); true bakes the hardness in at
             // construction, so the very first assignment already refuses to unmask.
             result._hardmask = hard_mask ?? source?._hardmask ?? false;
+            result._sharedmask = shared;
             return Yield(scope, result);
         }
 
@@ -3081,6 +3157,7 @@ namespace NumSharp
         /// <param name="d">The (possibly cast) data the mask is for.</param>
         /// <param name="copy">The constructor's <c>copy=</c>: false lets a boolean <see cref="NDArray"/> mask of the data's
         ///     shape be used as is.</param>
+        /// <param name="sameShape">Whether the supplied mask needed no resizing or reshaping.</param>
         /// <returns>A boolean mask with <paramref name="d"/>'s shape: the caller's own array when it already is one (and
         ///     <paramref name="copy"/> is false), otherwise a fresh array.</returns>
         /// <exception cref="MaskError">The mask's size is neither one nor the data's size, and its shape is not the data's.</exception>
@@ -3088,24 +3165,41 @@ namespace NumSharp
         /// when no conversion is needed, and <c>_data._mask = mask</c> then ADOPTS it: <c>x._mask is m</c>, a masked write
         /// such as <c>x[1] = masked</c> lands in the caller's array, and a write to the caller's array shows through
         /// <c>x</c> (probed on 2.4.2). A converted, resized or reshaped mask is a new array.</remarks>
-        private static NDArray MaskArgument(object mask, NDArray d, bool copy)
+        private static NDArray MaskArgument(object mask, NDArray d, bool copy, out bool sameShape)
         {
+            if (d.dtype.RecordLayout is not null)
+                return RecordMaskArgument(mask, d, copy, out sameShape);
             // `mask is True` / `mask is False`: a full mask of that value, whatever the data's shape.
             if (mask is bool flag)
+            {
+                sameShape = true;
                 return flag ? np.ones(DimsOf(d), np.@bool) : np.zeros(DimsOf(d), np.@bool);
+            }
             var raw = AsData(mask);
+            if (raw.dtype.RecordLayout is not null)
+                return FitConvertedRecordMask(ConvertRecordToBooleanMask(raw), d, out sameShape);
+
             // The size test needs no element, so it runs before a text mask's truth values are read.
-            bool sameShape = CheckMaskFitsData(raw, d);
+            sameShape = CheckMaskFitsData(raw, d);
             // `np.array(mask, copy=False, dtype=bool)` of a boolean ndarray is that array: adopted, not copied. (A C# bool[]
             // is a fresh conversion either way; AsData built it, so it is ours.)
             if (!copy && sameShape && mask is NDArray && raw.typecode == NPTypeCode.Boolean)
                 return raw;
             // np.array(mask, dtype=bool): non-zero numbers and non-empty text are True (a fresh array).
-            var converted = raw.astype(np.@bool);
+            NDArray converted;
+            if (raw.typecode == NPTypeCode.String && raw.Storage.UsesByteStrides)
+            {
+                // A fixed-width record field can have an unaligned byte stride. The descriptor transfer reads it
+                // in place and allocates just the Boolean mask that NumPy creates for this conversion.
+                converted = np.empty_like(raw, dtype: DType.Boolean);
+                np.copyto(converted, raw, casting: "unsafe");
+            }
+            else
+                converted = raw.astype(np.@bool);
             if (sameShape)
                 return converted;
             // np.resize repeats the one element over the data; np.reshape lays a same-size mask out in the data's shape.
-            return raw.size == 1 ? np.resize(converted, DimsOf(d)) : np.reshape(converted, DimsOf(d));
+            return ReshapeConvertedMask(converted, d);
         }
 
         /// <summary>
@@ -3291,7 +3385,12 @@ namespace NumSharp
                 // Complex fills as (1e20+0j): NumPy's default_fill_value(complex) is a COMPLEX scalar, not a
                 // bare double — so a call site reading it (e.g. via `fill_value`) sees the complex value NumPy
                 // does, and the imaginary part is an honest 0 rather than absent.
-                case NPTypeCode.Complex: return new Complex(1e20d, 0d);
+                case NPTypeCode.Complex:
+                case NPTypeCode.Complex64: return new Complex(1e20d, 0d);
+                case NPTypeCode.DateTime64:
+                    return obj.DatetimeMetadata is { IsGeneric: false, num: 1 } ? DateTime64Value.NaT : "?";
+                case NPTypeCode.TimeDelta64:
+                    return obj.DatetimeMetadata is { IsGeneric: false, num: 1 } ? TimeDelta64Value.NaT : "?";
                 case NPTypeCode.Half:
                 case NPTypeCode.Single:
                 case NPTypeCode.Double:
@@ -3365,6 +3464,14 @@ namespace NumSharp
         /// </remarks>
         internal static NDArray DefaultFill(DType ndtype)
         {
+            if (ndtype.RecordLayout is not null)
+                return NDRecordMask.AppendDefaultFill(ndtype);
+            if (ndtype.DatetimeMetadata.HasValue)
+            {
+                object temporalFill = np.ma.default_fill_value(ndtype);
+                return temporalFill is string text ? NDArray.WritableScalar(text)
+                    : Backends.UnmanagedStorage.FromAnyScalar(temporalFill, ndtype);
+            }
             // `if ndtype.kind == "u": fill_value = np.uint(fill_value)`: the unsigned default is a uint64 scalar, so it stays
             // a same-kind cast into an unsigned array (NumPy 2.0's cast-safety change).
             // The stored fill is an ARRAY (np.array(...)), written in place by a later fill_value assignment, so it is built
@@ -3431,6 +3538,8 @@ namespace NumSharp
         {
             if (fill_value is null)
                 return null;
+            if (ndtype.RecordLayout is not null)
+                return StructuredFillValue(fill_value, ndtype);
             bool textData = ndtype.typecode == NPTypeCode.String;
             switch (fill_value)
             {
@@ -3515,6 +3624,10 @@ namespace NumSharp
             NDArray converted;
             try
             {
+                // A temporal fill keeps the destination's time unit and byte order.
+                if (ndtype.DatetimeMetadata.HasValue)
+                    return fill_value is NDArray source ? source.astype(ndtype, copy: true)
+                        : Backends.UnmanagedStorage.FromAnyScalar(fill_value, ndtype);
                 // `np.asarray(fill_value, dtype=ndtype)` is PyArray_FromAny with a forced cast: a Python scalar is packed
                 // into a new 0-d array of ndtype (raising for a value that does not fit), a NumPy scalar or an array comes
                 // back as an array for the cast below.
@@ -3850,6 +3963,8 @@ namespace NumSharp
             var r = new NDMaskedArray(AsData(a).copy(order), source?._mask?.copy(order));
             if (source is not null)
                 r.UpdateFrom(source);
+            else
+                r._sharedmask = a is not Array;
             return Yield(scope, r);
         }
 
@@ -4251,7 +4366,8 @@ namespace NumSharp
         /// <returns>A new all-False boolean <see cref="NDArray"/>.</returns>
         /// <exception cref="ValueError"><paramref name="newshape"/> has a negative dimension (<c>negative dimensions are not
         ///     allowed</c>).</exception>
-        public NDArray make_mask_none(Shape newshape, DType dtype = null) => np.zeros(newshape, np.@bool);
+        public NDArray make_mask_none(Shape newshape, DType dtype = null)
+            => np.zeros(newshape, dtype is null ? DType.Boolean : NDRecordMask.MaskRecordType(dtype));
 
         /// <summary>
         ///     Combines two masks with logical-OR (NumPy's <c>mask_or</c>): a <see cref="nomask"/> / <c>false</c> operand
@@ -4704,7 +4820,9 @@ namespace NumSharp
             // `if result is not self and result.shape == () and m: return masked`.
             if (result.ndim == 0 && m.GetBoolean())
                 return Yield(scope, NDMasked);
-            return Yield(scope, new NDMaskedArray(result, m).UpdateFrom(x));
+            NDMaskedArray wrapped = new NDMaskedArray(result, m).UpdateFrom(x);
+            wrapped._sharedmask = false;
+            return Yield(scope, wrapped);
         }
 
         /// <summary>
@@ -4726,11 +4844,12 @@ namespace NumSharp
         /// <exception cref="IncorrectShapeException">The operands do not broadcast together.</exception>
         /// <remarks>Scoped by hand: the operands' full masks, the OR and the domain predicate are reclaimed; only the
         /// result's data and mask leave.</remarks>
-        internal NDMaskedArray UfuncOperator(object a, object b, Func<NDArray, NDArray, NDArray> f, bool remainderDomain = false)
+        internal NDMaskedArray UfuncOperator(object a, object b, Func<NDArray, NDArray, NDArray> f,
+            bool remainderDomain = false, bool weakScalars = false)
         {
             using var scope = NDScope.Open();
-            var da = AsData(a);
-            var db = AsData(b);
+            NDArray da = weakScalars ? AsPassThroughOperand(a) : AsData(a);
+            NDArray db = weakScalars ? AsPassThroughOperand(b) : AsData(b);
             var result = f(da, db);
             var mo = mask_or(getmaskarray(a), getmaskarray(b));
             NDArray m = ReferenceEquals(mo, nomask) ? null : mo;
@@ -4756,6 +4875,7 @@ namespace NumSharp
                 r.UpdateFrom(sa);
             else if (b is NDMaskedArray sb)
                 r.UpdateFrom(sb);
+            r._sharedmask = false;
             return Yield(scope, r);
         }
 
@@ -4781,6 +4901,18 @@ namespace NumSharp
         /// the result's data and mask leave.</remarks>
         internal NDMaskedArray ComparisonOperator(ComparisonOp op, object left, object right)
         {
+            if (op is not (ComparisonOp.Equal or ComparisonOp.NotEqual))
+            {
+                if (left is NDMaskedRecords record)
+                    return RecordOrderingExpression(op, left, right, record, recordIsLeft: true);
+                if (right is NDMaskedRecords reflectedRecord)
+                    return RecordOrderingExpression(op, left, right, reflectedRecord, recordIsLeft: false);
+            }
+            return MaskedComparisonCore(op, left, right);
+        }
+
+        internal NDMaskedArray MaskedComparisonCore(ComparisonOp op, object left, object right)
+        {
             using var scope = NDScope.Open();
             var self = left as NDMaskedArray;
             object other = right;
@@ -4792,6 +4924,8 @@ namespace NumSharp
             // `mask = mask_or(smask, omask, copy=True)`: the comparison's mask is a copy, never an operand's own mask object.
             var mo = mask_or(self._mask is null ? nomask : self._mask, getmask(other), copy: true);
             NDArray mask = ReferenceEquals(mo, nomask) ? null : mo;
+            if (mask is not null && ReferenceEquals(mask, self._mask) && op is (ComparisonOp.Equal or ComparisonOp.NotEqual))
+                mask = mask.copy();
             var sdata = self._data;
             // `getdata(other)`: a C# number becomes NumPy's strong default-width array, promoted with the data; None stays None.
             var odata = other is null ? null : AsData(other);
@@ -4801,6 +4935,11 @@ namespace NumSharp
             // `if isinstance(check, (np.bool, bool)): return masked if mask else check`.
             if (check.ndim == 0)
                 return Yield(scope, mask is not null && mask.GetBoolean() ? NDMasked : new NDMaskedArray(check, null));
+            if (mask is not null && op is (ComparisonOp.Equal or ComparisonOp.NotEqual))
+            {
+                NDArray sameMask = NDArray.Comparison(op, self._mask ?? nomask, getmask(other));
+                np.copyto(check, sameMask, where: mask);
+            }
             if (mask is not null && !mask.Shape.Equals(check.Shape))
                 mask = np.broadcast_to(mask, check.Shape).copy();
             var r = new NDMaskedArray(check, mask).UpdateFrom(self);
@@ -4890,7 +5029,9 @@ namespace NumSharp
             using var scope = NDScope.Open();
             var d = AsData(a);
             // `result = self.f(d, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(d, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(d, @out?._data);
             // The domain over the raw data, evaluated once: the wrapper's mask and a masked out's wrap both read it.
             var dom = domain?.Invoke(d);
             if (@out is not null && !@out.IsPlainArrayWrapper)
@@ -5042,7 +5183,9 @@ namespace NumSharp
             if (promoteScalar && da is not null && db is not null)
                 PromoteMaScalar(a, b, ref da, ref db, strongOperand);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(da, db, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(da, db, @out?._data);
             if (@out is not null && !@out.IsPlainArrayWrapper)
                 WrapIntoMaskedOut(@out, unary: false, null, null);
             // `m = umath.logical_or(ma, getmaskarray(b))` (or the mirror, or both masks): a NEW array whenever either
@@ -5120,7 +5263,9 @@ namespace NumSharp
             // Same scalar-strong promotion as Binary (e.g. ma.floor_divide(int32, 2) → int64).
             PromoteMaScalar(a, b, ref da, ref db);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
-            var result = f(da, db, @out?._data);
+            NDArray result;
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                result = f(da, db, @out?._data);
             // The domain over the raw data, evaluated once: the wrapper's mask and a masked out's wrap both read it.
             var dom = domain(ga, gb);
             NDArray addBackSkip = null;
@@ -5497,7 +5642,7 @@ namespace NumSharp
         /// <returns><paramref name="data"/> itself, or its strong-width conversion for a bare scalar (a 0-d temporary of
         ///     the caller's scope).</returns>
         /// <remarks>A text operand is never a bare number, and a text array stands as given.</remarks>
-        private static NDArray StrongBareScalar(object x, NDArray data)
+        internal static NDArray StrongBareScalar(object x, NDArray data)
             => BareScalarStrongDtype(x) is { } strong && data.typecode != NPTypeCode.String
                 ? data.astype(strong, copy: false)
                 : data;
@@ -5621,6 +5766,7 @@ namespace NumSharp
                 case NPTypeCode.Half:
                 case NPTypeCode.Single:
                 case NPTypeCode.Double:
+                case NPTypeCode.Complex64:
                 case NPTypeCode.Complex:
                     return !np.isfinite(result); // NaN/±inf ⇒ True
                 default:
@@ -5629,16 +5775,13 @@ namespace NumSharp
         }
 
         // ── Domain predicates (ports of NumPy's _Domain* classes) ──────────────────────
-        // Built from greater/greater_equal/less_equal/logical_not (np.less has a 0-D-scalar
-        // broadcasting quirk we route around). NaN differences between `less(x,v)` and
-        // `!(x>=v)` are absorbed by the NonFiniteMask term that every domained op also ORs in.
         // The critical values are NumPy's Python floats (WEAK under NEP 50): literal-marked operands, so a float16 /
         // float32 operand compares at its own width (a plain NDArray.Scalar would be a strong float64 NumPy scalar).
 
         /// <summary>DomainGreaterEqual(v): masks where <c>x &lt; v</c> (used by sqrt at 0, arccosh at 1).</summary>
         /// <param name="x">Data.</param><param name="v">Critical value.</param>
         /// <returns>Boolean mask, True where <c>x &lt; v</c>.</returns>
-        private static NDArray DomainGreaterEqual(NDArray x, double v) => np.logical_not(np.greater_equal(x, NDArray.PythonLiteral(v)));
+        private static NDArray DomainGreaterEqual(NDArray x, double v) => np.less(x, NDArray.PythonLiteral(v));
 
         /// <summary>DomainGreater(v): masks where <c>x &lt;= v</c> (used by log/log2/log10 at 0).</summary>
         /// <param name="x">Data.</param><param name="v">Critical value.</param>
@@ -5649,13 +5792,13 @@ namespace NumSharp
         /// <param name="x">Data.</param><param name="a">Lower bound.</param><param name="b">Upper bound.</param>
         /// <returns>Boolean mask, True outside <c>[a, b]</c>.</returns>
         private static NDArray DomainCheckInterval(NDArray x, double a, double b)
-            => np.logical_not(np.greater_equal(x, NDArray.PythonLiteral(a))) | np.greater(x, NDArray.PythonLiteral(b));
+            => np.logical_or(np.less(x, NDArray.PythonLiteral(a)), np.greater(x, NDArray.PythonLiteral(b)));
 
         /// <summary>DomainTan(eps): masks where <c>|cos(x)| &lt; eps</c> (tan's poles).</summary>
         /// <param name="x">Data.</param><param name="eps">Pole tolerance.</param>
         /// <returns>Boolean mask, True near the poles.</returns>
         private static NDArray DomainTan(NDArray x, double eps)
-            => np.logical_not(np.greater_equal(np.abs(np.cos(x)), NDArray.PythonLiteral(eps)));
+            => np.less(np.abs(np.cos(x)), NDArray.PythonLiteral(eps));
 
         /// <summary>DomainSafeDivide: masks where <c>|a|·tiny ≥ |b|</c>, i.e. the denominator is (near) zero.</summary>
         /// <param name="a">Numerator data.</param><param name="b">Denominator data.</param>
@@ -5668,10 +5811,16 @@ namespace NumSharp
         /// (<see cref="StrongComparisonOperands"/>).</remarks>
         private static NDArray SafeDivideDomain(NDArray a, NDArray b)
         {
-            var scaled = np.multiply(np.abs(a).astype(np.float64, copy: false), SafeDivideTiny);
+            NDArray scaled = ScaledDivideMagnitude(a);
             var magnitude = np.abs(b);
             StrongComparisonOperands(ref scaled, ref magnitude);
             return np.greater_equal(scaled, magnitude);
+        }
+
+        private static NDArray ScaledDivideMagnitude(NDArray value)
+        {
+            using IDisposable errors = FloatingPointErrors.IgnoreDomainErrors(all: true);
+            return np.multiply(np.abs(value).astype(np.float64, copy: false), SafeDivideTiny);
         }
 
         // ─────────────────────────────────────────────────────────────────────────────
@@ -6930,7 +7079,12 @@ namespace NumSharp
                     np.logical_or(target._mask, mask, @out: target._mask);
             }
             else if (mask is null)
-                np.copyto(target._mask, NDArray.Scalar(false));
+            {
+                using NDArray unmasked = NDArray.Scalar(false);
+                np.copyto(target._mask, unmasked);
+            }
+            else if (mask.ndim == 0)
+                np.copyto(target._mask, mask, casting: "unsafe");
             else
                 FlatAssign(target._mask, mask);
         }
@@ -6948,7 +7102,10 @@ namespace NumSharp
         /// <param name="target">The masked out.</param>
         /// <param name="mask">The new mask, or null for nomask.</param>
         private static void ReplaceOutMask(NDMaskedArray target, NDArray mask)
-            => target._mask = mask is null || ReferenceEquals(mask, target._mask) ? mask : Own(mask.copy());
+        {
+            target._mask = mask is null || ReferenceEquals(mask, target._mask) ? mask : Own(mask.copy());
+            target._sharedmask = false;
+        }
 
         /// <summary>NumPy's <c>out.dtype.kind in 'biu'</c>: a bool, signed or unsigned integer out, which cannot hold NaN.</summary>
         /// <param name="data">The out's data.</param>
@@ -8071,7 +8228,7 @@ namespace NumSharp
         /// <returns>The domain mask (q's shape), or null when nothing hit (NumPy's mask_or shrinks it to nomask).</returns>
         private static NDArray ArrayWrapDivideDomainFill(NDArray q, long count)
         {
-            var hit = np.greater_equal(np.multiply(np.abs(q).astype(np.float64, copy: false), SafeDivideTiny), (double)Math.Abs(count));
+            NDArray hit = np.greater_equal(ScaledDivideMagnitude(q), (double)Math.Abs(count));
             if (!np.any(hit))
                 return null;
             np.copyto(q, NDArray.Scalar(1), casting: "unsafe", where: hit);
@@ -8388,7 +8545,8 @@ namespace NumSharp
             var tc = ca.typecode;
             var qdt = tc.IsFloatingPoint() || tc == NPTypeCode.Complex ? ca.dtype : np.float64;
             var result = UfuncResultBuffer(qdt, da, b);
-            np.true_divide(ca, cb, @out: result);
+            using (FloatingPointErrors.IgnoreDomainErrors())
+                np.true_divide(ca, cb, @out: result);
             var m = np.logical_not(np.isfinite(result));
             if (a._mask is not null)
                 m = np.logical_or(m, a._mask);
@@ -10124,7 +10282,7 @@ namespace NumSharp
             var mask = np.where(cf, xm, ym);
             mask = np.where(cm, NDArray.Scalar(true), mask);
             // Shrink an all-False mask back to nomask (NumPy's _shrink_mask).
-            return Yield(scope, new NDMaskedArray(data, np.any(mask) ? mask : null));
+            return Yield(scope, new NDMaskedArray(data, np.any(mask) ? mask : null) { _sharedmask = true });
         }
 
         /// <summary>Rounds each element to <paramref name="decimals"/> places (half-to-even), preserving the mask — NumPy's
@@ -10356,7 +10514,8 @@ namespace NumSharp
         private NDMaskedArray MapFromNx(object a, Func<NDArray, NDArray> f)
         {
             using var scope = NDScope.Open();
-            return Yield(scope, new NDMaskedArray(f(AsData(a)), f(getmaskarray(a))));
+            NDMaskedArray result = new NDMaskedArray(f(AsData(a)), f(getmaskarray(a))) { _sharedmask = true };
+            return Yield(scope, result);
         }
 
         /// <summary>Applies a joining transform to a sequence's data arrays and to their full mask arrays — numpy.ma's
@@ -10380,7 +10539,7 @@ namespace NumSharp
             // `data._mask = _shrink_mask(dm)` — an all-False joined mask (an empty one included) is nomask again.
             if (shrink && !np.any(dm))
                 dm = null;
-            return Yield(scope, new NDMaskedArray(rd, dm));
+            return Yield(scope, new NDMaskedArray(rd, dm) { _sharedmask = !shrink });
         }
 
         /// <summary>
@@ -10406,7 +10565,7 @@ namespace NumSharp
             // MaskedArray.__new__: `mask = np.array(mask, dtype=MaskType)`, a cast whose nonzero values are True.
             if (dm.typecode != NPTypeCode.Boolean)
                 dm = dm.astype(np.@bool);
-            return Yield(scope, new NDMaskedArray(rd, dm));
+            return Yield(scope, new NDMaskedArray(rd, dm) { _sharedmask = true });
         }
 
         /// <summary>Flattened VIEW in the given order (mask flattened alike). NumPy's <c>ravel</c>.</summary>
@@ -10612,7 +10771,10 @@ namespace NumSharp
                 // `out = _data.take(indices, axis=axis, mode=mode)[...].view(cls)` then `out.__setmask__(_mask.take(...))` on that
                 // fresh mask-less view: the gathered mask (a new array) becomes its mask, nomask stays nomask.
                 var data = np.take(d, indices, axis, null, mode);
-                var gathered = new NDMaskedArray(data, mask is null ? null : np.take(mask, indices, axis, null, mode));
+                NDMaskedArray gathered = new NDMaskedArray(data, mask is null ? null : np.take(mask, indices, axis, null, mode))
+                {
+                    _sharedmask = mask is not null
+                };
                 // `return out[()]`: a 0-d result is `masked` or a scalar.
                 if (data.ndim == 0)
                     return gathered._mask is not null && gathered._mask.GetBoolean() ? NDMasked : Yield(scope, new NDMaskedArray(data, null));
@@ -10946,7 +11108,9 @@ namespace NumSharp
             // `if result is not self and result.shape == () and m: return masked`.
             if (res.ndim == 0 && m is not null && np.any(m))
                 return NDMasked;
-            return new NDMaskedArray(res, m).UpdateFrom(wrapper);
+            NDMaskedArray wrapped = new NDMaskedArray(res, m).UpdateFrom(wrapper);
+            wrapped._sharedmask = false;
+            return wrapped;
         }
 
         /// <summary><c>__array_wrap__</c>'s <c>m = reduce(mask_or, [getmaskarray(arg) for arg in input_args])</c> for the clip
@@ -11138,6 +11302,8 @@ namespace NumSharp
             }
             if (source is not null)
                 result.UpdateFrom(source);
+            else
+                result._sharedmask = a is not Array;
             return Yield(scope, result);
         }
 
@@ -11350,7 +11516,7 @@ namespace NumSharp
         /// <param name="shape">Result shape.</param><param name="dtype">Element dtype (null ⇒ float64).</param>
         /// <returns>A fully-masked array.</returns>
         public NDMaskedArray masked_all(Shape shape, DType dtype = null)
-            => new NDMaskedArray(np.empty(shape, dtype ?? np.float64), np.ones(shape, np.@bool));
+            => new NDMaskedArray(np.empty(shape, dtype ?? np.float64), np.ones(shape, np.@bool)) { _sharedmask = true };
 
         /// <summary>A fully-masked array shaped and typed like <paramref name="a"/> (NumPy's <c>masked_all_like</c>,
         /// <c>np.empty_like(arr).view(MaskedArray)</c> with an all-True mask): a masked prototype also lends its fill value
@@ -13058,6 +13224,7 @@ namespace NumSharp
                 // a FIELD of the target: Own detaches it so this method's scope cannot dispose it.
                 if (valmask is not null && ma_ is not null)
                 {
+                    ma_._sharedmask = true;
                     ma_._mask = Own(np.zeros(DimsOf(data), np.@bool));
                     np.copyto(ma_._mask, valmask, where: maskArr);
                 }
@@ -13220,7 +13387,7 @@ namespace NumSharp
         {
             var res = new NDMaskedArray[dataParts.Length];
             for (int i = 0; i < dataParts.Length; i++)
-                res[i] = new NDMaskedArray(dataParts[i], maskParts?[i]);
+                res[i] = new NDMaskedArray(dataParts[i], maskParts?[i]) { _sharedmask = true };
             return res;
         }
 

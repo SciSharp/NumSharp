@@ -284,6 +284,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="out">The out's descriptor, or null without <c>out=</c>.</param>
         /// <param name="requested">The <c>dtype=</c> class (a legacy class: <c>_get_dtype</c> refused a new-style instance
         ///     before), or null.</param>
+        /// <param name="method">The method name when it differs from <c>reduce</c> or <c>accumulate</c>.</param>
         /// <returns>The loop and its descriptors.</returns>
         /// <exception cref="TypeError">NumPy's refusals, verbatim: no loop (<c>ufunc 'add' did not contain a loop with
         ///     signature matching types ...</c>, the operation DTypes as the dispatcher held them; or the operand DESCRIPTORS
@@ -298,7 +299,8 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="TypeError">An operand cannot be cast to its loop descriptor at all (NumPy's UFuncTypeError
         ///     <c>Cannot cast ufunc ... with casting rule 'unsafe'</c>).</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="ufunc"/> is neither add nor multiply.</exception>
-        internal static ReduceLikeResolution Resolve(string ufunc, bool accumulate, DType arr, DType @out, DTypeMeta requested)
+        internal static ReduceLikeResolution Resolve(string ufunc, bool accumulate, DType arr, DType @out, DTypeMeta requested,
+            string method = null, DTypeMeta requestedInput = null, NPY_CASTING casting = NPY_CASTING.NPY_UNSAFE_CASTING)
         {
             if (arr is null) throw new ArgumentNullException(nameof(arr));
             var table = ufunc switch
@@ -310,6 +312,7 @@ namespace NumSharp.Backends.Strings
 
             var signature = new DTypeMeta[3];
             signature[0] = requested;
+            signature[1] = requestedInput;
             // Without dtype= and out=, add / multiply reduce booleans and small integers in the platform integer (NumPy's
             // "TODO: should be handled by a promoter" block).
             if (requested is null && @out is null)
@@ -333,11 +336,11 @@ namespace NumSharp.Backends.Strings
             // also feeds every output back as an input.
             if (!DTypeCasting.EquivTypes(descrs[0], descrs[2]) || accumulate && !DTypeCasting.EquivTypes(descrs[0], descrs[1]))
                 throw new TypeError(
-                    $"the resolved dtypes are not compatible with {ufunc}.{(accumulate ? "accumulate" : "reduce")}. " +
+                    $"the resolved dtypes are not compatible with {ufunc}.{method ?? (accumulate ? "accumulate" : "reduce")}. " +
                     $"Resolved ({descrs[0].ToString(true)}, {descrs[1].ToString(true)}, {descrs[2].ToString(true)})");
             // After the check NumPy enforces the out's descriptor (needed by the string dtypes).
             descrs[0] = descrs[2];
-            ValidateCasting(ufunc, ops, descrs, NPY_CASTING.NPY_UNSAFE_CASTING);
+            ValidateCasting(ufunc, ops, descrs, casting);
             return new ReduceLikeResolution(loop.Kind, (DTypeMeta[])signature.Clone(), descrs);
         }
 

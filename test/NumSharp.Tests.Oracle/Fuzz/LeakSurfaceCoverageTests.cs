@@ -67,7 +67,7 @@ namespace NumSharp.Tests.Fuzz
         ///     short owner id used in coverage ids.
         /// </summary>
         public static readonly (string Id, Type Type, bool DeclaredOnly)[] ObjectOwners =
-        {
+        [
             ("Generator", typeof(Generator), false),
             ("SeedSequence", typeof(SeedSequence), false),
             ("BitGenerator", typeof(BitGenerator), false),
@@ -76,6 +76,10 @@ namespace NumSharp.Tests.Fuzz
             ("Philox", typeof(Philox), false),
             ("SFC64", typeof(SFC64), false),
             ("MT19937", typeof(MT19937), false),
+            ("NDUFunc", typeof(NDUFunc), false),
+            ("NumpyVersion", typeof(np.lib.NumpyVersion), true),
+            ("AxisError", typeof(AxisError), true),
+            ("__array_namespace_info__", typeof(np.__array_namespace_info__), true),
             ("NDIterator", typeof(np.NDIterator), false),
             ("FlatIterator", typeof(np.FlatIterator), false),
             ("NDIndex", typeof(np.NDIndex), false),
@@ -96,6 +100,12 @@ namespace NumSharp.Tests.Fuzz
             // NDCharArray (numpy.char.chararray): the members it declares — the stripping indexers and enumerator and every
             // ndarray member it re-declares to return a chararray. What it merely inherits is the ndarray module's.
             ("NDCharArray", typeof(NDCharArray), true),
+            ("NDMemmap", typeof(NDMemmap), true),
+            ..typeof(np.ufunc).GetNestedTypes(BindingFlags.Public)
+                .Where(type => type != typeof(np.ufunc.ma))
+                .Select(type => ($"np.ufunc.{type.Name}", type, true)),
+            ..typeof(np.ufunc.ma).GetNestedTypes(BindingFlags.Public)
+                .Select(type => ($"np.ufunc.ma.{type.Name}", type, true)),
             // NDListArray (numpy.char's object array of lists): it holds NumSharp arrays (the pieces and the element
             // ranges), and every member that moves the lists builds new ones.
             ("NDListArray", typeof(NDListArray), false),
@@ -111,7 +121,7 @@ namespace NumSharp.Tests.Fuzz
             // basis_name under NumPy's names, __name__ / __module__, the printed <class '...'> and the conversion to the
             // CLR type. domain / window hand out the process-wide shared arrays (Ownership.SharedArrays).
             ("NDPolyClass", typeof(NDPolyClass), false),
-        };
+        ];
 
         /// <summary>
         ///     The types whose operators are enumerated, with their owner id: the array types, plus every
@@ -539,6 +549,16 @@ namespace NumSharp.Tests.Fuzz
             if (ev.Catalogue.Skipped(m.Id))
                 return "catalogue (backend skipped)";
 
+            if (m.Owner == "NDUFunc" && Has("ufunc." + (m.Name == nameof(ToString) ? "__str__" : m.Name)))
+                return "corpus: ufunc objects";
+
+            if (m.Owner is "SeedSequence" or "BitGenerator" or "PCG64" or "PCG64DXSM" or "MT19937" or "Philox" or "SFC64" or "Generator" or "np.random")
+            {
+                string owner = m.Owner == "np.random" ? "RandomState" : m.Owner;
+                if (Has($"random.{owner}.{m.Name}"))
+                    return "corpus: random object protocols";
+            }
+
             if (m.Kind is SurfaceKind.Property or SurfaceKind.Field)
                 return null;
 
@@ -552,14 +572,34 @@ namespace NumSharp.Tests.Fuzz
                 if (m.Owner == "NDMatrix" && MatrixOperatorKeys.TryGetValue(m.Name, out var matrixKeys)
                     && matrixKeys.Any(Has))
                     return "corpus: matrix operators";
+                if (m.Owner == "DType" && m.Name == "op_Multiply" && Has("dtype.__mul__") && Has("dtype.__rmul__"))
+                    return "corpus: dtype repetition operators";
                 // ... and the polyclass tier, whose registry spells NumPy's operators with the series classes' C# ones.
                 if (PolyClassKeys(m).Any(Has))
                     return "corpus: polyclass operators";
                 return null;
             }
 
+            if (m.Owner.StartsWith("np.ufunc.", StringComparison.Ordinal))
+            {
+                // Masked methods share the ma corpus namespace with the rest of numpy.ma.
+                string prefix = m.Owner.StartsWith("np.ufunc.ma.", StringComparison.Ordinal) ? "np.ufunc." : "np.";
+                if (Has(m.Id[prefix.Length..]))
+                    return "corpus: ufunc";
+            }
+
             switch (m.Owner)
             {
+                case "Broadcast":
+                    return Has("broadcast." + m.Name) ? "corpus: broadcast protocols" : null;
+                case "FlatIterator":
+                    return Has("flatiter." + m.Name) ? "corpus: flat iterator protocols" : null;
+                case "NDEnumerate":
+                    return Has("ndenumerate." + m.Name) ? "corpus: ndenumerate protocols" : null;
+                case "NDIndex":
+                    return Has("ndindex." + m.Name) ? "corpus: ndindex protocols" : null;
+                case "NDIterator":
+                    return Has("nditer." + m.Name) ? "corpus: nditer protocols" : null;
                 case "np":
                     if (Has(m.Name))
                         return "corpus: np";
@@ -569,6 +609,8 @@ namespace NumSharp.Tests.Fuzz
                         return ev.BackendRoute(m.Name);
                     return null;
                 case "ndarray":
+                    if (Has("array_operator:ndarray." + m.Name))
+                        return "corpus: ndarray operators";
                     if (Has("ndarray." + m.Name))
                         return "corpus: ndarray";
                     if (OracleSurfaceCoverageTests.NdarrayAliases.TryGetValue(m.Name, out var ndTarget) && Has(ndTarget))
@@ -580,8 +622,18 @@ namespace NumSharp.Tests.Fuzz
                     if (OracleSurfaceCoverageTests.MaAliases.TryGetValue(m.Name, out var maTarget) && Has(maTarget))
                         return "corpus: ma alias";
                     return null;
+                case "np.ma.mrecords":
+                    return Has("ma.mrecords." + m.Name) ? "corpus: masked records" : null;
+                case "np.rec":
+                    return Has("rec." + m.Name) ? "corpus: rec" : null;
+                case "np.lib.recfunctions":
+                    return Has("recfunctions." + m.Name) ? "corpus: recfunctions" : null;
                 case "np.emath":
                     return Has("emath." + m.Name) ? "corpus: emath" : null;
+                case "np.dtypes":
+                    return Has("dtypes." + m.Name) ? "corpus: dtypes" : null;
+                case "np.ctypeslib":
+                    return Has("ctypeslib." + m.Name) ? "corpus: ctypeslib" : null;
                 // numpy.polynomial submodules: module-qualified corpus keys ("chebyshev.chebval", plan D5) —
                 // the key's prefix is the submodule's own name, so np.polynomial.X.f maps to "X.f"
                 // (polyutils included: "polyutils.mapparms").
@@ -631,6 +683,34 @@ namespace NumSharp.Tests.Fuzz
                 case "NDMatrix":
                     // The matrix tier keys every member as matrix.<name> (gen_matrix_oracle.py).
                     return Has("matrix." + m.Name) ? "corpus: matrix" : null;
+                case "NDMaskedArray":
+                    if (Has("array_operator:ma.MaskedArray." + m.Name))
+                        return "corpus: masked operators";
+                    return Has("ma.MaskedArray." + (m.Name switch
+                    {
+                        "GetImag" => "get_imag",
+                        "GetReal" => "get_real",
+                        _ => m.Name,
+                    })) ? "corpus: masked array" : null;
+                case "NDMemmap":
+                    return Has("memmap." + (m.Name == "Item" ? "item" : m.Name)) ? "corpus: memmap" : null;
+                case "NDCharArray":
+                    return Has("char.chararray." + m.Name) ? "corpus: chararray"
+                        : Has("array_operator:char.chararray." + m.Name) ? "corpus: chararray operators" : null;
+                case "NumpyVersion":
+                    return Has("lib.NumpyVersion." + (m.Name == "ToString" ? "__repr__" : m.Name))
+                        ? "corpus: NumpyVersion" : null;
+                case "AxisError":
+                    return Has("exceptions.AxisError." + m.Name) ? "corpus: AxisError" : null;
+                case "__array_namespace_info__":
+                    return Has("__array_namespace_info__." + m.Name) ? "corpus: array namespace metadata" : null;
+                case "DType":
+                    return Has("dtype." + m.Name) ? "corpus: dtype protocols" : null;
+                case "poly1d":
+                    return Has("poly1d." + m.Name) ? "corpus: polynomial protocols" : null;
+                case "finfo":
+                case "iinfo":
+                    return Has(m.Owner + "." + m.Name) ? "corpus: machine limits" : null;
                 // numpy.polynomial's series classes: the polyclass tier's <module>.<Class>.<name> keys. A class method whose
                 // every success needs LAPACK (fit: lstsq) is measured by the backend pass.
                 case "NDPolynomial":

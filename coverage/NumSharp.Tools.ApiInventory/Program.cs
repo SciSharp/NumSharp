@@ -324,6 +324,9 @@ static void GuardFacadeShapes(Assembly assembly, IReadOnlyDictionary<Type, strin
             var returned = property.PropertyType;
             if (returned.Assembly != assembly || !returned.IsClass || returned.IsAbstract)
                 continue;
+            // ndarray.data returns Python's built-in memoryview, an object instance outside NumPy's module surfaces.
+            if (returned == typeof(np.MemoryView))
+                continue;
             if (annotatedTypes.ContainsKey(returned) || typeof(Delegate).IsAssignableFrom(returned))
                 continue;
             var functions = LowercaseFunctionCount(returned, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);

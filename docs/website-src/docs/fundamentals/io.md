@@ -6,7 +6,7 @@ NumSharp reads and writes the same file formats NumPy does, and - for the `.npy`
 - **Text** - `loadtxt` / `savetxt` for CSV/TSV and other delimited data.
 - **Raw binary / bytes** - `fromfile` / `tofile` / `frombuffer` / `fromstring`.
 
-> NumPy's own *I/O* fundamentals article is entirely about `genfromtxt`, which NumSharp does **not** implement (it requires structured/masked dtypes NumSharp has no analog for). This page instead documents the I/O surface NumSharp actually provides. See [What is not implemented](#what-is-not-implemented) at the end.
+Use `np.genfromtxt` to read text with missing values or mixed columns. Use `np.loadtxt` for plain homogeneous text and `np.load` for NumPy binary files.
 
 <!-- Tests: NumSharp.Tests.Documentation.FundamentalsIoDocTests - every code example on this page is executed and asserted in test/NumSharp.Tests/Documentation/FundamentalsIoDocTests.cs. Section → method(s):
      .npy save/load round-trip → Npy_SaveLoad_RoundTrip
@@ -50,14 +50,18 @@ NDArray b = npz.f.bias;                            // BagObj dot-access (NumPy's
 
 ### Memory-mapping large files
 
-`mmap_mode` returns an `NDArray` backed by a memory-mapped view - zero-copy, released with the array:
+`mmap_mode` returns an `NDMemmap` backed by a memory-mapped file. The file stays mapped until the last array sharing the mapping is disposed.
 
 ```csharp
-var big = (NDArray)np.load("huge.npy", mmap_mode: "r");   // read-only view
-var rw  = (NDArray)np.load("huge.npy", mmap_mode: "r+");  // read-write, flushes to disk
+using NDMemmap readable = (NDMemmap)np.load("huge.npy", mmap_mode: "r");
+using NDMemmap writable = np.lib.format.open_memmap("result.npy", mode: "w+", dtype: "f8", shape: new Shape(2, 3));
+writable.SetAtIndex(1.5, 0);
+writable.flush();
 ```
 
-Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-write), `"c"` (copy-on-write). mmap needs a real file **path** (a stream/`byte[]` cannot be mapped), and NumSharp refuses to map files it would otherwise transform on read (big-endian, `<c8`) with a clear `NotSupportedException`. Fixed-width string files (`|S5`, `<U3`) map like numeric ones. A `StringDType` file holds a pickle, which has no fixed-size elements to map: NumPy and NumSharp raise `ValueError: Array can't be memory-mapped: Python objects in dtype.`
+Use `"r"` for read-only access, `"r+"` for read-write access, and `"c"` for copy-on-write. `np.lib.format.open_memmap` also creates a `.npy` file in `"w+"` mode. For a raw file without a NumPy header, use `np.memmap` with the dtype and an optional byte offset and shape.
+
+Memory mapping requires a file path and a dtype with a compatible fixed-width storage layout. Native fixed-width strings such as `|S5` and `<U3` can be mapped. Big-endian primitive data raise `NotSupportedException` because ordinary NumSharp loading converts them. `StringDType` arrays are stored in a pickle and raise `ValueError` when mapped.
 
 ### The dtype map
 
@@ -65,13 +69,16 @@ Modes match what NumPy does through `np.load`: `"r"`/`"readonly"`, `"r+"` (read-
 |------------------|----------------|-------|
 | `\|b1`, `\|i1`, `\|u1` | Boolean, SByte, Byte | single-byte types use the `\|` prefix |
 | `<i2`…`<u8`, `<f2`, `<f4`, `<f8` | Int16…UInt64, Half, Single, Double | direct |
-| `<c16` | Complex | `<c8` (complex64) widens to Complex on read |
+| `<c8` | Complex64 | Two float32 components |
+| `<c16` | Complex | Two float64 components |
+| `<M8[unit]`, `<m8[unit]` | datetime64, timedelta64 | eight-byte counts with units and NaT preserved |
 | `\|S5`, `<U3`, `>U3` | fixed-width strings (`S`, `U`) | byte for byte; a `>U3` file is byte-swapped per code point |
 | `<U1` (written) | Char | a `Char` array is written as `<U1` (2-byte UTF-16 → 4-byte UCS-4; non-BMP rejected) |
 | `\|O` with NumPy's pickle | `StringDType` (`T`) | NumPy's protocol-4 pickle of the array, byte for byte; loading needs `allow_pickle: true` (see [`.npy` files](strings-and-bytes.md#npy-files)) |
+| `\|V8` or a field list | opaque void or structured | preserves widths, offsets and supported field byte orders |
 | - | Decimal | **`NotSupportedException`** - no NumPy dtype |
 
-Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Object arrays other than a `StringDType` array's pickle, structured/subarray dtypes, `datetime64`/`timedelta64`, `V`, zero-width `S0`/`U0`, `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
+Big-endian files are byte-swapped to native on read. A `<U1` file reads back as a `<U1` string array, not as `Char` (**breaking**: it read as `Char` before the string dtypes existed). Structured records can contain fixed-shape subarray fields. Object arrays other than a `StringDType` array's pickle, zero-width `S0`/`U0`, and `<f16`/`<c32` parse and then raise a precise message. NumSharp has no general unpickler: it reads only the pickle NumPy writes for a `StringDType` array, and it never runs a Python function that a file names.
 
 ---
 
@@ -183,17 +190,24 @@ The `.npy`/`.npz` path streams in 256 KB chunks and round-trips files **larger t
 
 ---
 
+`np.lib.format.dtype_to_descr` now returns `object`. The value is still a string for a simple dtype and is a field list for a structured dtype. Pass the returned value to `np.lib.format.descr_to_dtype` for a round trip. To define records in C#, supply a `DTypeField[]` to `np.dtype`.
+
+## Read missing values and mixed columns
+
+```csharp
+using StringReader input = new("id,score\n12,4.5\n17,\n");
+using NDMaskedArray rows = (NDMaskedArray)np.genfromtxt(
+    input, dtype: null, delimiter: ",", names: true, usemask: true);
+```
+
+Use `dtype: null` to infer each column. `missing_values`, `filling_values` and `converters` control how input tokens are read. `np.fromregex` reads captures into a supplied structured dtype. See [Structured arrays](structured-arrays.md) for record layout and field access.
+
 ## What is not implemented
 
 | NumPy function | Status | Use instead |
 |----------------|--------|-------------|
-| `np.genfromtxt` | **not implemented** | `np.loadtxt` (needs no missing-value/structured support), or parse yourself |
-| `np.fromregex` | **not implemented** | requires structured dtypes; parse with .NET regex + `np.array` |
 | `.bz2` / `.xz` / `.lzma` file names in `loadtxt` / `savetxt` | **refused** (`NotSupportedException`) | .NET has no decompressor for them; decompress first, or use `.gz` |
 | URLs in `loadtxt` | **not implemented** (NumPy's `DataSource` downloads them) | download first |
-| Structured/record `.npy` files | **read raises** | `.npy` files with a structured dtype are rejected - NumSharp has no structured dtype ([Structured arrays](structured-arrays.md)) |
-
-Both `genfromtxt` and `fromregex` are built on NumPy's structured-dtype and masked-array machinery, which NumSharp does not model. Their non-structured subset is already covered by `loadtxt`.
 
 ---
 

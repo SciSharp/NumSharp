@@ -406,7 +406,7 @@
     <section class="cov-metrics" id="cov-metrics" aria-label="Coverage summary"></section>
     <div class="cov-definition">
       <strong>Coverage math</strong>
-      <p><span id="cov-headline-reference"></span> Summaries, cards, and the explorer follow the selected scope. Availability is <code>available ÷ NumPy APIs in that scope</code>; supporting types, constants, modules, and NumSharp-only APIs do not enter this percentage. “Available” means an exact public member or a reviewed alias exists and is not marked partial/unsupported. The headline comparison also excludes extended APIs. <span id="cov-excluded-explainer">Two kinds of NumPy API are listed but <strong>not counted</strong> in any percentage or gap count, because neither describes something NumSharp could implement: a call NumPy itself refuses (a unary ufunc's <code>reduce</code>, <code>del a[i]</code>, ordering comparisons of <code>ndarray.flags</code>), and a member that a class NumSharp has no type for (memmap, recarray, record, MaskedRecords) inherits unchanged from a class whose own rows already count it; that class shows its gap through its class row and its own members. A NumPy scalar is a read-only 0-d <code>NDArray</code> in NumSharp, so the scalar types' members are credited against <code>NDArray</code>.</span> API presence is not a blanket edge-case, dtype, layout, or signature parity claim. <span id="cov-oracle-explainer"><strong>Oracle-verified</strong> is that claim's evidence: committed output of the pinned NumPy release (named at the top of the page; the differential-fuzz corpus plus the .npy, flags and layout oracles, and the string oracle's numpy.strings and numpy.char calls) that CI replays against NumSharp, bit-exact or a documented divergence, resolved to the API directly or through an identity or reviewed delegation alias; a corpus key the replay runs through a C# operator (<code>a + b</code>, <code>a == b</code>) also verifies that operator's ndarray protocol.</span> <span id="cov-oracle-reference"></span> <span id="cov-signature-explainer"><strong>NumPy-identical signature</strong> is a separate check: one C# overload with exactly NumPy's parameters (names, positions, defaults) under NumPy's name, and NumPy-style calls of it compile. It comes from the API diff gap map (<code>tools/api-parameter-parity</code>), which compares every C# spelling (functions, members, constructors, extension methods, <code>NDArray&lt;T&gt;</code>) and compiles NumPy-style calls at C# 12 and C# 14. Marks of a differing call: M a NumPy parameter no overload offers, X a parameter NumPy does not have, O more than one overload, T a dtype taken as NPTypeCode / Type or picked by a generic type argument, B a NumPy-style call that does not compile, L <code>null</code> refused where NumPy's default is None, Q an integer sequence refused where NumPy allows one, N credited through another name.</span> <span id="cov-signature-reference"></span> <span id="cov-applicability-note"></span></p>
+      <p><span id="cov-headline-reference"></span> Summaries, cards, and the explorer follow the selected scope. Availability is <code>available ÷ NumPy APIs in that scope</code>; supporting types, constants, modules, and NumSharp-only APIs do not enter this percentage. “Available” means an exact public member or a reviewed alias exists and is not marked partial/unsupported. The headline comparison also excludes extended APIs. <span id="cov-excluded-explainer">The explorer retains three groups outside the percentages and gap counts. They cover calls NumPy refuses, inherited methods already counted on the defining class, and reviewed APIs that expose Python runtime objects. The detail pane gives the reason for each excluded entry. A NumPy scalar is a read-only 0-d <code>NDArray</code> in NumSharp, so the scalar types' members are credited against <code>NDArray</code>.</span> API presence is not a blanket edge-case, dtype, layout, or signature parity claim. <span id="cov-oracle-explainer"><strong>Oracle-verified</strong> is that claim's evidence: committed output of the pinned NumPy release (named at the top of the page; the differential-fuzz corpus plus the .npy, flags and layout oracles, and the string oracle's numpy.strings and numpy.char calls) that CI replays against NumSharp, bit-exact or a documented divergence, resolved to the API directly or through an identity or reviewed delegation alias; a corpus key the replay runs through a C# operator (<code>a + b</code>, <code>a == b</code>) also verifies that operator's ndarray protocol.</span> <span id="cov-oracle-reference"></span> <span id="cov-signature-explainer"><strong>NumPy-identical signature</strong> is a separate check: one C# overload with exactly NumPy's parameters (names, positions, defaults) under NumPy's name, and NumPy-style calls of it compile. It comes from the API diff gap map (<code>tools/api-parameter-parity</code>), which compares every C# spelling (functions, members, constructors, extension methods, <code>NDArray&lt;T&gt;</code>) and compiles NumPy-style calls at C# 12 and C# 14. Marks of a differing call: M a NumPy parameter no overload offers, X a parameter NumPy does not have, O more than one overload, T a dtype taken as NPTypeCode / Type or picked by a generic type argument, B a NumPy-style call that does not compile, L <code>null</code> refused where NumPy's default is None, Q an integer sequence refused where NumPy allows one, N credited through another name.</span> <span id="cov-signature-reference"></span> <span id="cov-applicability-note"></span></p>
     </div>
     <section class="cov-section" aria-labelledby="cov-status-heading">
       <div class="cov-section-head">
@@ -532,6 +532,7 @@
     if (!state.excludesRows || !isCataloguedApi(row)) return null;
     if (row.applicability === "not_applicable") return "not_applicable";
     if (row.inherited_repeat) return "inherited_repeat";
+    if (row.applicability === "python_runtime") return "python_runtime";
     return null;
   }
 
@@ -571,6 +572,7 @@
     const reason = excludedReason(row);
     if (reason === "not_applicable") return "Not counted: NumPy itself rejects every call of this API.";
     if (reason === "inherited_repeat") return `Not counted: inherited unchanged from ${idLabel(row.inherited_repeat)}, whose own row counts it; NumSharp has no type for ${idLabel(row.object_type || "")}.`;
+    if (reason === "python_runtime") return row.runtime_contract || "This API exposes a Python runtime object.";
     return "";
   }
 
@@ -606,14 +608,16 @@
   }
 
   function summarize(rows) {
-    const counts = { total: rows.length, numpy: rows.filter(isComparableApi).length, availableApis: 0, available: 0, partial: 0, unsupported: 0, missing: 0, extension: 0, excluded: 0, excludedRefused: 0, excludedInherited: 0, exact: 0, alias: 0, oracle: 0, oracleApis: 0, oracleDirect: 0, oracleAlias: 0, oracleUnverified: 0, oracleUncredited: 0, signature: 0, signatureApis: 0, signatureDiffers: 0, signatureNotCompared: 0, signatureMissing: 0, signatureForeign: 0, signatureOverloaded: 0, signatureTypecode: 0, signatureBinding: 0, signatureNull: 0, signatureSequence: 0, signatureOtherName: 0 };
+    const counts = { total: rows.length, numpy: rows.filter(isComparableApi).length, availableApis: 0, available: 0, partial: 0, unsupported: 0, missing: 0, extension: 0, excluded: 0, excludedRefused: 0, excludedInherited: 0, excludedRuntime: 0, exact: 0, alias: 0, oracle: 0, oracleApis: 0, oracleDirect: 0, oracleAlias: 0, oracleUnverified: 0, oracleUncredited: 0, signature: 0, signatureApis: 0, signatureDiffers: 0, signatureNotCompared: 0, signatureMissing: 0, signatureForeign: 0, signatureOverloaded: 0, signatureTypecode: 0, signatureBinding: 0, signatureNull: 0, signatureSequence: 0, signatureOtherName: 0 };
     rows.forEach((row) => {
       // A row outside the percentages counts only as "excluded" (by reason): never as a gap, an available API, an
       // oracle-verified or a signature-checked one, as generate_coverage's is_api_row leaves it out.
       const excluded = excludedReason(row);
       if (excluded) {
         counts.excluded += 1;
-        counts[excluded === "not_applicable" ? "excludedRefused" : "excludedInherited"] += 1;
+        if (excluded === "not_applicable") counts.excludedRefused += 1;
+        if (excluded === "inherited_repeat") counts.excludedInherited += 1;
+        if (excluded === "python_runtime") counts.excludedRuntime += 1;
         return;
       }
       if (counts[row.status] !== undefined) counts[row.status] += 1;
@@ -844,15 +848,19 @@
     const expanded = data.summary.api_scope;
     state.excludesRows = Boolean(expanded?.excluded);
     const stats = summarize(defaultRows());
-    if (stats.total !== number(published.total) || stats.available !== number(published.available)) {
+    if (stats.numpy !== number(published.total) || stats.availableApis !== number(published.available)) {
       throw new Error("Coverage summary does not match its row inventory.");
     }
     // The expanded scope is recounted too once the page applies its own exclusion rule: a drift between
     // excludedReason and the generator's excluded_from_percentages would misreport every scope's percentage.
     if (state.excludesRows) {
       const all = summarize(state.rows.filter(isCataloguedApi));
+      const excludedByReason = { not_applicable: all.excludedRefused, inherited_repeat: all.excludedInherited,
+        python_runtime: all.excludedRuntime };
+      const staleReason = Object.entries(excludedByReason).some(([reason, count]) =>
+        Object.hasOwn(expanded.excluded, reason) && count !== number(expanded.excluded[reason]));
       if (all.numpy !== number(expanded.total) || all.availableApis !== number(expanded.available)
-          || all.excluded !== number(expanded.excluded.total)) {
+          || all.excluded !== number(expanded.excluded.total) || staleReason) {
         throw new Error("Coverage expanded summary does not match its row inventory.");
       }
     }
@@ -874,12 +882,12 @@
       `schema v${data.schema_version}`
     ].map((item) => `<span class="cov-pill">${escapeHtml(item)}</span>`).join("");
 
-    byId("cov-headline-reference").textContent = `Headline comparison: ${coverageLabel(stats)} (${stats.available}/${stats.total} APIs).`;
+    byId("cov-headline-reference").textContent = `Headline comparison: ${coverageLabel(stats)} (${stats.availableApis}/${stats.numpy} APIs).`;
     byId("cov-oracle-reference").textContent = hasOracle
-      ? `Headline oracle-verified: ${percent(stats.oracle, stats.total).toFixed(1)}% (${stats.oracle}/${stats.total} APIs; ${stats.oracleUnverified} available APIs without contracts).`
+      ? `Headline oracle-verified: ${percent(stats.oracleApis, stats.numpy).toFixed(1)}% (${stats.oracleApis}/${stats.numpy} APIs; ${stats.oracleUnverified} available APIs without contracts).`
       : "";
     byId("cov-signature-reference").textContent = hasSignature
-      ? `Headline NumPy-identical signatures: ${percent(stats.signature, stats.total).toFixed(1)}% (${stats.signature}/${stats.total} APIs; ${stats.signatureDiffers} differ: ${stats.signatureMissing} M, ${stats.signatureForeign} X, ${stats.signatureOverloaded} O, ${stats.signatureTypecode} T, ${stats.signatureBinding} B, ${stats.signatureNull} L, ${stats.signatureSequence} Q, ${stats.signatureOtherName} N).`
+      ? `Headline NumPy-identical signatures: ${percent(stats.signatureApis, stats.numpy).toFixed(1)}% (${stats.signatureApis}/${stats.numpy} APIs; ${stats.signatureDiffers} differ: ${stats.signatureMissing} M, ${stats.signatureForeign} X, ${stats.signatureOverloaded} O, ${stats.signatureTypecode} T, ${stats.signatureBinding} B, ${stats.signatureNull} L, ${stats.signatureSequence} Q, ${stats.signatureOtherName} N).`
       : "";
     // The lede and the reading guide describe the oracle evidence; an artifact without it shows none.
     byId("cov-excluded-explainer").hidden = !state.excludesRows;
@@ -897,10 +905,9 @@
     const categories = [...new Set(rows.map((row) => row.category))].sort((a, b) => a.localeCompare(b));
     const rejectedContracts = rows.filter((row) => row.applicability === "not_applicable").length;
     byId("cov-scope-note").textContent = `${scopeLabels[scope]}: ${stats.total.toLocaleString()} entries across ${surfaces.length} surfaces and ${categories.length} capability areas. This selection updates every summary and the explorer.`;
-    // Generator 1.17+: the refused calls and the inherited repeats are listed but not counted; an older artifact
-    // counted the refused calls as gaps, which the note then says.
+    // The explorer keeps excluded rows visible. Artifacts before 1.17 counted refusals as gaps.
     byId("cov-applicability-note").textContent = state.excludesRows
-      ? (stats.excluded ? `This scope lists ${stats.excluded.toLocaleString()} entr${stats.excluded === 1 ? "y" : "ies"} that no percentage or gap count includes: ${stats.excludedRefused.toLocaleString()} call${stats.excludedRefused === 1 ? "" : "s"} NumPy itself rejects (ufunc methods the ufunc's shape rules out, Python protocol slots NumPy fills only to refuse) and ${stats.excludedInherited.toLocaleString()} member${stats.excludedInherited === 1 ? "" : "s"} inherited unchanged by a class NumSharp has no type for. The explorer shows them as Not counted.` : "")
+      ? (stats.excluded ? `This scope lists ${stats.excluded.toLocaleString()} entr${stats.excluded === 1 ? "y" : "ies"} that no percentage or gap count includes: ${stats.excludedRefused.toLocaleString()} call${stats.excludedRefused === 1 ? "" : "s"} NumPy itself rejects (ufunc methods the ufunc's shape rules out, Python protocol slots NumPy fills only to refuse) and ${stats.excludedInherited.toLocaleString()} member${stats.excludedInherited === 1 ? "" : "s"} inherited unchanged by a class NumSharp has no type for.${stats.excludedRuntime ? ` ${stats.excludedRuntime.toLocaleString()} expose Python runtime objects.` : ""} The explorer shows them as Not counted.` : "")
       : rejectedContracts ? `This scope includes ${rejectedContracts.toLocaleString()} declared contract${rejectedContracts === 1 ? "" : "s"} whose calls NumPy rejects (ufunc methods the ufunc's shape rules out, and Python protocol slots NumPy fills only to refuse); gaps describe public API presence, not a count of computable operations.` : "";
 
     byId("cov-metrics").innerHTML = [
@@ -1036,7 +1043,7 @@
       // Oracle keys/files are searchable so "polyeval.jsonl" or "rnd:normal" finds the APIs they prove;
       // so are the signature's missing and foreign parameter names ("indices", "initial") and its C#
       // spellings ("new NDArray", "NDArray<T>.reshape").
-      const haystack = [row.id, apiLabel(row), row.name, row.surface, surfaceLabel(row.surface), row.category, row.kind, row.disposition, row.status, row.availability, row.numsharp_target, row.numpy_signature, row.notes, ...(row.numsharp_signatures || []), ...(row.oracle?.keys || []), ...(row.oracle?.files || []), row.oracle?.via?.id, ...(row.signature?.missing || []), ...(row.signature?.foreign || []), ...(row.signature?.spellings || []).map((spelling) => spelling.csharp)].join(" ").toLowerCase();
+      const haystack = [row.id, apiLabel(row), row.name, row.surface, surfaceLabel(row.surface), row.category, row.kind, row.disposition, row.status, row.availability, row.numsharp_target, row.numpy_signature, row.notes, row.runtime_contract, row.applicability, ...(row.numsharp_signatures || []), ...(row.oracle?.keys || []), ...(row.oracle?.files || []), row.oracle?.via?.id, ...(row.signature?.missing || []), ...(row.signature?.foreign || []), ...(row.signature?.spellings || []).map((spelling) => spelling.csharp)].join(" ").toLowerCase();
       return terms.every((term) => haystack.includes(term));
     });
     results.sort((a, b) => {
@@ -1110,7 +1117,7 @@
         <div class="cov-detail-fact"><div class="cov-detail-label">Availability</div><div class="cov-detail-value">${escapeHtml(mapping)}</div></div>
         <div class="cov-detail-fact"><div class="cov-detail-label">Inventory group</div><div class="cov-detail-value">${row.in_default_scope ? "Headline comparison" : isCataloguedApi(row) ? "Extended NumPy API" : row.origin === "numsharp" ? "NumSharp-only API" : "Supporting NumPy export"}${row.disposition ? ` · ${escapeHtml(dispositionLabels[row.disposition] || row.disposition)}` : ""}</div></div>
         ${excluded ? `<div class="cov-detail-fact"><div class="cov-detail-label">Percentages</div><div class="cov-detail-value">${escapeHtml(excludedTitle(row))}</div></div>` : ""}
-        ${row.applicability ? `<div class="cov-detail-fact"><div class="cov-detail-label">NumPy applicability</div><div class="cov-detail-value">${escapeHtml(row.applicability === "not_applicable" ? (row.python_protocol ? "NumPy rejects every call of this protocol" : "NumPy rejects this ufunc method") : row.applicability === "conditional" ? "Depends on operands and dtype" : row.applicability)}</div></div>` : ""}
+        ${row.applicability ? `<div class="cov-detail-fact"><div class="cov-detail-label">NumPy applicability</div><div class="cov-detail-value">${escapeHtml(row.applicability === "not_applicable" ? (row.python_protocol ? "NumPy rejects every call of this protocol" : "NumPy rejects this ufunc method") : row.applicability === "conditional" ? "Depends on operands and dtype" : row.applicability === "python_runtime" ? "Python runtime contract" : row.applicability)}</div></div>` : ""}
         ${state.hasOracle ? `<div class="cov-detail-fact"><div class="cov-detail-label">NumPy oracle</div><div class="cov-detail-value">${escapeHtml(oracleSummary(row))}</div></div>` : ""}
         ${state.hasSignature && row.origin === "numpy" ? `<div class="cov-detail-fact"><div class="cov-detail-label">NumPy signature</div><div class="cov-detail-value">${escapeHtml(signatureSummary(row))}</div></div>` : ""}
       </div>

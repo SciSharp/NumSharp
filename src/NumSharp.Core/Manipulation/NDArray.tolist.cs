@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using NumSharp.Backends.Unmanaged;
+using NumSharp.Backends;
 
 namespace NumSharp
 {
@@ -66,7 +66,7 @@ namespace NumSharp
                 return Storage.GetAtIndex(0);
 
             // n-d array: NumPy's recursive_tolist from the array's first element (its offset into the storage).
-            return ToListRecursive(Storage.InternalArray, Shape.dimensions, Shape.strides, 0, Shape.offset);
+            return ToListRecursive(Storage, Shape.dimensions, Shape.strides, 0, Shape.offset);
         }
 
         /// <summary>
@@ -74,7 +74,7 @@ namespace NumSharp
         ///     starting at storage element <paramref name="start"/> — the values themselves at the last axis, the sub-lists of
         ///     the next axis otherwise.
         /// </summary>
-        /// <param name="slice">The storage's elements (indexed as <see cref="IArraySlice.GetIndex(long)"/> takes them).</param>
+        /// <param name="storage">The storage supplying the values of each row.</param>
         /// <param name="dims">The array's dimensions.</param>
         /// <param name="strides">The array's strides, in elements (0 on a broadcast axis, negative on a reversed one).</param>
         /// <param name="axis">The axis this list walks (0 = outermost).</param>
@@ -83,7 +83,7 @@ namespace NumSharp
         /// <exception cref="OutOfMemoryException">The axis is longer than <see cref="System.Array.MaxLength"/>, the most elements a
         ///     .NET list holds; or an element read raises it (see <see cref="tolist"/>).</exception>
         /// <exception cref="SystemError">An element read raises it (see <see cref="tolist"/>).</exception>
-        private static List<object> ToListRecursive(IArraySlice slice, long[] dims, long[] strides, int axis, long start)
+        private static List<object> ToListRecursive(UnmanagedStorage storage, long[] dims, long[] strides, int axis, long start)
         {
             long n = dims[axis];
             if (n > System.Array.MaxLength)
@@ -97,13 +97,18 @@ namespace NumSharp
             if (axis == dims.Length - 1)
             {
                 // An empty row never reaches the slice: an empty array's storage may hold no element at its offset.
-                if (items.Length != 0)
-                    slice.GetItems(start, stride, items);
+                if (storage.UsesByteStrides)
+                {
+                    for (int i = 0; i < items.Length; i++)
+                        items[i] = storage.ElementAtResolvedOffset(start + i * stride);
+                }
+                else if (items.Length != 0)
+                    storage.InternalArray.GetItems(start, stride, items);
             }
             else
             {
                 for (int i = 0; i < items.Length; i++)
-                    items[i] = ToListRecursive(slice, dims, strides, axis + 1, start + i * stride);
+                    items[i] = ToListRecursive(storage, dims, strides, axis + 1, start + i * stride);
             }
             return list;
         }

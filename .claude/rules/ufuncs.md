@@ -56,6 +56,104 @@ paths:
   uint16's bits.
 - Tests: `Math/UfuncDtypeOverloadTests.cs`.
 
+## Method forms of ufuncs
+
+- Binary `outer` converts Python-equivalent scalar operands to strong arrays before resolving dtypes. It appends
+  one singleton axis to the left operand for each dimension of the right operand, using a view, then calls the
+  regular ufunc over the pair. The default layout, mask, casting into out and alias protection are the elementwise
+  engine's. `divmod.outer` uses the fused two-output kernel and accepts independent destination arrays. Matrix
+  operands and combined ranks above NumPy's limit are refused before computation.
+- `fmax` and `fmin` expose `reduce`, `accumulate` and `reduceat` through the existing NaN-skipping typed loops.
+  The reductions require an initial value with a mask and have no identity for an empty reduced axis.
+- Logical and bitwise AND, OR and XOR share typed folds for `reduce`, `accumulate` and `reduceat`. Logical
+  calls fold truth values. Bitwise calls preserve the selected integer or bool lane, with all bits set as the
+  default AND identity. Numeric reductions stream through the buffered iterator. A same-dtype, aligned scan
+  can write a disjoint output or an exact in-place alias directly. The logical loops also accept text and temporal
+  truth values. These paths require numeric or bool outputs and do not accept void inputs.
+- Arithmetic, shift, number-theoretic and real ufunc folds run a typed binary operation over the same
+  reduction iterator, axis scan and indexed segments. `gcd`, `hypot`, `logaddexp` and `logaddexp2` have
+  identities and can reduce multiple axes. The other operations in these families preserve sequential
+  order and accept at most one reduced axis. An aligned one-dimensional input can reduce directly
+  when the result is a newly allocated scalar. Buffered outputs round-trip through the given dtype
+  at each iterator fill. A configured floating-point policy reports the method name after traversal.
+  The portable status probes cover the committed cases. Some exceptional inputs to the real libm
+  loops can produce different underflow or invalid flags on different hosts.
+- All six comparison ufuncs fold the boolean loop. Nonboolean inputs generally require an explicit
+  boolean dtype. The first value in a reduction is cast into a disjoint output before the first
+  buffered fold. An overlapping output uses a bool scratch result and copies back after the fold.
+- The `reduce` methods of `add`, `multiply`, `maximum` and `minimum` default to axis 0. An axis tuple reduces
+  all its axes together, and `axis: null` reduces every axis. Omitting `initial` uses the loop identity where
+  available. Passing `initial: null` seeds each output from its first element and requires a nonempty reduced axis
+  and no mask. A numeric reduction can combine `dtype`, `initial`, `where` and a numeric `out`. An arithmetic
+  reduction whose output dtype differs from its loop dtype reloads its running value through the output at every
+  buffer fill.
+- The four `accumulate` methods default to axis 0 and take a scalar axis or a one-axis tuple. Add and multiply
+  use the cumulative engines, including their small-integer and bool widening without dtype or out. With a
+  numeric `out`, the arithmetic engines can copy from a completed scan. An aligned `complex64` output
+  in the loop dtype can receive the scan directly when it is disjoint from the input or aliases it element for
+  element and has no internal overlap. The extrema preserve the input dtype unless loop resolution selects another one. An aligned,
+  same-dtype extrema output that is disjoint from or identical to the input is written directly. A partially
+  overlapping output is written from a temporary.
+- The four `reduceat` methods seed each segment with its first indexed element, then run the selected typed
+  reduction across the rest. Decreasing and repeated starts select one element. The iterator remaps the
+  segment-index axis independently of the source axis and handles casts, output aliases and writeback.
+- Temporal `maximum`, `minimum`, `fmax` and `fmin` implement `reduce`, `accumulate` and `reduceat`.
+  The first two propagate `NaT`; the latter two use the other operand when only one is `NaT`.
+  The same three methods of `add` sum `timedelta64` in the resolved unit, propagate `NaT` and raise
+  `OverflowError` on a sum outside the representable tick range. `multiply` refuses the temporal lanes.
+  A cast `reduce` output round-trips through its own descriptor at each iterator fill. Scans and
+  indexed reductions use a typed temporary when the output needs a cast. The element lanes are native
+  signed 64-bit counts, and the descriptors carry the temporal class, unit and multiplier.
+- Arithmetic and extrema reductions, scans and indexed reductions have native `complex64` loops.
+  Indexed reductions reject reference-backed text loops.
+- Explicit numeric extrema reductions require a numeric output. Arithmetic reductions with a mask or supplied
+  initial value reject text outputs whose resolved loops need text conversion. Calls without these arguments
+  retain the existing text output routes.
+- The binary `.at(a, indices, b)` methods cover add, subtract, multiply, true_divide, remainder, maximum, minimum,
+  fmax, fmin, and logical/bitwise and, or and xor. Negative, absolute and square take only `a, indices`.
+  They iterate the advanced index block before its basic subspace and broadcast `b` in the indexed result's axis
+  order. Each visit casts the result back to `a` before revisiting an index. Overlapping indices or values trigger
+  a destination copy with writeback after success.
+- Binary `.at` also supports floor divide, power, float power, fmod, the six comparisons, both shifts, gcd, lcm,
+  hypot, arctan2, logaddexp, logaddexp2, nextafter, copysign and heaviside. Comparison loops compute bool and cast
+  it back on each visit, including fixed-width text, StringDType and temporal destinations.
+- The aligned one-dimensional integer route runs directly over the index vector. The general route resolves casts
+  once and reuses scalar buffers, including for text casts. Fixed-width text addition and repetition use the
+  destination width. The `StringDType` loops use the existing cell operations and allocator.
+- All routes reject read-only destinations. NumPy 2.5.4's matching-dtype fast path can bypass writeability on an
+  advanced index (oracle gap SU40). NumSharp checks the flag there as well so mapped read-only buffers are safe.
+- Unary `.at(a, indices)` also covers positive, sign, reciprocal, invert, logical_not, the real and complex
+  exponential, logarithm and trigonometric families listed in the unary-at oracle, and the rounding and predicate
+  operations. A predicate writes the boolean result through the destination descriptor for each index. Temporal
+  classification recognizes NaT, and StringDType isnan writes the result through the StringDType boolean cast.
+  The unary-at oracle checks exact layout, dtypes, errors and bits, with per-operation finite-component ULP bounds
+  for complex sin, cos, tan and their inverses to account for sequential libm rounding.
+- The indexed unary loops also cover hyperbolic functions and their inverses, angle-unit conversions,
+  `conjugate`, `fabs`, `bitwise_count`, `isnat` and `spacing`. `bitwise_count` writes a uint8 loop result,
+  `isnat` recognizes the temporal sentinel, and `conjugate` preserves the signed imaginary zero.
+  The oracle bounds finite complex hyperbolic differences by operation and dtype. It compares zero signs and non-finite
+  components exactly. Exceptional host libm inputs can differ in floating-point status, including underflow during
+  the intermediate steps of a complex inverse hyperbolic function.
+  Windows `sinh` and `cosh` retain the complex loop's overflow before halving the exponential.
+  The large-real `tanh` loop retains the native-width denominator so its signed-zero and overflow boundary depends on phase.
+- The new indexed loops report status under a configured floating-point policy for real subtract, multiply, divide,
+  remainder and square, and for integer remainder and timedelta divide/remainder. The trivial real indexed loop
+  reports the ufunc's name. Other reporting routes use `at`. Complex indexed loops currently do not report those
+  statuses.
+
+## Descriptor-only resolution
+
+- The binary method hosts expose `resolve_dtypes(dtypes, signature, casting, reduction)`. The input is a tuple of
+  DType descriptors (or the weak Python classes `NDScalarType.PyInt`, `PyFloat` and `PyComplex`) and a descriptor
+  or null for each output. The returned tuple holds the loop descriptors in operand order. `divmod` returns both
+  the quotient and remainder descriptors.
+- A `signature` selects classes via a legacy type string or a tuple. An output descriptor in `dtypes` validates the
+  selected loop's output cast. For reductions, the first input slot carries the accumulator descriptor (or null);
+  the output slot must be null. The resolver does not allocate or execute operand arrays.
+- The type rules share the execution helpers for true division, the float-tier operations, float power, temporal
+  arithmetic and add/multiply reductions. The resolver computes a fresh answer. It does not reproduce NumPy's
+  call-history effects from the legacy loop cache, and its descriptor set has no Python object dtype.
+
 ## The result layout: NumPy's trivial loop, else K order
 
 A fresh ufunc result is laid out as NumPy allocates it. A call `try_trivial_single_output_loop` takes (no `where=` mask,
@@ -350,6 +448,9 @@ answers differ (`757.7617475757002 ** 2`: `x*x` `...03c1`, pow `...03c2`; `-0.0 
   else is pow. float16 (HALF_power) and np.float_power have no fast path.
 - A negative exponent in an integer loop is NumPy's `ValueError`, raised from inside the loop: not for an operand without
   elements, not for elements a mask skips, and after a literal that does not fit the loop (`OverflowError`).
+- Complex power uses unfused products for the small integral exponent loops. On Windows the general loop
+  uses real power for positive real bases and real exponents. The phase reduction for extreme non-real
+  operands can differ from NumPy's host `cpow`, including zero and infinity classification.
 - np.evaluate's `Power` takes the same decision and the same bodies (`evaluate.md`).
 - Gates: the `power_fast` tier (zero excuses), `Math/np.power.StrideZero.Test.cs`, `NDEvaluateStepTests`.
 

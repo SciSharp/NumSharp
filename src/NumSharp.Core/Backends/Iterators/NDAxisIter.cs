@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Numerics;
 
 namespace NumSharp.Backends.Iteration
@@ -103,13 +104,36 @@ namespace NumSharp.Backends.Iteration
         public static void ExecuteSameType<T, TKernel>(UnmanagedStorage src, UnmanagedStorage dst, int axis)
             where T : unmanaged
             where TKernel : struct, INDAxisSameTypeKernel<T>
+            => ExecuteSameType<T, TKernel>(src, dst, axis, deferOverflow: false);
+
+        internal static void ExecuteSameType<T, TKernel>(UnmanagedStorage src, UnmanagedStorage dst, int axis, bool deferOverflow)
+            where T : unmanaged
+            where TKernel : struct, INDAxisSameTypeKernel<T>
         {
-            // Outer scratch sized by ndim (no fixed cap) — matches NDIter.Execution.cs's stackalloc idiom.
             int axisNd = Math.Max(1, checked((int)src.Shape.NDim));
-            long* osBuf = stackalloc long[axisNd];
-            long* ssBuf = stackalloc long[axisNd];
-            long* dsBuf = stackalloc long[axisNd];
-            var state = CreateState(src, dst, axis, osBuf, ssBuf, dsBuf);
+            int scratchLength = checked(3 * axisNd);
+            long[] rented = null;
+            Span<long> scratch = axisNd <= 64
+                ? stackalloc long[scratchLength]
+                : (rented = ArrayPool<long>.Shared.Rent(scratchLength)).AsSpan(0, scratchLength);
+            try
+            {
+                fixed (long* p = scratch)
+                    ExecuteSameType<T, TKernel>(src, dst, axis, p, p + axisNd, p + 2 * axisNd, deferOverflow);
+            }
+            finally
+            {
+                if (rented is not null)
+                    ArrayPool<long>.Shared.Return(rented);
+            }
+        }
+
+        private static void ExecuteSameType<T, TKernel>(UnmanagedStorage src, UnmanagedStorage dst, int axis,
+            long* osBuf, long* ssBuf, long* dsBuf, bool deferOverflow)
+            where T : unmanaged
+            where TKernel : struct, INDAxisSameTypeKernel<T>
+        {
+            NDAxisState state = CreateState(src, dst, axis, osBuf, ssBuf, dsBuf);
             if (state.AxisLength == 0 || state.OuterSize == 0)
                 return;
 
@@ -125,7 +149,7 @@ namespace NumSharp.Backends.Iteration
             var outerShape = state.GetOuterShapePointer();
             var srcOuterStrides = state.GetSourceOuterStridesPointer();
             var dstOuterStrides = state.GetDestinationOuterStridesPointer();
-
+            OverflowError failure = null;
             for (long outerIndex = 0; outerIndex < state.OuterSize; outerIndex++)
             {
                 long srcOffset = 0;
@@ -142,12 +166,31 @@ namespace NumSharp.Backends.Iteration
                     dstOffset += coord * dstOuterStrides[axisIndex];
                 }
 
-                TKernel.Execute(
-                    srcBase + srcOffset,
-                    dstBase + dstOffset,
-                    state.SourceAxisStride,
-                    state.DestinationAxisStride,
-                    state.AxisLength);
+                if (deferOverflow)
+                    ExecuteSameTypeDeferringOverflow<T, TKernel>(srcBase + srcOffset, dstBase + dstOffset,
+                        state.SourceAxisStride, state.DestinationAxisStride, state.AxisLength, ref failure);
+                else
+                    TKernel.Execute(srcBase + srcOffset, dstBase + dstOffset,
+                        state.SourceAxisStride, state.DestinationAxisStride, state.AxisLength);
+            }
+            if (failure is not null)
+                throw failure;
+        }
+
+        private static void ExecuteSameTypeDeferringOverflow<T, TKernel>(T* source, T* destination, long sourceStride,
+            long destinationStride, long length, ref OverflowError failure)
+            where T : unmanaged
+            where TKernel : struct, INDAxisSameTypeKernel<T>
+        {
+            try
+            {
+                TKernel.Execute(source, destination, sourceStride, destinationStride, length);
+            }
+            catch (OverflowError error)
+            {
+                // A legacy ufunc can stop one scan line and report its
+                // exception after visiting the other lines.
+                failure ??= error;
             }
         }
 

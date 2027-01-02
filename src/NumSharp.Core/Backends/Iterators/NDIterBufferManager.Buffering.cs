@@ -307,9 +307,8 @@ namespace NumSharp.Backends.Iteration
                 else
                 {
                     // Unbuffered: the operand's own strides, in bytes of its array (no cast, so its iteration dtype too).
-                    int arrSize = state.GetSrcElementSize(op);
-                    innerStride = StrideAt(ref state, 0, op) * arrSize;
-                    reduceOuterStride = reduceAxisStride * arrSize;
+                    innerStride = StrideAt(ref state, 0, op) * state.GetSrcStrideUnit(op);
+                    reduceOuterStride = reduceAxisStride * state.GetSrcStrideUnit(op);
                 }
 
                 // NumPy invalidates the outer strides when the double loop does not run (NPY_MIN_INTP): nothing reads them.
@@ -348,7 +347,7 @@ namespace NumSharp.Backends.Iteration
 
             // The outer axis's array strides in bytes (NumPy reads NAD_STRIDES(outer_axisdata) at every fill of the loop).
             for (int op = 0; op < nop; op++)
-                state.OuterAxisStrides[op] = StrideAt(ref state, bestDim, op) * state.GetSrcElementSize(op);
+                state.OuterAxisStrides[op] = StrideAt(ref state, bestDim, op) * state.GetSrcStrideUnit(op);
         }
 
         // =====================================================================
@@ -607,7 +606,6 @@ namespace NumSharp.Backends.Iteration
             var flags = state.GetOpFlags(op);
             byte* arr = (byte*)state.ArrayWritebackPtrs[op];
             byte* buf = (byte*)state.Buffers[op];
-            int arrSize = state.GetSrcElementSize(op);
             int bufSize = state.GetElementSize(op);
             int nd = Math.Max(state.NDim, 1);
             // A string operand's cast in this direction, resolved once for the fill or write-back (every run below runs it);
@@ -631,7 +629,7 @@ namespace NumSharp.Backends.Iteration
             {
                 // A reduce operand whose element repeats along the core: its buffer holds the outer column, one element per
                 // outer step (ReduceOuterSize of them — none for a fill shorter than a core, NumPy's integer division).
-                long elemStride = state.OuterAxisStrides[op] / arrSize;
+                long elemStride = state.OuterAxisStrides[op] / state.GetSrcStrideUnit(op);
                 Transfer1D(ref state, op, cast, arr, elemStride, buf, state.ReduceOuterStrides[op] / bufSize,
                     state.ReduceOuterSize, toBuffer, mask, maskStride);
                 return;
@@ -751,7 +749,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="ndimTransfer">The axes the walk spans (at least 1).</param>
         /// <param name="shape">The extents, innermost first.</param>
         /// <param name="coords">The start coordinates (read only: the walk keeps its own).</param>
-        /// <param name="strides">The array's element strides, innermost first.</param>
+        /// <param name="strides">The array's strides in its storage units, innermost first.</param>
         /// <param name="arr">The array element at the start coordinates.</param>
         /// <param name="buf">The buffer's first element.</param>
         /// <param name="bufElemStride">The buffer stride in elements (1, or 0 with a count of 1).</param>
@@ -768,6 +766,7 @@ namespace NumSharp.Backends.Iteration
 
             Debug.Assert(bufElemStride == 1 || count == 1, "a buffer is contiguous unless it holds one element");
             int arrSize = state.GetSrcElementSize(op);
+            int strideUnit = state.GetSrcStrideUnit(op);
             int bufSize = state.GetElementSize(op);
 
             // The walk's own coordinates of the axes beyond the innermost (the innermost restarts at 0 after the first run).
@@ -790,15 +789,15 @@ namespace NumSharp.Backends.Iteration
                     mask += run * maskStride;
 
                 // Back to the innermost axis's start, then carry into the outer axes (NumPy's odometer).
-                arr -= c0 * strides[0] * arrSize;
+                arr -= c0 * strides[0] * strideUnit;
                 c0 = 0;
                 int d = 1;
                 for (; d < ndimTransfer; d++)
                 {
-                    arr += strides[d] * arrSize;
+                    arr += strides[d] * strideUnit;
                     if (++c[d] < shape[d])
                         break;
-                    arr -= strides[d] * shape[d] * arrSize;
+                    arr -= strides[d] * shape[d] * strideUnit;
                     c[d] = 0;
                 }
 
@@ -817,7 +816,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="op">The operand.</param>
         /// <param name="cast">A string operand's cast in this direction (<see cref="StringTransfer"/>); null for any other.</param>
         /// <param name="arr">The run's first array element.</param>
-        /// <param name="arrElemStride">The array stride in elements.</param>
+        /// <param name="arrElemStride">The array stride in its storage units.</param>
         /// <param name="buf">The run's first buffer element.</param>
         /// <param name="bufElemStride">The buffer stride in elements (1, or 0 with a count of 1).</param>
         /// <param name="count">The run length.</param>
@@ -834,6 +833,28 @@ namespace NumSharp.Backends.Iteration
             if (count <= 0)
                 return;
 
+            int strideUnit = state.GetSrcStrideUnit(op);
+            if (!toBuffer && state.GetOpSrcDType(op) == NPTypeCode.Void && state.GetOpDType(op) == NPTypeCode.Boolean)
+            {
+                // The typed inner loop filled a boolean buffer. Pad each actual opaque destination cell on write-back.
+                long stride = arrElemStride * strideUnit;
+                for (long i = 0; i < count; i++, arr += stride, buf += bufElemStride)
+                {
+                    if (mask != null && mask[i * maskStride] == 0)
+                        continue;
+                    *arr = *buf;
+                    new Span<byte>(arr + 1, arrSize - 1).Clear();
+                }
+                return;
+            }
+            if (strideUnit != arrSize)
+            {
+                bool swap = (state.GetOpFlags(op) & NDIterState.SwapSourceBytes) != 0;
+                TransferNumericByteRun(arr, arrElemStride * strideUnit, state.GetOpSrcDType(op), arrSize,
+                    buf, bufElemStride * bufSize, state.GetOpDType(op), bufSize, count, toBuffer, swap, mask, maskStride);
+                return;
+            }
+
             if (state.IsStringOp(op))
             {
                 if (toBuffer)
@@ -844,6 +865,10 @@ namespace NumSharp.Backends.Iteration
                     CopyStringRun(ref state, op, cast, buf, bufElemStride, arr, arrElemStride, count, toBuffer: false);
                 return;
             }
+
+            if (state.TemporalContext != IntPtr.Zero && NDIterTemporalContext.Transfer(ref state, op, arr,
+                arrElemStride * arrSize, buf, bufElemStride * bufSize, count, toBuffer, mask, maskStride))
+                return;
 
             var arrType = state.GetOpSrcDType(op);
             var bufType = state.GetOpDType(op);
@@ -1047,7 +1072,7 @@ namespace NumSharp.Backends.Iteration
                 return false;
 
             for (int op = 0; op < state.NOp; op++)
-                if (StrideAt(ref state, outer, op) * state.GetSrcElementSize(op) != state.OuterAxisStrides[op])
+                if (StrideAt(ref state, outer, op) * state.GetSrcStrideUnit(op) != state.OuterAxisStrides[op])
                     return false;
             return true;
         }
@@ -1158,7 +1183,7 @@ namespace NumSharp.Backends.Iteration
 
             long strideBytes = state.NDim == 0
                 ? 0
-                : state.Strides[op * state.StridesNDim + innermostAxis] * state.GetSrcElementSize(op);
+                : state.Strides[op * state.StridesNDim + innermostAxis] * state.GetSrcStrideUnit(op);
             return strideBytes != state.GetElementSize(op);
         }
 

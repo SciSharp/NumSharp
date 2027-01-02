@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 using NumSharp.Generic;
 using NumSharp.Utilities;
 
@@ -84,6 +85,8 @@ namespace NumSharp
             {
                 if (key is null)
                     throw new ArgumentNullException(nameof(key));
+                if (TryReadRecordIndex(key, out NDArray records))
+                    return records;
                 // gentype_subscript: a NumPy scalar is indexed as the 0-d ARRAY of its value (PyArray_FromScalar), for
                 // every key, basic or advanced: a view of it (s[...], s[None]) is a writeable ndarray over a copy, never a
                 // view of the immutable scalar, and a key the 0-d array rejects raises NumPy's scalar text. Read-only is
@@ -93,14 +96,19 @@ namespace NumSharp
                 if (IsScalarSubscript)
                     return ScalarSubscript(key);
                 // The old this[string] / this[params Slice[]] body: one view of the storage, no index normalization.
-                if (TryBasicIndex(key, out Slice[] slices))
+                if (TryIndexSlices(key, out Slice[] slices))
                 {
                     // NumPy's array_subscript: an integer for every dimension (and () of a 0-d array) is an ITEM -
                     // array_item / PyArray_Scalar, NumPy's scalar: a read-only copy of the element, never a view that
                     // changes with this array. Any other basic index is a view.
                     if (IsItemIndex(slices))
                         return ItemScalar(slices);
-                    var view = new NDArray(Storage.GetView(slices));
+                    UnmanagedStorage storage = Storage.GetView(slices);
+                    NDArray view = this is NDMemmap { HasMapping: true } mapped && storage.Shape.size != 0
+                        ? mapped.WrapView(storage)
+                        : this is NDRecArray && storage.Descr.RecordLayout is not null
+                            ? new NDRecArray(storage)
+                            : new NDArray(storage);
                     // Only an item index gives NumPy's scalar: a 0-d result of any other basic index (a[...] of a 0-d array,
                     // a[0, ...] of a 1-D one) is a 0-d ndarray VIEW, an explicit array.
                     return view.ndim == 0 ? view.MarkExplicitZeroDimArray() : view;
@@ -117,7 +125,9 @@ namespace NumSharp
                 ThrowIfNotWriteable();
                 if (key is null)
                     throw new ArgumentNullException(nameof(key));
-                if (TryBasicIndex(key, out Slice[] slices))
+                if (TrySetRecordIndex(key, value))
+                    return;
+                if (TryIndexSlices(key, out Slice[] slices))
                 {
                     AssignThroughView(Storage.GetView(slices), value, IsItemIndex(slices));
                     return;
@@ -334,11 +344,13 @@ namespace NumSharp
             {
                 unsafe
                 {
-                    byte* item = (byte*)view.Address + view.Shape.offset * view.Descr.itemsize;
-                    view.Descr.Meta.setitem(view.Descr, value, item, view.InternalArray);
+                    byte* item = view.BufferAddress + view.Shape.offset * view.StrideUnit;
+                    view.Descr.Meta.setitem(view.Descr, value, item, view.BufferOwner);
                 }
                 return;
             }
+            if (TryAssignTemporalView(target, value))
+                return;
             // PyArray_AssignArray: an array with more dimensions than the view loses its leading unit dimensions first (a
             // (1,) or (1, 1) value fills a 0-d view); one that still has more raises its broadcast error. The stripped value
             // is a reshape of the caller's array, this call's own.

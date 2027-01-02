@@ -753,6 +753,7 @@ namespace NumSharp.Backends
         {
             // NPY_DEFAULT_TYPE. A descriptor without storage fails here, before a buffer is pinned.
             dtype ??= NumSharp.DType.Double;
+            SubarrayDTypeLayout.RequireElementDescriptor(dtype);
             NPTypeCode typeCode = dtype.GetTypeCode();
 
             // An unsized descriptor (NumPy's PyDataType_ISUNSIZED: an item size of 0; in NumSharp only the S and U classes'
@@ -760,7 +761,7 @@ namespace NumSharp.Backends
             // (every element '' and every stride 0) - and over a buffer with the shape (-1,) it divides by the zero item size.
             // A NumSharp string buffer holds at least one character per element, so the request is refused here, before a
             // managed buffer is pinned, rather than silently widened to S1/U1 (np.empty's rule, which np.ndarray skips).
-            if (dtype.itemsize == 0)
+            if (dtype.itemsize == 0 && typeCode != NPTypeCode.Void)
                 throw new NotSupportedException(
                     $"np.ndarray with the unsized string dtype {dtype.ToString(true)}: NumPy builds a zero-width (itemsize 0) " +
                     "array here, which NumSharp's fixed-width string buffers cannot hold. Give a width: 'S1', '<U5'.");
@@ -787,7 +788,9 @@ namespace NumSharp.Backends
                 if (buf is null)
                     return NdarrayAllocate(dims, dtype, typeCode, strides, fortran);
 
-                return NdarrayOverBuffer(buf, dims, dtype, typeCode, offset, strides, fortran);
+                NDArray result = NdarrayOverBuffer(buf, dims, dtype, typeCode, offset, strides, fortran);
+                GC.KeepAlive(buffer);
+                return result;
             }
             catch
             {
@@ -812,7 +815,7 @@ namespace NumSharp.Backends
         private static NDArray NdarrayAllocate(long[] dims, DType dtype, NPTypeCode typeCode, long[] strides, bool fortran)
         {
             int itemSize = dtype.itemsize;
-            AllocationGuard.CheckDimensions(dims, itemSize);
+            AllocationGuard.CheckDimensions(dims, Math.Max(itemSize, 1));
             long size = ProductOfValidated(dims);
 
             if (strides is null)
@@ -830,6 +833,11 @@ namespace NumSharp.Backends
             {
                 // The given strides are zeroed too: an empty allocation has no element to address.
                 elementStrides = new long[dims.Length];
+            }
+            else if (itemSize == 0)
+            {
+                CheckEmptyRecordStrides(strides);
+                elementStrides = Shape.FillByteStrides(dims, 1, fortran);
             }
             else if (!Shape.TryElementStrides(strides, dims, itemSize, out elementStrides, out int badAxis))
             {
@@ -851,6 +859,8 @@ namespace NumSharp.Backends
                 ? VStringArraySlice.Allocate(dtype, size)
                 : typeCode == NPTypeCode.String
                 ? StringArraySlice.Allocate(Backends.Strings.NDStringStorage.AllocationDescr(dtype), size, false)
+                : typeCode == NPTypeCode.Void
+                ? VoidArraySlice.Allocate(dtype, size, false)
                 : ArraySlice.Allocate(typeCode, size, false);
             var storage = new UnmanagedStorage(slice, layout);
             return new NDArray(storage);
@@ -876,6 +886,9 @@ namespace NumSharp.Backends
         {
             int itemSize = dtype.itemsize;
             long length = buf.Length;
+
+            if (itemSize == 0)
+                return NdarrayOverEmptyRecord(buf, dims, dtype, offset, strides, fortran);
 
             if (dims.Length == 1 && dims[0] == -1)
             {
@@ -917,7 +930,7 @@ namespace NumSharp.Backends
 
             // Every check has passed: from here on the buffer belongs to the result.
             NDArray view = NdarrayViewBytes(buf, dims, dtype, typeCode, offset, elementStrides, (long)lower, (long)(upper - lower));
-            if (dtype.isnative)
+            if (dtype.isnative || typeCode == NPTypeCode.Void)
                 return view;
 
             // NumSharp stores native values only, so a non-native dtype is decoded into a new array (np.frombuffer's
@@ -926,6 +939,31 @@ namespace NumSharp.Backends
             view.Dispose();
             decoded.byteswap(inplace: true);
             return decoded;
+        }
+
+        private static unsafe NDArray NdarrayOverEmptyRecord(NDBuffer buf, long[] dims, DType dtype,
+            long offset, long[] strides, bool fortran)
+        {
+            if (dims.Length == 1 && dims[0] == -1)
+                throw new ZeroDivisionError("integer division or modulo by zero");
+            if (offset < 0 || offset > buf.Length)
+                throw new TypeError(NdarrayBufferTooSmall);
+            if (strides is not null)
+                CheckEmptyRecordStrides(strides);
+            AllocationGuard.CheckDimensions(dims, 1);
+            Shape layout = new(dims, fortran ? 'F' : 'C', copy: false);
+            if (!buf.Writable)
+                layout = layout.WithFlags(flagsToClear: ArrayFlags.WRITEABLE);
+            UnmanagedStorage root = buf.TakeRoot(NPTypeCode.Byte, 1, out IArraySlice owner);
+            VoidArraySlice slice = new(ArraySlice.WrapShared<byte>(buf.Start + offset, 0, owner), dtype, layout.size);
+            return new NDArray(OverBuffer(slice, layout, root));
+        }
+
+        private static void CheckEmptyRecordStrides(ReadOnlySpan<long> strides)
+        {
+            foreach (long stride in strides)
+                if (stride != 0)
+                    throw new NotSupportedException("A zero-width record cannot represent nonzero byte strides.");
         }
 
         /// <summary>
@@ -957,7 +995,8 @@ namespace NumSharp.Backends
             bool isString = typeCode == NPTypeCode.String;
             DType stringDescr = isString ? Backends.Strings.NDStringStorage.AllocationDescr(dtype) : null;
             IArraySlice arcOwner;
-            UnmanagedStorage root = isString
+            bool isVoid = typeCode == NPTypeCode.Void;
+            UnmanagedStorage root = isString || isVoid
                 ? buf.TakeRoot(NPTypeCode.Byte, 1, out arcOwner)
                 : buf.TakeRoot(typeCode, itemSize, out arcOwner);
 
@@ -968,7 +1007,8 @@ namespace NumSharp.Backends
             // descriptor (class and width) - the lane is shared by every width, and an S4 view of a U1 array, or a U1 view
             // of a U2 array, must read the bytes, not the owner's elements.
             bool sameElements = arcOwner.TypeCode == typeCode
-                                && (!isString || ((StringArraySlice)arcOwner).Descr == stringDescr);
+                                && (!isString || ((StringArraySlice)arcOwner).Descr == stringDescr)
+                                && (!isVoid || ((VoidArraySlice)arcOwner).Descr == dtype);
             if (spanBytes > 0 && sameElements && data >= ownerStart && (data - ownerStart) % itemSize == 0)
             {
                 // The buffer array's own element type and grid: share its slice, as an ordinary view does (its reference
@@ -982,9 +1022,7 @@ namespace NumSharp.Backends
                 // reference counting forwards to the buffer's owner, so the buffer lives while any array over it does.
                 // A string alias is the span's bytes read as elements of the descriptor (spanBytes is a whole number of
                 // elements: it runs from the lowest element's first byte to one past the highest element's last).
-                slice = isString
-                    ? new StringArraySlice(ArraySlice.WrapShared<byte>(data + lowerBytes, spanBytes, arcOwner), stringDescr)
-                    : ArraySlice.WrapShared(typeCode, data + lowerBytes, spanBytes / itemSize, arcOwner);
+                slice = WrapFieldSlice(stringDescr ?? dtype, data + lowerBytes, spanBytes / itemSize, arcOwner);
                 first = -lowerBytes / itemSize;
             }
 

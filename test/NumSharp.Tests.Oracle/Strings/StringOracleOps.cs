@@ -29,6 +29,7 @@ namespace NumSharp.Tests.Strings
             NDArray b = ops.Length > 1 ? ops[1] : null;
             switch (c.Op)
             {
+                case "str_at": return TextAt(a, p);
                 // ---- descriptors ----
                 case "dtype_props": return np.dtype(Str(p, "spec"));
                 case "promote_types": return np.promote_types(np.dtype(Str(p, "a")), np.dtype(Str(p, "b")));

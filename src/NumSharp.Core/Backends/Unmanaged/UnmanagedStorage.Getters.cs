@@ -92,7 +92,7 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">The storage has no element type.</exception>
         public unsafe object GetAtIndex(long index)
         {
-            long off = _shape.TransformOffsetChecked(index);
+            long off = FlatStorageOffset(index);
             return ElementAt(off);
         }
 
@@ -119,6 +119,8 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">The storage has no element type.</exception>
         private unsafe object ElementAt(long off)
         {
+            if (UsesByteStrides)
+                return Descr.Meta.getitem(Descr, _address + off, _buffer);
             switch (TypeCode)
             {
                 case NPTypeCode.Boolean: return *((bool*)Address + off);
@@ -135,9 +137,13 @@ namespace NumSharp.Backends
                 case NPTypeCode.Double: return *((double*)Address + off);
                 case NPTypeCode.Single: return *((float*)Address + off);
                 case NPTypeCode.Decimal: return *((decimal*)Address + off);
+                case NPTypeCode.Complex64: return *((Complex64*)Address + off);
+                case NPTypeCode.DateTime64: return *((DateTime64Value*)Address + off);
+                case NPTypeCode.TimeDelta64: return *((TimeDelta64Value*)Address + off);
                 case NPTypeCode.Complex: return *((System.Numerics.Complex*)Address + off);
                 // A string element decodes to its C# value through its slice: string for U, byte[] for S, string or the NA
                 // object for StringDType (the slice of either layout implements IArraySlice.GetIndex(long)).
+                case NPTypeCode.Void:
                 case NPTypeCode.String: return InternalArray.GetIndex(off);
                 default:
                     throw new NotSupportedException();
@@ -177,7 +183,7 @@ namespace NumSharp.Backends
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
         public unsafe T GetAtIndex<T>(long index) where T : unmanaged
-            => ReadAs<T>(_shape.TransformOffsetChecked(index));
+            => ReadAs<T>(FlatStorageOffset(index));
 
         /// <summary>
         /// Gets a sub-array based on the given indices, returning a view that shares memory.
@@ -214,6 +220,8 @@ namespace NumSharp.Backends
         [MethodImpl(OptimizeAndInline)]
         public UnmanagedStorage GetData(int[] indices)
         {
+            if (UsesByteStrides)
+                return indices.Length == 0 ? this : GetView(Array.ConvertAll(indices, static index => Slice.Index(index)));
             var this_shape = Shape;
 
             // ReSharper disable once ConvertIfStatementToReturnStatement
@@ -292,6 +300,8 @@ namespace NumSharp.Backends
         [MethodImpl(OptimizeAndInline)]
         public UnmanagedStorage GetData(params long[] indices)
         {
+            if (UsesByteStrides)
+                return indices.Length == 0 ? this : GetView(Array.ConvertAll(indices, static index => Slice.Index(index)));
             var this_shape = Shape;
 
             // ReSharper disable once ConvertIfStatementToReturnStatement

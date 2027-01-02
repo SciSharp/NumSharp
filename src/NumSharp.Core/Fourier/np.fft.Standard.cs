@@ -17,13 +17,13 @@ namespace NumSharp
         /// <param name="axis">Axis over which to compute the FFT (default the last axis).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output of the appropriate shape.</param>
-        /// <returns>The transform, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex transform (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1, an unknown <paramref name="norm"/>, or an
         ///     <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype complex128 cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.fft.fft.html
@@ -42,13 +42,13 @@ namespace NumSharp
         /// <param name="axis">Axis over which to compute the inverse FFT (default the last axis).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output of the appropriate shape.</param>
-        /// <returns>The inverse transform, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex inverse transform (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="n"/> below 1, an unknown <paramref name="norm"/>, or an
         ///     <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="IndexError"><paramref name="axis"/> out of range with <paramref name="n"/> omitted.</exception>
         /// <exception cref="AxisError"><paramref name="axis"/> out of range with <paramref name="n"/> given.</exception>
         /// <exception cref="DTypePromotionError">A text input.</exception>
-        /// <exception cref="TypeError">An <paramref name="out"/> dtype complex128 cannot be cast to under
+        /// <exception cref="TypeError">An <paramref name="out"/> dtype that cannot receive the loop result under
         ///     same_kind.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.fft.ifft.html
@@ -69,7 +69,7 @@ namespace NumSharp
         /// <param name="axes">Axes over which to compute the FFT. Default <c>(-2, -1)</c>.</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output.</param>
-        /// <returns>The transform, complex128.</returns>
+        /// <returns>The complex transform.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -95,7 +95,7 @@ namespace NumSharp
         /// <param name="axes">Axes over which to compute the inverse FFT. Default <c>(-2, -1)</c>.</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">A pre-allocated complex output handed to every one-dimensional transform, or null.</param>
-        /// <returns>The inverse transform, complex128 (<paramref name="out"/> itself when given).</returns>
+        /// <returns>The complex inverse transform (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, or an unknown norm.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -121,7 +121,7 @@ namespace NumSharp
         ///     <c>len(s)</c> when only <c>s</c> is given).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output.</param>
-        /// <returns>The transform, complex128.</returns>
+        /// <returns>The complex transform.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>
@@ -145,7 +145,7 @@ namespace NumSharp
         /// <param name="axes">Axes over which to compute the inverse FFT (default: all axes).</param>
         /// <param name="norm">Normalization mode: <c>null</c>/"backward"/"ortho"/"forward".</param>
         /// <param name="out">Optional pre-allocated complex output.</param>
-        /// <returns>The inverse transform, complex128.</returns>
+        /// <returns>The complex inverse transform.</returns>
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths, a length
         ///     below 1, an unknown norm, or an unfit out.</exception>
         /// <exception cref="IndexError">An axis out of range.</exception>

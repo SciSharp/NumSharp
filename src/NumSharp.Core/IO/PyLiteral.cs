@@ -68,14 +68,16 @@ namespace NumSharp.IO
         ///     Render a parsed value the way Python's <c>repr()</c> would. NumPy interpolates
         ///     <c>repr()</c> output into its header error messages, so error text matches verbatim.
         /// </summary>
-        public static string Repr(object v)
+        public static string Repr(object v) => Repr(v, compact: false);
+
+        internal static string Repr(object v, bool compact)
         {
             var sb = new StringBuilder();
-            Repr(v, sb);
+            Repr(v, sb, compact);
             return sb.ToString();
         }
 
-        private static void Repr(object v, StringBuilder sb)
+        private static void Repr(object v, StringBuilder sb, bool compact)
         {
             switch (v)
             {
@@ -98,8 +100,8 @@ namespace NumSharp.IO
                     sb.Append('(');
                     for (int i = 0; i < t.Count; i++)
                     {
-                        if (i > 0) sb.Append(", ");
-                        Repr(t[i], sb);
+                        if (i > 0) sb.Append(compact ? "," : ", ");
+                        Repr(t[i], sb, compact);
                     }
                     if (t.Count == 1) sb.Append(','); // Python's 1-tuple repr: (3,)
                     sb.Append(')');
@@ -108,8 +110,8 @@ namespace NumSharp.IO
                     sb.Append('[');
                     for (int i = 0; i < list.Count; i++)
                     {
-                        if (i > 0) sb.Append(", ");
-                        Repr(list[i], sb);
+                        if (i > 0) sb.Append(compact ? "," : ", ");
+                        Repr(list[i], sb, compact);
                     }
                     sb.Append(']');
                     return;
@@ -121,8 +123,8 @@ namespace NumSharp.IO
                         if (!first) sb.Append(", ");
                         first = false;
                         ReprString(kv.Key, sb);
-                        sb.Append(": ");
-                        Repr(kv.Value, sb);
+                        sb.Append(compact ? ":" : ": ");
+                        Repr(kv.Value, sb, compact);
                     }
                     sb.Append('}');
                     return;

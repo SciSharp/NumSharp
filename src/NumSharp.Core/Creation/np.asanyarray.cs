@@ -64,7 +64,7 @@ namespace NumSharp
         ///     Convert a <see cref="MemoryView"/> (obtained from <see cref="NDArray.data"/>) to an ndarray, passing ndarray
         ///     subclasses through — the consumer round-trip of <c>ndarray.data</c>, NumPy's <c>np.asanyarray(a.data)</c> (a
         ///     zero-copy VIEW sharing memory, copying only if a dtype / layout / copy request forces it). Equivalent to
-        ///     <c>np.asanyarray(a.obj, …)</c>.
+        ///     the exported layout of the buffer.
         /// </summary>
         /// <param name="a">A <see cref="MemoryView"/> over an array. Null is Python's <c>None</c>, as for the <c>object</c>
         ///     overload: C# binds a bare <c>np.asanyarray(null, dtype)</c> HERE (a <see cref="MemoryView"/> is the more specific
@@ -85,6 +85,6 @@ namespace NumSharp
         ///     <paramref name="copy"/> arrived in API-parity batch 8.</remarks>
         public static NDArray asanyarray(MemoryView a, DType dtype = null, char? order = null, string device = null, bool? copy = null)
             // None: the object overload's rule (its 0-d setitem value in dtype, or the object-dtype refusal).
-            => asanyarray(a is null ? null : a.obj, dtype, order, device, copy);
+            => a is null ? asanyarray((object)null, dtype, order, device, copy) : a.AsArray(dtype, order, copy, like: null, device);
     }
 }

@@ -30,6 +30,30 @@ namespace NumSharp.Tests.Backends.Strings
 
         private static string Text(object fill) => fill is byte[] b ? Encoding.ASCII.GetString(b) : (string)fill;
 
+        [TestMethod]
+        public void MaskedUfuncReduce_UsesStringDtypeAndChecksTheScalarShape()
+        {
+            using NDScope scope = NDScope.Open();
+            NDArray data = np.array(new[,] { { "a", "b" }, { "c", "d" } }, dtype: np.dtypes.StringDType());
+            NDArray mask = np.array(new[,] { { false, true }, { false, true } });
+            NDMaskedArray sum = np.ufunc.ma.add.reduce(new NDMaskedArray(data, mask));
+            sum._data.GetAtIndex(0).Should().Be("ac");
+            sum._data.GetAtIndex(1).Should().Be("00");
+            sum._mask.ToArray<bool>().Should().Equal(false, true);
+
+            NDArray text = np.array(new[] { "a", "b" }, dtype: np.dtypes.StringDType());
+            Action scalar = () => np.ufunc.ma.add.reduce(text);
+            scalar.Should().Throw<AttributeError>().WithMessage("'str' object has no attribute 'shape'");
+
+            NDArray withNaN = np.array(new object[] { "a", double.NaN }, dtype: np.dtypes.StringDType(na_object: double.NaN));
+            Action nanScalar = () => np.ufunc.ma.add.reduce(withNaN);
+            nanScalar.Should().Throw<AttributeError>().WithMessage("'float' object has no attribute 'shape'");
+
+            Action fixedWidth = () => np.ufunc.ma.add.reduce(MU());
+            fixedWidth.Should().Throw<TypeError>().WithMessage(
+                "the resolved dtypes are not compatible with add.reduce. Resolved (dtype('<U2'), dtype('<U2'), dtype('<U4'))");
+        }
+
         // ---------------------------------------------------------------- reductions: the add / multiply loops refuse
 
         [TestMethod]

@@ -49,23 +49,22 @@ namespace NumSharp.Tests.Fuzz
             long[] strides = p.TryGetValue("strides", out var s) && s.ValueKind == JsonValueKind.Array ? ParseLongArray(s) : null;
             char order = p.TryGetValue("order", out var od) && od.ValueKind == JsonValueKind.String ? od.GetString()![0] : 'C';
 
-            object buffer = null;
-            if (p.TryGetValue("buffer", out var b))
+            string bufferKind = p.TryGetValue("buffer", out JsonElement bufferParameter)
+                ? bufferParameter.GetProperty("kind").GetString()
+                : "none";
+            using np.MemoryView bufferView = bufferKind == "memoryview" ? ops[0].data : null;
+            object buffer = bufferKind switch
             {
-                string kind = b.GetProperty("kind").GetString();
-                buffer = kind switch
-                {
-                    "none" => null,
-                    "bytearray" => FuzzCorpus.ResultBytes(ops[0]),
-                    "bytes" => new ReadOnlyMemory<byte>(FuzzCorpus.ResultBytes(ops[0])),
-                    "ndarray" => ops[0],
-                    "memoryview" => ops[0].data,
-                    "list" => Enumerable.Range(0, 6).Select(i => (object)(long)i).ToArray(),
-                    "int" => 7,
-                    "str" => "abcdefgh",
-                    _ => throw new NotSupportedException($"ndarray buffer kind '{kind}'"),
-                };
-            }
+                "none" => null,
+                "bytearray" => FuzzCorpus.ResultBytes(ops[0]),
+                "bytes" => new ReadOnlyMemory<byte>(FuzzCorpus.ResultBytes(ops[0])),
+                "ndarray" => ops[0],
+                "memoryview" => bufferView,
+                "list" => Enumerable.Range(0, 6).Select(i => (object)(long)i).ToArray(),
+                "int" => 7,
+                "str" => "abcdefgh",
+                _ => throw new NotSupportedException($"ndarray buffer kind '{bufferKind}'"),
+            };
 
             NDArray r = np.ndarray(shape, dtype, buffer, offset, strides, order);
             switch (p["facet"].GetString())

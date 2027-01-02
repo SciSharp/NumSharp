@@ -14,8 +14,8 @@ namespace NumSharp
     ///     iterators — <c>np.nditer</c>, <c>np.ndindex</c>, <c>flatiter</c> — are .NET enumerables that end the same way).
     ///     </para>
     ///     <para>
-    ///     NumSharp never raises it; the class exists so a port of code that drives an iterator by hand
-    ///     (<c>next(it)</c> until <c>StopIteration</c>) compiles and behaves as in Python.
+    ///     NumSharp's direct <c>__next__</c> methods and <c>FlatIterator.next()</c> raise it at exhaustion,
+    ///     matching a Python call to <c>next(it)</c>.
     ///     </para>
     /// </remarks>
     public class StopIteration : NumSharpException

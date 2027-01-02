@@ -4,14 +4,9 @@ using System.Runtime.InteropServices;
 // =============================================================================
 // SINGLE-PRECISION companion to PocketFFT.Twiddle.cs.
 //
-// pocketfft is templated on T0 (the arithmetic type). numpy 2.x registers the
-// fft ufuncs for BOTH float and double, so a float32/float16 input is computed
-// in *single precision* (cfftp<float>/rfftp<float>) and returned as complex64 —
-// which is why numpy's float32 fft is NOT the double result rounded (the norm
-// scaling and butterfly accumulation all happen in float). NumSharp has no
-// complex64 dtype (issue #569), so the single-precision result is UPCAST into
-// complex128/float64 by the driver; the VALUES are bit-identical to numpy's
-// complex64 (upcast), leaving only the result dtype divergent.
+// NumPy registers pocketfft ufunc loops for both float and double. When the
+// single loop is selected, normalization and butterfly accumulation use float.
+// The driver then scatters the result to the requested dtype.
 //
 // This file ports pocketfft's cmplx<float>. The twiddle TABLE is NOT duplicated:
 // sincos_2pibyn<float> keeps Thigh==double (sizeof(float) < sizeof(double)), so

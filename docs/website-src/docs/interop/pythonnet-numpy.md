@@ -243,7 +243,7 @@ twelve typecodes, ctypes element types, numpy dtypes, numpy layouts, memoryview 
 sub-element-stride `as_strided` window (linearized), and the two text forms with no buffer - a
 `StringDType` array and an object array of `str`, both copied to a NumSharp `StringDType` array
 ([How does text cross?](#how-does-text-cross)); fixed-width `U` and `S` arrays view. The one rejection
-is `datetime64`, whose element type has no NumSharp dtype at any byte order. **Big-endian multi-byte data is a third copy** - the
+is `datetime64`, which this bridge does not map. **Big-endian multi-byte data is a third copy** - the
 view path refuses it (a native-endian shared view is impossible), but `ToNDArray` byte-reverses each
 element into a value-correct native array, exactly as it widens complex64.
 

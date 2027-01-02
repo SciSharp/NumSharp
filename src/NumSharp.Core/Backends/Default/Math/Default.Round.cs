@@ -195,10 +195,20 @@ namespace NumSharp.Backends
                 // -> 130 -> -126. The IL float->int cast kernel reproduces NumPy's (MSVC) modular result exactly.
                 if (isInt && !typeCode.HasValue)
                 {
-                    var result = Cast(core, inputType, copy: false);
-                    if (!ReferenceEquals(result, core))
-                        core.Dispose();          // reclaim the float64 intermediate (result is a fresh int buffer)
-                    return result;
+                    using (core)
+                    {
+                        if (nd.IsNumPyScalar && inputType is NPTypeCode.Int32 or NPTypeCode.Int64 or NPTypeCode.UInt64 &&
+                            ScalarRoundCastOutOfRange(inputType, core.GetAtIndex<double>(0)))
+                        {
+                            FloatingPointErrors.Active?.Report("cast", FloatingPointStatus.Invalid);
+                            // The pinned glibc x64 NumPy cast returns zero outside the unsigned lane.
+                            if (inputType == NPTypeCode.UInt64 && OperatingSystem.IsLinux() &&
+                                System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+                                    System.Runtime.InteropServices.Architecture.X64)
+                                return NDArray.Scalar(0UL);
+                        }
+                        return Cast(core, inputType, copy: false);
+                    }
                 }
                 return core;                     // float/complex/decimal: core IS the result the caller owns
             }
@@ -225,6 +235,13 @@ namespace NumSharp.Backends
                 core.Dispose();
             }
         }
+
+        private static bool ScalarRoundCastOutOfRange(NPTypeCode type, double value) => type switch
+        {
+            NPTypeCode.Int32 => !(value >= int.MinValue && value < 2147483648d),
+            NPTypeCode.Int64 => !(value >= long.MinValue && value < 9223372036854775808d),
+            _ => !(value >= 0 && value < 18446744073709551616d),
+        };
 
         /// <summary>The exact table of <see cref="PowerOfTen"/> for <c>n &lt; 9</c>: each entry a power of ten that is
         /// exactly representable in double, as NumPy's <c>p10[]</c>.</summary>
@@ -281,6 +298,24 @@ namespace NumSharp.Backends
         /// no longer fits (an edge with no NumPy analog).</exception>
         private unsafe NDArray RoundScaleCore(NDArray nd, int decimals, NPTypeCode work)
         {
+            bool up = decimals > 0;
+            int mag = up ? decimals : decimals == int.MinValue ? int.MaxValue : -decimals;
+            double f = PowerOfTen(mag);
+            if (nd.IsNumPyScalar && decimals != 0 && FloatingPointErrors.Active is { Needed: not FloatingPointStatus.None } errors)
+            {
+                switch (work)
+                {
+                    case NPTypeCode.Half:
+                        FloatingPointErrors.ReportScalarRoundStages(errors, nd.GetAtIndex<Half>(0), f, up);
+                        break;
+                    case NPTypeCode.Single:
+                        FloatingPointErrors.ReportScalarRoundStages(errors, nd.GetAtIndex<float>(0), f, up);
+                        break;
+                    case NPTypeCode.Double:
+                        FloatingPointErrors.ReportScalarRoundStages(errors, nd.GetAtIndex<double>(0), f, up);
+                        break;
+                }
+            }
             // A fresh, owned, dense buffer at `work` we may overwrite in place. This is also the int->double widen and
             // the layout-densification, so the loops below never see strides. Its layout is PyArray_Round's (parity
             // QA-36): a COMPLEX input takes its first branch, `PyArray_NewCopy(a, NPY_KEEPORDER)` with the real and
@@ -296,11 +331,6 @@ namespace NumSharp.Backends
             long len = res.size;
             if (len == 0)
                 return res; // empty input: no elements to round (Cast already produced the right dtype/shape)
-
-            bool up = decimals > 0;                                    // up => multiply first, divide last
-            int mag = up ? decimals
-                         : (decimals == int.MinValue ? int.MaxValue : -decimals); // |decimals|, INT_MIN sentinel
-            double f = PowerOfTen(mag);
 
             switch (work)
             {

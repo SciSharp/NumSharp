@@ -6,6 +6,7 @@ import csv
 import importlib
 import inspect
 import io
+import json
 import sys
 import unittest
 import warnings
@@ -128,6 +129,16 @@ class CatalogTests(unittest.TestCase):
         # once the invented numpy.ndarray.interop.__array__) come from the ndarray object surface.
         actual = {row["id"] for row in self.catalog}
         self.assertEqual(set(), baseline - actual)
+
+    def test_frozen_016_gaps_remain_catalogued(self):
+        path = Path(__file__).with_name("fixtures") / "016-api-scope.json"
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        rows = snapshot["rows"]
+        ids = {row["id"] for row in rows}
+        self.assertEqual(269, len(ids))
+        self.assertEqual(len(ids), len(rows))
+        self.assertEqual({"missing": 266, "partial": 3}, collections.Counter(row["status"] for row in rows))
+        self.assertEqual(set(), ids - {row["id"] for row in self.catalog})
 
     def test_every_declared_extended_family_contributes_rows(self):
         surfaces = {row["surface"] for row in self.extended}
@@ -362,27 +373,29 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(3, summary["api_scope"]["by_category"]["Test"]["total"])
         self.assertEqual(7, summary["catalog_rows"])
 
-    def test_refused_calls_and_inherited_repeats_are_listed_but_not_counted(self):
-        """A call NumPy refuses and a member a class NumSharp lacks inherits unchanged stay catalogued APIs, outside every
-        percentage: api_scope counts the rest and reports them under ``excluded``."""
+    def test_excluded_calls_are_listed_but_not_counted(self):
+        """Refused calls, inherited repeats and Python runtime contracts stay visible outside the percentages."""
         def row(name, status="missing", **extra):
             return dict(id=name, name=name, surface="test", category="Test", kind="method", origin="numpy",
                         extended=True, disposition="candidate", in_default_scope=False, status=status,
                         availability=status, object_surface=True, **extra)
         rows = [row("counted", status="available"), row("gap"),
                 row("refused", applicability="not_applicable", python_protocol=True),
-                row("repeat", inherited_repeat="numpy.ndarray", python_protocol=True)]
+                row("repeat", inherited_repeat="numpy.ndarray", python_protocol=True),
+                row("runtime", applicability="python_runtime", python_protocol=True)]
         summary = coverage.build_summary(rows)
         scope = summary["api_scope"]
         self.assertEqual((2, 1, 1, 50.0), (scope["total"], scope["available"], scope["missing"],
                                            scope["coverage_percent"]))
-        self.assertEqual({"total": 2, "not_applicable": 1, "inherited_repeat": 1}, scope["excluded"])
+        self.assertEqual({"total": 3, "not_applicable": 1, "inherited_repeat": 1, "python_runtime": 1}, scope["excluded"])
         self.assertEqual(2, scope["by_category"]["Test"]["total"])
-        self.assertEqual((0, 1, 1), (summary["python_protocols"]["total"], summary["python_protocols"]["not_applicable"],
-                                     summary["python_protocols"]["inherited_repeat"]))
-        self.assertEqual([True, True, True, True], [coverage.is_catalogued_api(item) for item in rows])
-        self.assertEqual([True, True, False, False], [coverage.is_api_row(item) for item in rows])
-        self.assertEqual([None, None, "not_applicable", "inherited_repeat"],
+        self.assertEqual(2, summary["extended_surfaces"]["total"])
+        self.assertEqual(2, summary["extended_surfaces"]["by_surface"]["test"]["total"])
+        self.assertEqual((0, 1, 1, 1), tuple(summary["python_protocols"][key]
+                                             for key in ("total", "not_applicable", "inherited_repeat", "python_runtime")))
+        self.assertEqual([True] * 5, [coverage.is_catalogued_api(item) for item in rows])
+        self.assertEqual([True, True, False, False, False], [coverage.is_api_row(item) for item in rows])
+        self.assertEqual([None, None, "not_applicable", "inherited_repeat", "python_runtime"],
                          [coverage.excluded_from_percentages(item) for item in rows])
 
     def test_csv_preserves_extended_scope_and_object_metadata(self):
@@ -554,6 +567,11 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual("property", rows["numpy.generic.T"]["kind"])
         self.assertEqual("method", rows["numpy.byte.__add__"]["kind"])
         self.assertEqual("not_applicable", rows["numpy.void.__delitem__"]["applicability"])
+        for owner, member in object_surfaces.REFUSED_PROTOCOLS:
+            if member == "__class_getitem__":
+                row = rows[f"numpy.{owner}.{member}"]
+                self.assertEqual("not_applicable", row["applicability"], row["id"])
+                self.assertFalse(coverage.is_api_row(row), row["id"])
         # Windows NumPy gives numpy.intc.bit_count no docstring (intc has no sized alias there); the row takes the
         # signature every other integer class gives the method, so it reads the same as on Linux.
         self.assertEqual("(self, /)", rows["numpy.intc.bit_count"]["numpy_signature"])
